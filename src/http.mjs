@@ -10,7 +10,7 @@ const file = join(dir, 'api-session.json');
 const loginPath = '/sys/v1/user/login';
 const transient = '/sys/v1/oss/sts';
 export const signIn =
-  '请在本机安装目录的终端运行 node scripts/login.mjs，再调用 spark_open。不要在对话里发送账号密码或令牌。需要使用原网页模式时指定 mode=browser。';
+  '在安装目录运行 node scripts/login.mjs 打开独立登录窗口，由用户亲自填写。窗口关闭后再调用 spark_open。不要在对话里发送账号密码或令牌。需要网页模式时指定 mode=browser。';
 
 export function parseJSON(text) {
   return JSON.parse(text, (k, v, c) =>
@@ -44,7 +44,7 @@ export function unwrap(payload, status = 200, raw = false) {
   if (raw && payload?.AccessKeyId) return payload;
   throw new Error('SparkAI 响应结构有变化，请核对原操作，不要重复提交。');
 }
-async function send(method, path, { query, body, session, transport = fetch } = {}) {
+async function send(method, path, { query, body, session, transport = fetch, signal } = {}) {
   check(/^\/sys\/v1\/[\w/-]+$/.test(path), '非法业务请求。');
   const url = new URL(path, base);
   for (const [k, v] of Object.entries(query ?? {})) if (v != null) url.searchParams.set(k, String(v));
@@ -56,20 +56,24 @@ async function send(method, path, { query, body, session, transport = fetch } = 
   }
   let res, data;
   try {
+    const timeout = AbortSignal.timeout(30000);
     res = await transport(url, {
       method,
       headers,
       body: body == null ? undefined : JSON.stringify(body),
       redirect: 'error',
-      signal: AbortSignal.timeout(30000),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
     const text = await res.text();
     data = parseJSON(text);
   } catch {
     if (res && !res.ok) return unwrap({}, res.status);
-    throw new Error(
-      'SparkAI 网络或响应异常。' +
-        (method === 'GET' ? '请检查网络。' : '写入结果不明确，请先核对原操作，不要重复提交。'),
+    throw Object.assign(
+      new Error(
+        'SparkAI 网络或响应异常。' +
+          (method === 'GET' ? '请检查网络。' : '写入结果不明确，请先核对原操作，不要重复提交。'),
+      ),
+      { code: 'SPARK_TRANSPORT' },
     );
   }
   return unwrap(data, res.status, path === transient);
@@ -86,9 +90,19 @@ function valid(session) {
     spaceId: session.spaceId == null || session.spaceId === '' ? '' : id(session.spaceId),
   };
 }
-export async function authenticate(userName, passWord, transport = fetch) {
+export async function authenticate(userName, passWord, transport = fetch, signal) {
   check(userName.trim() && passWord, '请输入账号和密码。');
-  return valid(await send('POST', loginPath, { body: { userName: userName.trim(), passWord }, transport }));
+  return valid(
+    await send('POST', loginPath, { body: { userName: userName.trim(), passWord }, transport, signal }),
+  );
+}
+export async function verifyLogin(session, transport = fetch, signal) {
+  const result = await send('GET', '/sys/v1/module/user/list', {
+    session: valid(session),
+    transport,
+    signal,
+  });
+  check(Array.isArray(result) || Array.isArray(result?.records), '无法确认当前账号模块。');
 }
 export async function saveSession(session) {
   await privateDir();

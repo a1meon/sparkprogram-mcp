@@ -4,7 +4,9 @@
 
 默认直接调用 [SparkAI](https://ai.sparkprogram.cn/) 网页使用的业务接口，支持准备视频、绑定参考素材、查询作品和管理画布。**接口模式无需安装或打开 Chrome**，原网页模式仍可选。适用于 Windows 和 macOS，可接入 Codex、Claude Code 和 Claude Desktop。非官方项目。
 
-这些接口没有公开的兼容性承诺。详情见[网页请求与返回字段清单](docs/requests.md)。0.4.0 依据网页代码和模拟响应开发，未使用真实账号跑通直连。建议首次登录后只读核对项目、标签和历史记录，再进行写操作。
+**首次注册成功后，macOS 和 Windows 会自动弹出独立的登录窗口。** 在窗口中输入 SparkAI 账号和密码，验证并保存会话后窗口自动关闭。无需把密码发给智能体。
+
+这些接口没有公开的兼容性承诺。详情见[网页请求与返回字段清单](docs/requests.md)。直连功能依据网页代码和模拟响应开发，未使用真实账号跑通。建议首次登录后只读核对项目、标签和历史记录，再进行写操作。
 
 ## 一句话安装
 
@@ -54,7 +56,7 @@ npm ci --ignore-scripts
 
 ### 2. 只注册到当前客户端
 
-在仓库根目录按下表选择一条命令。两种系统共用同一脚本，自动识别 Chrome、Node.js 和配置文件路径。脚本先用 stdio 启动服务，调用 `spark_health` 并验证工具列表，通过后才注册。不会打开网站、上传文件或提交任务。
+在仓库根目录按下表选择一条命令。脚本先用 stdio 启动服务，调用 `spark_health` 并验证工具列表，通过后才注册。请在用户的桌面环境中运行并允许弹出登录窗口。智能体应等待用户亲自完成登录，不读取窗口内容或代填凭据。安装不会打开浏览器、上传素材或提交任务。
 
 | 目标客户端 | 命令 | 说明 |
 | --- | --- | --- |
@@ -63,7 +65,9 @@ npm ci --ignore-scripts
 | Claude Desktop | `node scripts/setup.mjs claude-desktop` | 合并配置，保留其他服务，注册后完全退出再重开 |
 | 其他本地客户端 | `node scripts/setup.mjs config` | 仅输出当前系统的 JSON 配置，按客户端格式合并单个服务 |
 
-可先执行 `node scripts/setup.mjs codex --dry-run` 查看检测结果，不写配置。若发现同名服务指向不同位置，请先核对原配置。不要自动覆盖。只需检查服务、不想注册时，执行 `node scripts/verify.mjs`。
+前三种注册命令在成功后自动打开窗口。已检测到本机登录记录或已有登录窗口时不重复弹出。若用户取消，可稍后重新登录，注册配置保留。若手动合并其他客户端的配置，请在合并后运行 `node scripts/login.mjs` 打开窗口。
+
+安装预览 `--dry-run`、配置输出 `config`、安装依赖、日常启动、版本更新和自检均不弹窗。无桌面的安装环境可在注册命令后加 `--skip-login`。若发现同名服务指向不同位置，请先核对原配置，不要自动覆盖。
 
 ### 3. 在客户端确认
 
@@ -79,17 +83,15 @@ npm ci --ignore-scripts
 
 若 Chrome 安装在自定义位置，可将 `SPARK_CHROME_PATH` 设置为可执行文件的完整路径，并确保浏览器服务启动时也能收到这个环境变量。查看 `spark_health` 的 `chromePath` 确认。Windows 路径在 JSON 中可用正斜杠，例如 `D:/创作素材/参考图 01.png`，或将反斜杠写成 `\\`。
 
-## 第一次使用
+## 登录和第一次使用
 
-在安装目录用自己的交互式终端执行一次以下命令，Windows 和 macOS 相同。请亲自输入账号和密码，密码输入时不显示。不要把密码或令牌粘贴给智能体。
+1. 在自动弹出的 **SparkProgram MCP** 窗口亲自输入 SparkAI 账号和密码，点击「登录」或按回车。窗口使用 macOS 的 AppKit 或 Windows 的 Windows PowerShell 与 WinForms，密码框遮挡输入。
+2. 本机程序通过 HTTPS 将登录请求发送到 `https://apis.sparkprogram.cn`，核对模块权限后保存本机会话。不会读取 Chrome 登录资料，不保存密码。会话文件中含未额外加密的令牌，详见下方「本机文件与运行方式」。
+3. 保存成功后窗口自动关闭。登录未通过、网络异常或保存失败时会显示提示并清空密码，保留账号供重试。取消不会删除原会话。
 
-```sh
-node scripts/login.mjs
-```
+如果先前取消、登录过期或想切换账号，可以告诉有权运行本地命令的智能体「帮我打开 SparkProgram MCP 的登录窗口」。智能体在安装目录执行 `node scripts/login.mjs`，由用户亲自填写。没有图形桌面时，用户可在自己的交互终端运行 `node scripts/login.mjs --terminal`。运行 `node scripts/login.mjs --logout` 可移除本机 API 会话，不会注销其他设备。
 
-本机通过 HTTPS 向 SparkAI 提交登录信息，验证模块权限并保存当前会话。不会读取常用 Chrome 的数据。已在该电脑登录网页的用户也需单独登录接口。令牌失效后重新执行同一命令。移除本机 API 会话用 `node scripts/login.mjs --logout`，该操作不会注销其他设备。
-
-然后在对话里说以下这句话。
+登录后可在对话里说以下这句话。
 
 > 用 sparkprogram 直连 SparkAI，列出我可以选的一级项目标签和当前可用模型。先不要创建会话、上传或生成。
 
@@ -203,7 +205,7 @@ npm run verify
 
 ## 验证范围
 
-[GitHub Actions](https://github.com/a1meon/sparkprogram-mcp/actions/workflows/test.yml) 在 Windows 与 macOS 上运行安装预览、MCP 握手、回归测试和独立 Chrome 离线页面检查。自动测试不登录网站或提交生成任务。
+[GitHub Actions](https://github.com/a1meon/sparkprogram-mcp/actions/workflows/test.yml) 在 Windows 与 macOS 上运行安装预览、MCP 握手、回归测试和独立 Chrome 离线页面检查。登录测试使用隔离配置、隐藏的原生窗口副本和虚构数据，检查密码遮挡、失败重试及成功后关闭。自动测试不登录网站或提交生成任务。
 
 开发时已在 Chrome 检查生成页、两级项目标签、作品详情和画布控件，并验证了单张图片上传及真实的 `@图片1` 绑定。离线测试覆盖 MCP 握手、跨客户端连接、标签校验、参数表单、草稿变更、重复提交保护、模拟下载回传和本地 Git 镜像更新。
 

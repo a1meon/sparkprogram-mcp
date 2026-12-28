@@ -2,13 +2,15 @@ import { fileURLToPath } from 'node:url';
 import { readFileSync, realpathSync } from 'node:fs';
 import spawn from 'cross-spawn';
 import { system, requirePlatform } from '../src/platform.mjs';
+import { afterRegistration } from './login-window.mjs';
 
 const node = process.execPath;
 const server = fileURLToPath(new URL('../src/server.mjs', import.meta.url));
 const entry = { command: node, args: [server] };
 const flags = process.argv.slice(2);
 const dry = flags.includes('--dry-run');
-const targets = flags.filter((s) => s !== '--dry-run');
+const skipLogin = flags.includes('--skip-login');
+const targets = flags.filter((s) => !['--dry-run', '--skip-login'].includes(s));
 const target = targets[0] || 'config';
 const choices = ['codex', 'claude-code', 'claude-desktop', 'config'];
 function cli(command, args) {
@@ -103,7 +105,11 @@ async function setup() {
     throw new Error('写入后无法确认启动路径。请检查目标客户端的 sparkprogram 条目。');
   console.log('已注册并核对 ' + target + ' 的 sparkprogram。请新开会话检查工具。');
 }
-setup().catch((err) => {
-  console.error(err.message);
-  process.exitCode = 1;
-});
+setup()
+  .then(async () => {
+    if (!dry && target !== 'config' && !skipLogin) await afterRegistration();
+  })
+  .catch((err) => {
+    console.error(err.message);
+    process.exitCode = 1;
+  });
