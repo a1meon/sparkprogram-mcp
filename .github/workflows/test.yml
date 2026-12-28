@@ -27,6 +27,9 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: node scripts/setup.mjs codex --dry-run
       - run: npm run verify
+      - name: Check Windows login startup and parent disconnect
+        if: runner.os == 'Windows'
+        run: node scripts/check-login-window.mjs
       - run: npm test
       - name: Check Chrome with a temporary offline page
         run: node scripts/check-browser.mjs
