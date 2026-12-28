@@ -1,12 +1,13 @@
-import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { system, requirePlatform } from '../src/platform.mjs';
+import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile, lstat } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
-const path = join(homedir(), 'Library', 'Application Support', 'Claude', 'claude_desktop_config.json');
+requirePlatform();
+const path = system.desktop;
 const entry = {
   command: process.argv[2] || process.execPath,
   args: [fileURLToPath(new URL('../src/server.mjs', import.meta.url))],
@@ -15,7 +16,9 @@ if (!existsSync(entry.command) || !existsSync(entry.args[0])) throw Error('Node 
 await mkdir(dirname(path), { recursive: true });
 if (existsSync(path) && !(await lstat(path)).isFile()) throw Error('Claude 配置路径异常。');
 const before = existsSync(path) ? await readFile(path, 'utf8') : '{}';
-const next = JSON.parse(before);
+const next = JSON.parse(before.replace(/^\uFEFF/, ''));
+if (!next || typeof next !== 'object' || Array.isArray(next))
+  throw Error('Claude Desktop 配置必须是 JSON 对象。');
 next.mcpServers ??= {};
 if (typeof next.mcpServers !== 'object' || Array.isArray(next.mcpServers))
   throw Error('mcpServers 结构异常。');

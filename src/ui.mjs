@@ -1,6 +1,8 @@
+import { requireChrome } from './platform.mjs';
+import { constants } from 'node:fs';
 import { chromium } from 'playwright-core';
 import { join, extname } from 'node:path';
-import { mkdir, stat, link, unlink } from 'node:fs/promises';
+import { mkdir, stat, link, unlink, copyFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { check, compact, downloadDir, home, sitePath, sleep, userDir, unique } from './domain.mjs';
 import { readPrompt } from './dom.mjs';
@@ -151,7 +153,13 @@ export async function download(page, button, label) {
     await file.saveAs(temp);
     const { size } = await stat(temp);
     check(size > 0, '下载文件为空。');
-    await link(temp, dest);
+    try {
+      await link(temp, dest);
+    } catch (error) {
+      // Volumes such as exFAT cannot create hard links. Keep no-overwrite semantics.
+      if (!['ENOTSUP', 'EOPNOTSUPP', 'EPERM', 'EXDEV', 'ENOSYS', 'EINVAL'].includes(error.code)) throw error;
+      await copyFile(temp, dest, constants.COPYFILE_EXCL);
+    }
     return { path: dest, bytes: size };
   } finally {
     await unlink(temp).catch(() => {});
@@ -161,11 +169,11 @@ export async function download(page, button, label) {
 const routes = { generate: '/generate', assets: '/assets', canvas: '/canvas' };
 export class Session {
   pages = new Map();
-  async launch() {
+  async launch({ headless = false } = {}) {
     if (this.context) return this.context;
     const ctx = await chromium.launchPersistentContext(userDir, {
-      channel: 'chrome',
-      headless: false,
+      executablePath: requireChrome(),
+      headless,
       viewport: null,
       acceptDownloads: true,
       timeout: 25000,

@@ -1,3 +1,4 @@
+import { tmpdir } from 'node:os';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -10,7 +11,7 @@ test('SDK client initializes over stdio and discovers declared tools', async (t)
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [fileURLToPath(new URL('../src/server.mjs', import.meta.url))],
-    cwd: '/',
+    cwd: tmpdir(),
   });
   await client.connect(transport);
   t.after(() => client.close());

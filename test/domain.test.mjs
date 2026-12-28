@@ -41,12 +41,14 @@ test('file allowlist resolves symlinks and checks binary headers', async (t) => 
   const real = join(sub, 'x.png');
   await writeFile(real, Buffer.from('89504e470d0a1a0a0000000d4948445200000001', 'hex'));
   await writeFile(join(sub, 'bad.png'), 'text');
-  await writeFile(join(dir, 'private.png'), 'not an image');
-  await symlink(join(dir, 'private.png'), join(sub, 'escape.png'));
+  const outside = join(dir, 'outside');
+  await mkdir(outside);
+  await writeFile(join(outside, 'private.png'), 'not an image');
+  await symlink(outside, join(sub, 'escape'), process.platform === 'win32' ? 'junction' : 'dir');
   const read = (f) => validateFiles(plan('p', [{ path: join(sub, f) }]).files, [sub]);
   assert.ok((await read('x.png'))[0].bytes > 0);
   await assert.rejects(read('bad.png'), /文件头/);
-  await assert.rejects(read('escape.png'), /允许目录/);
+  await assert.rejects(read(join('escape', 'private.png')), /允许目录/);
   await assert.rejects(validateFiles(plan('p', [{ path: real }, { path: real }]).files, [sub]), /重复/);
 });
 test('origin guard and ambiguity guard', () => {

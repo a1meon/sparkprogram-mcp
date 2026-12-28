@@ -1,26 +1,36 @@
-import { execFileSync } from 'node:child_process';
+import spawn from 'cross-spawn';
+import { system } from '../src/platform.mjs';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { homedir } from 'node:os';
 import assert from 'node:assert/strict';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { tools } from '../src/tools.mjs';
-const read = (path) => JSON.parse(readFileSync(join(homedir(), path), 'utf8')).mcpServers?.sparkprogram;
-const codex = JSON.parse(
-  execFileSync('codex', ['mcp', 'get', 'sparkprogram', '--json'], { encoding: 'utf8' }),
-);
+const read = (path) => JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, '')).mcpServers?.sparkprogram;
+const lookup = spawn.sync('codex', ['mcp', 'get', 'sparkprogram', '--json'], {
+  encoding: 'utf8',
+  windowsHide: true,
+});
+if (lookup.status !== 0) throw new Error('未能读取 Codex 的 sparkprogram 配置。');
+const codex = JSON.parse(lookup.stdout);
 assert.ok(codex.enabled);
 const clients = {
   Codex: codex.transport,
-  'Claude Code': read('.claude.json'),
-  'Claude Desktop': read('Library/Application Support/Claude/claude_desktop_config.json'),
+  'Claude Code': read(system.code),
+  'Claude Desktop': read(system.desktop),
 };
 for (const [label, config] of Object.entries(clients)) {
   assert.ok(config?.command, label + ' 未注册');
   const mcp = new Client({ name: 'check-local-settings', version: '1.0' });
   try {
-    await mcp.connect(new StdioClientTransport({ command: config.command, args: config.args, cwd: '/' }));
+    await mcp.connect(
+      new StdioClientTransport({
+        command: config.command,
+        args: config.args,
+        cwd: homedir(),
+        env: config.env ?? {},
+      }),
+    );
     const { tools: found } = await mcp.listTools();
     assert.deepEqual(found.map((t) => t.name).sort(), Object.keys(tools).sort());
     const call = async (name, args) => mcp.callTool({ name, arguments: args });

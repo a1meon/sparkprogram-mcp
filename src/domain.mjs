@@ -1,20 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { homedir } from 'node:os';
-import { basename, delimiter, extname, isAbsolute, join, relative, sep } from 'node:path';
+import { system, isLocalPath } from './platform.mjs';
+import { basename, extname, isAbsolute, join, relative, sep } from 'node:path';
 import { realpath, stat, open } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
 export const home = 'https://ai.sparkprogram.cn';
 export const projectDir = fileURLToPath(new URL('../', import.meta.url));
 export const inbox = join(projectDir, 'inbox');
-export const downloadDir = process.env.SPARK_DOWNLOAD_DIR || join(homedir(), 'Downloads', 'SparkProgram');
-export const userDir =
-  process.env.SPARK_PROFILE_DIR ||
-  join(homedir(), 'Library', 'Application Support', 'SparkProgram MCP', 'Chrome');
-export const roots = process.env.SPARK_UPLOAD_ROOTS?.split(delimiter).filter(Boolean) || [
-  inbox,
-  ...['Desktop', 'Documents', 'Downloads', 'Movies', 'Pictures', 'Music'].map((f) => join(homedir(), f)),
-];
+export const downloadDir = system.download;
+export const userDir = system.profile;
+export const roots = system.uploadRoots ?? [inbox, ...system.defaultRoots];
 
 export function check(condition, message) {
   if (!condition) throw new Error(message);
@@ -58,17 +53,24 @@ function inside(dir, path) {
   return !!rel && !isAbsolute(rel) && rel.split(sep).every((x) => !x.startsWith('.'));
 }
 export async function validateFiles(files, allowedRoots = roots) {
+  if (!files.length) return files;
+  check(
+    allowedRoots.every((p) => isLocalPath(p)),
+    '素材目录必须是本机绝对路径。Windows 多目录用分号分隔。',
+  );
+  const profile = await realpath(userDir).catch(() => userDir);
   const allowed = (await Promise.all(allowedRoots.map((p) => realpath(p).catch(() => null)))).filter(Boolean);
   const paths = new Set();
   for (const file of files) {
-    check(isAbsolute(file.path), '请提供文件的绝对路径。');
+    check(isLocalPath(file.path), '请提供本地文件的绝对路径。');
     const actual = await realpath(file.path);
     check(
-      allowed.some((root) => inside(root, actual)) && !inside(userDir, actual),
+      allowed.some((root) => inside(root, actual)) && !inside(profile, actual),
       '素材必须位于允许目录内，且不能位于隐藏目录。可复制到 ' + inbox,
     );
-    check(!paths.has(actual), '素材路径重复，请在提示词中复用同一引用。');
-    paths.add(actual);
+    const pathKey = system.windows ? actual.toLowerCase() : actual;
+    check(!paths.has(pathKey), '素材路径重复，请在提示词中复用同一引用。');
+    paths.add(pathKey);
     check(mediaKind(actual) === file.kind, '文件类型与目标文件不符。');
     const s = await stat(actual);
     check(s.isFile() && s.size > 0 && s.size <= 1024 ** 3, '素材为空、超过 1 GiB 或并非常规文件。');

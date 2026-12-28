@@ -1,13 +1,18 @@
-import { existsSync } from 'node:fs';
+import { system, version } from './platform.mjs';
 import { pathToFileURL } from 'node:url';
 import { userDir, inbox, roots, downloadDir } from './domain.mjs';
 import { tools } from './tools.mjs';
 export function health() {
   return {
-    version: '0.1.0',
+    version,
+    platform: process.platform,
+    os: system.name,
+    supported: system.supported,
+    architecture: process.arch,
     node: process.version,
     tools: Object.keys(tools).length,
-    chromeInstalled: existsSync('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'),
+    chromeInstalled: Boolean(system.chrome),
+    chromePath: system.chrome || null,
     userDir,
     inbox,
     roots,

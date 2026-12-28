@@ -1,79 +1,71 @@
 # SparkProgram MCP
 
-让智能体在 [SparkProgram](https://ai.sparkprogram.cn/) 中准备视频、绑定参考素材、查看作品和操作画布。通过本机 Chrome 与网页交互，支持 Codex、Claude Code、Claude Desktop 及其他支持本地 stdio 的 MCP 客户端。非官方项目。
+[![Windows 和 macOS 测试](https://github.com/a1meon/sparkprogram-mcp/actions/workflows/test.yml/badge.svg)](https://github.com/a1meon/sparkprogram-mcp/actions/workflows/test.yml)
+
+通过本机 Chrome 操作 [SparkProgram](https://ai.sparkprogram.cn/)，准备视频、绑定参考素材、查询作品和管理画布。支持 **Windows 和 macOS**，可接入 Codex、Claude Code、Claude Desktop 及其他支持本地 stdio 的 MCP 客户端。非官方项目。
 
 ## 一句话安装
 
 把下面这一行复制给能在本机执行命令、修改 MCP 配置的智能体。
 
 ```text
-请按 https://github.com/a1meon/sparkprogram-mcp 的 README 在我的 Mac 上安装 SparkProgram MCP，只注册到我当前使用的客户端，保留原有配置，验证 spark_health 和工具列表，不上传素材也不提交生成任务。
+请自动识别我的电脑系统（Windows 或 macOS），按 https://github.com/a1meon/sparkprogram-mcp 的 README 安装 SparkProgram MCP，只注册到当前客户端，保留原有配置，验证 spark_health 和工具列表，不上传素材或提交生成任务。
 ```
 
-需要 macOS、Google Chrome、Git、Node.js 22.12 或更高版本、npm，以及有权访问该网站的账号。纯网页聊天机器人无法直接安装本机服务。若智能体无法确认目标客户端，请先告诉它你用的是哪一个。
+智能体应在目标电脑上检测系统。若无法判断用户想安装到哪个客户端，请先询问。纯网页聊天无法直接修改本机配置。环境需要 Google Chrome、Git、Node.js 22.12 或更高版本、npm 和有权访问网站的账号。首次使用需在独立的 Chrome 窗口中登录。
 
 ## 安装步骤
 
-### 1. 安装到固定目录并验证服务
+### 1. 检测系统，安装到固定目录
 
-在适合长期保留项目的目录中执行。已克隆过该仓库时，先核对现有文件和版本，避免覆盖本地修改。
+在要运行客户端的系统中执行 `node -p "process.platform"`。安装程序会再次检测系统，并自行生成本机绝对路径。已有仓库时先核对路径和本地修改，不要重复克隆或覆盖。
+
+**Windows** 返回 `win32`。用原生 PowerShell 和 Windows 版 Node.js 运行。命令使用 `npm.cmd`，无需更改 PowerShell 执行策略。如果在 WSL 中得到 `linux`，请切回 Windows 终端。
+
+```powershell
+git clone https://github.com/a1meon/sparkprogram-mcp.git
+Set-Location -LiteralPath .\sparkprogram-mcp
+npm.cmd ci --ignore-scripts
+```
+
+**macOS** 返回 `darwin`。在终端执行以下命令。
 
 ```sh
 git clone https://github.com/a1meon/sparkprogram-mcp.git
 cd sparkprogram-mcp
 npm ci --ignore-scripts
-npm run verify
 ```
 
-验证脚本通过标准输入输出连接本地服务，列出工具并调用 `spark_health`，不会打开浏览器、上传文件或生成视频。当前版本提供 27 个工具。
+其他系统暂不自动注册。请勿将客户端指向会被清理的临时目录。
 
-### 2. 仅注册到要使用的客户端
+### 2. 只注册到当前客户端
 
-在仓库根目录选择下列一种方式。若已经存在名为 `sparkprogram` 的服务，先核对它的路径，未经确认不要覆盖。
+在仓库根目录按下表选择一条命令。两种系统共用同一脚本，自动识别 Chrome、Node.js 和配置文件路径。脚本先用 stdio 启动服务，调用 `spark_health` 并验证工具列表，通过后才注册。不会打开网站、上传文件或提交任务。
 
-**Codex**（已安装 Codex CLI）
+| 目标客户端 | 命令 | 说明 |
+| --- | --- | --- |
+| Codex | `node scripts/setup.mjs codex` | 使用本机 Codex CLI |
+| Claude Code | `node scripts/setup.mjs claude-code` | 使用 Claude Code CLI，注册到用户范围 |
+| Claude Desktop | `node scripts/setup.mjs claude-desktop` | 合并配置，保留其他服务，注册后完全退出再重开 |
+| 其他本地客户端 | `node scripts/setup.mjs config` | 仅输出当前系统的 JSON 配置，按客户端格式合并单个服务 |
 
-```sh
-codex mcp add sparkprogram -- "$(command -v node)" "$PWD/src/server.mjs"
-codex mcp get sparkprogram
-```
+可先执行 `node scripts/setup.mjs codex --dry-run` 查看检测结果，不写配置。若发现同名服务指向不同位置，请先核对原配置。不要自动覆盖。只需检查服务、不想注册时，执行 `node scripts/verify.mjs`。
 
-**Claude Code**（已安装 Claude Code CLI）
+### 3. 在客户端确认
 
-```sh
-claude mcp add --scope user --transport stdio sparkprogram -- "$(command -v node)" "$PWD/src/server.mjs"
-claude mcp get sparkprogram
-```
+保留仓库和 `node_modules`。重启客户端或新开会话，请智能体列出 `sparkprogram` 的 27 个工具并调用 `spark_health`。返回值中的 `os`、`platform`、`chromePath` 和 `userDir` 可用于确认当前运行环境。如果暂时无法重载客户端，请区分本机服务自检与客户端内验证。
 
-**Claude Desktop**
+| 位置或设置 | Windows | macOS |
+| --- | --- | --- |
+| Chrome 常用安装目录 | 系统 Program Files、Program Files (x86) 或用户 LocalAppData | 系统或用户的 Applications |
+| Claude Desktop 配置 | `%APPDATA%\Claude\claude_desktop_config.json` | `~/Library/Application Support/Claude/claude_desktop_config.json` |
+| 独立 Chrome 配置 | `%LOCALAPPDATA%\SparkProgram MCP\Chrome` | `~/Library/Application Support/SparkProgram MCP/Chrome` |
+| 默认下载目录 | `%USERPROFILE%\Downloads\SparkProgram` | `~/Downloads/SparkProgram` |
+| 多个素材目录的分隔符 | 英文分号 `;` | 英文冒号 `:` |
 
-```sh
-node scripts/desktop.mjs "$(command -v node)"
-```
-
-该脚本只合并 `mcpServers.sparkprogram`，保留其他配置。如果同名服务指向另一个目录，脚本会停止。完全退出 Claude Desktop 后重开。
-
-**其他本地 MCP 客户端**
-
-按客户端支持的配置格式添加名为 `sparkprogram` 的 stdio 服务。用 `command -v node` 的结果替换 `command`，用当前仓库中 `src/server.mjs` 的绝对路径替换参数。不要用示例覆盖整份配置。
-
-```json
-{
-  "mcpServers": {
-    "sparkprogram": {
-      "command": "/absolute/path/to/node",
-      "args": ["/absolute/path/to/sparkprogram-mcp/src/server.mjs"]
-    }
-  }
-}
-```
-
-### 3. 确认客户端接入
-
-保留仓库目录和 `node_modules`。重启客户端或新开会话，让智能体列出 `sparkprogram` 的工具并调用 `spark_health`。如果安装脚本验证通过但客户端没有发现服务，检查当前客户端、注册范围和两个绝对路径。
+若 Chrome 安装在自定义位置，可将 `SPARK_CHROME_PATH` 设置为可执行文件的完整路径，并确保浏览器服务启动时也能收到这个环境变量。查看 `spark_health` 的 `chromePath` 确认。Windows 路径在 JSON 中可用正斜杠，例如 `D:/创作素材/参考图 01.png`，或将反斜杠写成 `\\`。
 
 ## 第一次使用
-
 
 先发下面这句话。第一次会打开独立 Chrome 窗口，请在其中自行完成登录，再让助手继续。
 
@@ -100,7 +92,7 @@ node scripts/desktop.mjs "$(command -v node)"
 
 ### 参数示例
 
-以下仅演示格式。把标签、会话名与路径替换为实际输入。不同模型的能力、时长和分辨率以 `spark_controls` 和实际页面为准。
+以下仅演示格式。把标签、会话名与路径替换为实际输入。示例使用 macOS 文件路径，Windows 可换成 `C:/Users/your-name/Downloads/coast.png` 等本机路径。不同模型的能力、时长和分辨率以 `spark_controls` 和实际页面为准。
 
 ```json
 {
@@ -146,16 +138,17 @@ node scripts/desktop.mjs "$(command -v node)"
 
 ## 本机文件与运行方式
 
-- MCP 使用标准输入输出。三个客户端通过仅当前用户可访问的 Unix 套接字共享本机浏览器服务，操作按顺序处理。没有对外监听的 HTTP 或远程调试端口。关闭专用 Chrome 后，空闲服务约一分钟退出。
-- Chrome 使用独立本机资料目录 `~/Library/Application Support/SparkProgram MCP/Chrome`。登录状态由 Chrome 保存，不读取普通 Chrome 的登录凭证。请勿将该目录发给他人。结束使用时可在专用窗口退出网站账号。
-- 默认接收本项目 `inbox` 和用户桌面、文稿、下载、影片、图片、音乐目录下明确指定的媒体文件。下载保存在 `~/Downloads/SparkProgram`。若需限制上传目录，可在每个客户端一致设置 `SPARK_UPLOAD_ROOTS`，多个绝对路径以英文冒号分隔。可用 `SPARK_DOWNLOAD_DIR` 指定保存目录。修改后需关闭专用窗口并等待旧服务退出，再重启客户端。
+- 客户端使用标准输入输出连接 MCP。Windows 通过命名管道和用户目录中的本机凭据连接浏览器进程，macOS 使用 Unix 套接字。多个客户端共用独立浏览器，操作按顺序执行。服务不开放 HTTP 监听端口。关闭独立 Chrome 后，空闲进程约一分钟退出。
+- 登录状态由独立 Chrome 保存，不读取普通 Chrome 的登录凭证。请勿分享上述本机运行目录、IPC 凭据或 Chrome 资料。结束使用时可在独立窗口退出网站账号。
+- 默认允许项目的 `inbox` 和用户目录下的 Desktop、Documents、Downloads、Pictures、Music 及 Videos（Windows）或 Movies（macOS）。只上传用户明确指定的本地文件，不支持 Windows 网络共享路径。OneDrive 重定向或自定义目录可以通过 `SPARK_UPLOAD_ROOTS` 指定。设置后会替换默认列表。
+- 指定多个素材目录时，Windows 可写 `D:\素材;E:\配音`，macOS 可写 `/Users/your-name/素材:/Users/your-name/配音`。用 `SPARK_DOWNLOAD_DIR` 指定下载目录。给各客户端配置相同环境变量，修改后关闭专用浏览器并等待旧进程退出，再重新打开客户端。
 - 服务端不会把素材签名地址作为工具返回值。历史提示词、会话名、项目标签和本机路径会按工具请求返回到所用 AI 客户端。请以任务需要为限查询。
 
 ## 开发、更新与卸载
 
-在仓库根目录运行 `npm test` 执行离线回归测试，跨客户端测试需要能在临时目录创建 Unix 套接字。若同一台 Mac 上三个客户端都已注册，还可运行 `node scripts/check-clients.mjs` 按它们各自保存的启动命令验证服务。
+在仓库根目录执行 `node --test`。跨客户端测试需要系统允许创建本机命名管道或 Unix 套接字。如果三个客户端都已注册，还可运行 `node scripts/check-clients.mjs` 按它们各自保存的启动命令验证服务。
 
-更新前关闭专用 Chrome，等旧服务退出，确认工作目录没有未保存的修改。更新后重启客户端。
+更新前关闭专用 Chrome，等旧服务退出，确认工作目录没有未保存的修改。更新后重启客户端。Windows PowerShell 请将以下命令中的 `npm` 换为 `npm.cmd`。
 
 ```sh
 git pull --ff-only
@@ -166,6 +159,8 @@ npm run verify
 卸载时只移除目标客户端中的 `sparkprogram` 条目。Codex 使用 `codex mcp remove sparkprogram`，Claude Code 使用 `claude mcp remove sparkprogram -s user`，Claude Desktop 在 `claude_desktop_config.json` 中删除 `mcpServers.sparkprogram`。这不会清除专用 Chrome 的登录资料或已下载的作品。
 
 ## 验证范围
+
+[GitHub Actions](https://github.com/a1meon/sparkprogram-mcp/actions/workflows/test.yml) 在 Windows 与 macOS 上运行安装预览、MCP 握手、回归测试和独立 Chrome 离线页面检查。自动测试不登录网站或提交生成任务。
 
 开发时已在 Chrome 检查生成页、两级项目标签、作品详情和画布控件，并验证了单张图片上传及真实的 `@图片1` 绑定。离线测试覆盖 MCP 握手、跨客户端连接、标签校验、草稿变更和重复提交保护。
 

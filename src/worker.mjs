@@ -1,11 +1,12 @@
+import { system } from './platform.mjs';
 import { createServer, createConnection } from 'node:net';
 import { lstat, unlink } from 'node:fs/promises';
 import { Runtime } from './runtime.mjs';
 import { privateDir, socket, safeError } from './ipc.mjs';
 import { check } from './domain.mjs';
 
-process.umask(0o077);
-await privateDir();
+if (!system.windows) process.umask(0o077);
+const expectedAccess = await privateDir();
 const runtime = new Runtime();
 let chain = Promise.resolve(),
   last = Date.now(),
@@ -27,7 +28,8 @@ const worker = createServer((conn) => {
     chain = chain.then(async () => {
       try {
         if (conn.destroyed) return;
-        const { client, tool, input } = JSON.parse(buffer);
+        const { client, tool, input, access } = JSON.parse(buffer);
+        check(!system.windows || access === expectedAccess, '本机客户端认证失败。');
         check(typeof client === 'string' && client.length === 36, '无效的客户端标识。');
         const result = await runtime.call(client, tool, input);
         conn.end(JSON.stringify({ result }) + '\n');
@@ -51,6 +53,11 @@ const listen = () =>
 try {
   await listen();
 } catch (e) {
+  if (system.windows) {
+    // The OS releases the pipe on exit. Never lstat/unlink it as a Unix socket.
+    if (e.code === 'EADDRINUSE' || e.code === 'EACCES') process.exit(0);
+    throw e;
+  }
   if (e.code !== 'EADDRINUSE') throw e;
   const active = await new Promise((resolve) => {
     const c = createConnection(socket);

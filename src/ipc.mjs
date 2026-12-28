@@ -1,20 +1,42 @@
 import { spawn } from 'node:child_process';
 import { createConnection } from 'node:net';
 import { join } from 'node:path';
-import { homedir } from 'node:os';
+import { randomBytes } from 'node:crypto';
+import { system, workerEnvironment, ipcAddress, requirePlatform } from './platform.mjs';
 import { fileURLToPath } from 'node:url';
-import { lstat, mkdir } from 'node:fs/promises';
-import { check, hash, sleep, userDir } from './domain.mjs';
+import { lstat, mkdir, writeFile, readFile } from 'node:fs/promises';
+import { check, sleep } from './domain.mjs';
 
-export const dir = join(homedir(), 'Library', 'Application Support', 'SparkProgram MCP');
-export const socket = join(dir, 'worker-' + hash(userDir).slice(0, 10) + '.sock');
+export const dir = system.dir;
+export const socket = ipcAddress(system);
+let access;
 export async function privateDir() {
+  requirePlatform();
   await mkdir(dir, { recursive: true, mode: 0o700 });
-  const s = await lstat(dir);
-  check(
-    s.isDirectory() && s.uid === process.getuid() && !(s.mode & 0o077),
-    'MCP 运行目录需为仅本人可访问的目录。',
-  );
+  const info = await lstat(dir);
+  check(info.isDirectory(), 'MCP 运行目录不可用。');
+  if (!system.windows) {
+    check(info.uid === process.getuid() && !(info.mode & 0o077), 'MCP 运行目录需为仅本人可访问的目录。');
+    return;
+  }
+  // Named pipes have no Unix file permissions. Require a second, per-user
+  // capability kept inside LocalAppData and never put it in argv or health output.
+  if (access) return access;
+  const file = join(dir, 'ipc-access.key');
+  try {
+    await writeFile(file, randomBytes(32).toString('hex'), { flag: 'wx' });
+  } catch (err) {
+    if (err.code !== 'EEXIST') throw err;
+  }
+  for (let n = 0; n < 10; n++) {
+    const raw = await readFile(file, 'utf8');
+    if (/^[a-f0-9]{64}$/.test(raw)) {
+      access = raw;
+      return access;
+    }
+    await sleep(60);
+  }
+  throw new Error('无法读取当前 Windows 用户的本机通信配置。');
 }
 function request(data) {
   return new Promise((resolve, reject) => {
@@ -25,7 +47,7 @@ function request(data) {
     );
     conn.setEncoding('utf8');
     conn.on('error', reject);
-    conn.once('connect', () => conn.write(JSON.stringify(data) + '\n'));
+    conn.once('connect', () => conn.write(JSON.stringify({ ...data, access }) + '\n'));
     conn.on('data', (chunk) => {
       buffer += chunk;
       if (buffer.includes('\n')) {
@@ -58,27 +80,17 @@ export async function callWorker(data) {
     detached: true,
     stdio: 'ignore',
     cwd: dir,
-    env: Object.fromEntries(
-      Object.entries(process.env).filter(([k]) =>
-        [
-          'PATH',
-          'HOME',
-          'USER',
-          'TMPDIR',
-          'LANG',
-          'LC_ALL',
-          'SHELL',
-          'LOGNAME',
-          'SPARK_PROFILE_DIR',
-          'SPARK_UPLOAD_ROOTS',
-          'SPARK_DOWNLOAD_DIR',
-        ].includes(k),
-      ),
-    ),
+    windowsHide: true,
+    env: workerEnvironment(),
+  });
+  let startError;
+  worker.once('error', (err) => {
+    startError = err;
   });
   worker.unref();
   for (let i = 0; i < 45; i++) {
     await sleep(120);
+    if (startError) throw new Error('启动本机进程失败 ' + startError.code);
     try {
       return await request(data);
     } catch (e) {

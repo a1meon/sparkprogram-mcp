@@ -1,3 +1,4 @@
+import { version } from './platform.mjs';
 import { randomUUID } from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -7,7 +8,7 @@ import { plan, publicPlan, validateFiles } from './domain.mjs';
 import { health } from './doctor.mjs';
 
 const client = randomUUID();
-const server = new McpServer({ name: 'sparkprogram', version: '0.1.0' }, { instructions });
+const server = new McpServer({ name: 'sparkprogram', version }, { instructions });
 for (const [tool, { description, schema, mode }] of Object.entries(tools)) {
   server.registerTool(
     tool,

@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
 import { once } from 'node:events';
+import { tmpdir } from 'node:os';
+import { createConnection } from 'node:net';
+import { platformInfo, ipcAddress } from '../src/platform.mjs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -12,13 +15,22 @@ import { StdioClientTransport, getDefaultEnvironment } from '@modelcontextprotoc
 
 test(
   'two isolated stdio clients can talk to one private local worker without launching Chrome',
-  { timeout: 13000 },
+  { timeout: 30000 },
   async (t) => {
     // macOS limits Unix socket path length. Use an isolated short-lived home for this test.
-    const tmp = await mkdtemp('/private/tmp/sp-test-');
-    const dir = join(tmp, 'Library', 'Application Support', 'SparkProgram MCP');
+    const win = process.platform === 'win32';
+    const tmp = await mkdtemp(join(win ? tmpdir() : '/tmp', 'sp-test-'));
+    const env = {
+      ...getDefaultEnvironment(),
+      HOME: tmp,
+      USERPROFILE: tmp,
+      APPDATA: join(tmp, 'Roaming'),
+      LOCALAPPDATA: join(tmp, 'Local'),
+    };
+    const os = platformInfo(process.platform, env, tmp),
+      dir = os.dir;
+    const socket = ipcAddress(os);
     await mkdir(dir, { recursive: true, mode: 0o700 });
-    const env = { ...getDefaultEnvironment(), HOME: tmp };
     const child = spawn(process.execPath, [fileURLToPath(new URL('../src/worker.mjs', import.meta.url))], {
       env,
       stdio: ['ignore', 'ignore', 'pipe'],
@@ -35,13 +47,32 @@ test(
       }
       await rm(tmp, { recursive: true, force: true });
     });
-    const { readdir } = await import('node:fs/promises');
-    for (let i = 0; i < 40 && !((await readdir(dir)).length || child.exitCode !== null); i++) await delay(80);
+    let connected = false;
+    for (let i = 0; i < 85 && child.exitCode === null; i++) {
+      const probe = createConnection(socket);
+      try {
+        await once(probe, 'connect');
+      } catch {
+        await delay(80);
+        continue;
+      }
+      connected = true;
+      if (win) {
+        const answer = once(probe, 'data');
+        probe.write(JSON.stringify({ client: randomUUID(), tool: 'spark_sessions', input: {} }) + '\n');
+        const [frame] = await answer;
+        assert.match(JSON.parse(frame.toString()).error, /认证失败/);
+      }
+      probe.destroy();
+      break;
+    }
     assert.equal(child.exitCode, null, err);
-    const socket = (await readdir(dir)).find((n) => n.endsWith('.sock'));
-    assert.ok(socket, '没有生成本机套接字');
-    assert.equal((await stat(dir)).mode & 0o077, 0);
-    assert.equal((await stat(join(dir, socket))).mode & 0o077, 0);
+    assert.ok(connected, '未能连接本机 IPC。');
+    if (win) assert.equal((await stat(join(dir, 'ipc-access.key'))).size, 64);
+    else {
+      assert.equal((await stat(dir)).mode & 0o077, 0);
+      assert.equal((await stat(socket)).mode & 0o077, 0);
+    }
     await Promise.all(
       ['a', 'b'].map(async (name) => {
         const c = new Client({ name, version: '0.1' });
