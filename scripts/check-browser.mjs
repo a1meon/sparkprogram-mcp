@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { checkPlayer } from './check-player.mjs';
 if (process.env.GITHUB_ACTIONS !== 'true') throw new Error('仅用于 GitHub Actions 的临时浏览器检查。');
 const tmp = await mkdtemp(join(tmpdir(), 'Spark 测试 '));
 process.env.SPARK_PROFILE_DIR = join(tmp, '独立 Chrome');
+// The player imports platform settings. Load it only after isolating the profile.
+const { checkPlayer } = await import('./check-player.mjs');
 const { Session } = await import('../src/ui.mjs');
 const { userDir } = await import('../src/domain.mjs');
 assert.equal(userDir, process.env.SPARK_PROFILE_DIR);
