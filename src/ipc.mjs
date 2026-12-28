@@ -42,7 +42,7 @@ function request(data, timeout = 9 * 60 * 1000, credential = access) {
   return new Promise((resolve, reject) => {
     const conn = createConnection(socket);
     let buffer = '';
-    conn.setTimeout(timeout, () => conn.destroy(new Error('服务超时。请核实浏览器状态，勿自动重复请求。')));
+    conn.setTimeout(timeout, () => conn.destroy(new Error('服务超时。请核实原操作，勿自动重复请求。')));
     conn.setEncoding('utf8');
     conn.on('error', reject);
     conn.once('connect', () => conn.write(JSON.stringify({ ...data, access: credential }) + '\n'));
@@ -60,7 +60,7 @@ function request(data, timeout = 9 * 60 * 1000, credential = access) {
       }
     });
     conn.on('end', () => {
-      if (!buffer.includes('\n')) reject(new Error('浏览器服务已停止，请核实操作结果。'));
+      if (!buffer.includes('\n')) reject(new Error('本机服务已停止，请核实操作结果。'));
     });
   });
 }
@@ -78,6 +78,7 @@ export async function browserStatus(client) {
     return {
       browserChecked: true,
       workerConnected: true,
+      activeMode: result.mode ?? null,
       chromeRunning: result.chromeRunning,
       canvasReady: result.canvasReady,
       boardReady: result.boardReady,
@@ -110,7 +111,10 @@ export async function callWorker(data) {
   } catch (e) {
     if (!unavailable(e)) throw e;
   }
-  check(data.tool === 'spark_open', '请先调用 spark_open 打开专用 Chrome 并完成登录。');
+  check(
+    data.tool === 'spark_open',
+    '请先调用 spark_open 连接 SparkAI。若刚提交过任务，请先查询原记录，勿重复提交。',
+  );
   const worker = spawn(process.execPath, [fileURLToPath(new URL('./worker.mjs', import.meta.url))], {
     detached: true,
     stdio: 'ignore',
@@ -132,7 +136,7 @@ export async function callWorker(data) {
       if (!unavailable(e)) throw e;
     }
   }
-  throw new Error('无法启动本机浏览器服务，请检查配置、权限及 Node.js 版本。');
+  throw new Error('无法启动本机服务，请检查配置、权限及 Node.js 版本。');
 }
 export function safeError(error) {
   const s = String(error?.message || error)

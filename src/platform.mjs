@@ -3,7 +3,7 @@ import { posix, win32 } from 'node:path';
 import { statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 
-export const version = '0.3.0';
+export const version = '0.4.0';
 const isFile = (file) => {
   try {
     return statSync(file).isFile();
@@ -77,8 +77,9 @@ export function isLocalPath(file, windows = process.platform === 'win32') {
   return windows ? /^[A-Za-z]:[\\/][^:\0]*$/u.test(file) : posix.isAbsolute(file);
 }
 export function ipcAddress(os) {
+  // An active browser-only worker cannot handle API calls from a newer client.
   const digest = createHash('sha256')
-    .update(JSON.stringify(os.windows ? [os.dir, os.profile] : os.profile))
+    .update(JSON.stringify([version, os.dir, os.profile]))
     .digest('hex');
   return os.windows
     ? '\\\\.\\pipe\\sparkprogram-' + digest.slice(0, 32)

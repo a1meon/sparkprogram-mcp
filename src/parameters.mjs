@@ -7,6 +7,7 @@ const titles = {
   ratio: '画面比例',
   duration: '时长（秒）',
   count: '生成张数',
+  quality: '画质（auto 自动，low 低，medium 标准，high 高）',
 };
 
 // Do not turn the website's current setting into a user choice.

@@ -81,7 +81,8 @@ try {
   await listen();
 }
 const timer = setInterval(() => {
-  if (!busy && !runtime.session.context && Date.now() - last > 60000) {
+  const idle = runtime.clients.size ? 30 * 60 * 1000 : 60000;
+  if (!busy && !runtime.session.context && !runtime.deliveries.pending && Date.now() - last > idle) {
     clearInterval(timer);
     worker.close();
   }

@@ -1,0 +1,167 @@
+import { hash, compact, check, sleep, unique } from './domain.mjs';
+import { rows } from './api-models.mjs';
+import { id, parseJSON } from './http.mjs';
+import { askTag, matchTag } from './tags.mjs';
+
+export const conversations = '/sys/v1/ai/conversation',
+  projects = '/sys/v1/canvas/projects';
+const assets = '/sys/v1/ai/video-asset';
+const enabled = (items) => rows(items ?? []).filter((x) => x.enabled !== false);
+export async function tree(api) {
+  return enabled(await api.get('/sys/v1/ai/conversation-tag/enabled-list'));
+}
+export function tagChoices(tags, primary) {
+  if (!primary) return { primaryOptions: tags.map((t) => t.name), next: askTag };
+  const parent = unique(tags, (t) => t.name === primary, '一级项目');
+  return { primary, secondaryOptions: enabled(parent.children).map((t) => t.name), next: askTag };
+}
+export function selectTag(tags, tag) {
+  const parent = unique(tags, (t) => t.name === tag.primary, '一级项目');
+  const sub = enabled(parent.children);
+  const child = tag.secondary ? unique(sub, (t) => t.name === tag.secondary, '二级项目') : null;
+  check(child || !sub.length || tag.primaryOnly, '请用户明确选择二级项目。' + askTag);
+  return id((child || parent).id);
+}
+export function binding(tags, resource, expected) {
+  const values = resource.ipId ? [{ id: resource.ipId }] : resource.tags || [];
+  check(Array.isArray(values) && values.length <= 1, '当前对象绑定多个标签，请在网页中核对。');
+  const tagId = values[0]?.id;
+  const empty = { primary: null, secondary: null, needsSecondary: false };
+  if (!tagId && !expected) return empty;
+  const parent = unique(
+    tags,
+    (p) => String(p.id) === String(tagId) || enabled(p.children).some((c) => String(c.id) === String(tagId)),
+    '项目标签',
+  );
+  const children = enabled(parent.children);
+  const child = children.find((c) => String(c.id) === String(tagId));
+  const actual = {
+    primary: parent.name,
+    secondary: child?.name ?? null,
+    needsSecondary: !child && !!children.length,
+  };
+  if (!expected) return actual;
+  check(selectTag(tags, expected) === id(tagId), '指定标签与当前绑定不同，未提交。');
+  return matchTag(actual, expected);
+}
+export async function conversationsList(api) {
+  return rows(await api.get(conversations + '/page'));
+}
+export async function findProject(api, name) {
+  const list = rows(await api.get(projects));
+  return unique(list, (x) => x.name === name, '画布项目');
+}
+function parsed(v) {
+  try {
+    return typeof v === 'string' ? parseJSON(v) : v;
+  } catch {
+    return null;
+  }
+}
+export function taskState(s) {
+  const status = String(s || '').toLowerCase();
+  if (['succeeded', 'success', 'done', 'completed'].includes(status)) return 'ready';
+  if (['cancelled', 'canceled', 'deleted_upstream'].includes(status)) return 'cancelled';
+  if (['generating', 'running', 'processing'].includes(status)) return 'running';
+  if (['queued', 'pending', 'failed', 'expired'].includes(status)) return status;
+  return 'unknown';
+}
+export const videoSource = (r) =>
+  r.ossVideoObjectKey || r.videoOssObjectKey || r.videoPlayUrl || r.result?.url;
+export function taskRow(r, includePrompt = true) {
+  const p = parsed(r.resultJson),
+    meta = p?.data ?? p ?? {},
+    content = parsed(r.materialsJson);
+  const prompt = String(r.promptText ?? '');
+  const state = taskState(r.status);
+  return {
+    id: id(r.taskId),
+    state,
+    canDownload: !!videoSource(r) && state === 'ready',
+    model: r.model,
+    prompt: includePrompt ? prompt : prompt.slice(0, 96),
+    duration: r.duration ?? meta.duration,
+    ratio: r.ratio ?? meta.ratio,
+    resolution: r.resolution ?? meta.resolution,
+    referenceCount: Array.isArray(content) ? content.filter((c) => c.type !== 'text').length : undefined,
+  };
+}
+export async function history(api, session, a) {
+  const found = new Map();
+  const pages = (a.scrolls ?? 8) + 1;
+  for (let cursor = 1; cursor <= pages; cursor++) {
+    const detail = await api.get(conversations + '/' + id(session.id), { cursor, limit: 20 });
+    check(id(detail.id) === id(session.id), '会话发生变化。');
+    const page = detail.generationTaskPage;
+    for (const row of rows(page || [])) {
+      const key = id(row.taskId);
+      if (a.id && a.id !== key) continue;
+      if (a.keyword && !compact((row.promptText ?? '') + ' ' + row.model).includes(compact(a.keyword)))
+        continue;
+      found.set(key, row);
+    }
+    if (found.size >= (a.id ? 1 : a.limit) || cursor >= Number(page?.pages || 1)) break;
+  }
+  const list = [...found.values()].sort(
+    (a, b) =>
+      String(b.taskId).length - String(a.taskId).length || String(b.taskId).localeCompare(String(a.taskId)),
+  );
+  if (a.id) return list[0];
+  return { session: session.title, tasks: list.slice(0, a.limit).map((r) => taskRow(r, a.includePrompt)) };
+}
+export async function pollTask(api, taskId, canvas = false) {
+  const res = await api.get('/sys/v1/ai/' + (canvas ? 'task/' : 'video-generation/task/') + id(taskId));
+  check(res && (!res.taskId || id(res.taskId) === taskId), '任务 ID 不匹配。');
+  return { ...res, taskId };
+}
+export async function taskDetail(api, session, args) {
+  const start = Date.now();
+  const original = await history(api, session, args);
+  check(original, '在当前会话查找范围内没有匹配任务。请确认会话或增大 scrolls。');
+  let row = original;
+  do {
+    const state = taskState(row.status);
+    if (
+      !args.refresh &&
+      ((state === 'ready' && videoSource(row)) || ['expired', 'failed', 'cancelled'].includes(state))
+    )
+      break;
+    const fresh = await pollTask(api, args.id);
+    row = { ...original, ...fresh, promptText: original.promptText, materialsJson: original.materialsJson };
+    if (['ready', 'expired', 'failed', 'cancelled'].includes(taskState(row.status))) break;
+    const remaining = args.waitSeconds * 1000 - (Date.now() - start);
+    if (!(remaining > 0)) break;
+    await sleep(Math.min(remaining, 4000));
+  } while (true);
+  return row;
+}
+export async function listAssets(api, keys, { offset, limit }) {
+  const list = [];
+  for (let cursor = 1; cursor <= 30 && list.length < offset + limit; cursor++) {
+    const page = await api.get(assets + '/page', { cursor, limit: 20, favoritedOnly: false });
+    const groups = rows(page);
+    const batch = groups.flatMap((g) => g.items ?? [g]);
+    for (const item of batch) {
+      const asset = item.asset ?? item;
+      const value = id(asset.id),
+        assetKey = hash([api.session.uid, api.session.spaceId, value]).slice(0, 24);
+      keys.set(assetKey, value);
+      list.push({ assetKey, index: list.length, duration: asset.duration });
+    }
+    if (!batch.length || cursor >= Number(page.pages ?? (batch.length < 20 ? cursor : 30))) break;
+  }
+  return { loaded: list.length, assets: list.slice(offset, offset + limit) };
+}
+export async function getAsset(api, keys, key, save) {
+  const value = keys.get(key);
+  check(value, '请先用 spark_assets 列出作品，勿跨客户端使用标识。');
+  const item = await api.get(assets + '/' + id(value) + '/detail');
+  check(id(item.asset?.id) === value, '作品标识不匹配。');
+  const task = item.generationTask;
+  if (save) return save(api, item.asset.ossObjectKey || videoSource(task || {}), 'asset-' + key);
+  return {
+    assetKey: key,
+    prompt: task?.promptText ?? '',
+    parameters: task ? taskRow(task) : { duration: item.asset.duration },
+  };
+}

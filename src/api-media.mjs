@@ -1,0 +1,132 @@
+import { randomUUID } from 'node:crypto';
+import { extname, join } from 'node:path';
+import { createWriteStream } from 'node:fs';
+import { mkdir, stat, unlink, link, copyFile, open } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
+import { check, downloadDir } from './domain.mjs';
+import { isLocalPath } from './platform.mjs';
+import { id } from './http.mjs';
+
+export const kinds = { 图片: 'image', 视频: 'video', 音频: 'audio' };
+// Only use identifiers returned by the selected SparkAI resource. Never accept a URL from MCP input.
+export function objectKey(source, bucket, region) {
+  let key = String(source || '').trim();
+  if (/^https?:/i.test(key)) {
+    const url = new URL(key);
+    check(
+      url.protocol === 'https:' &&
+        !url.username &&
+        !url.password &&
+        url.host === bucket + '.' + region + '.aliyuncs.com',
+      '媒体地址不是当前 SparkAI 存储地址，请使用网页模式下载。',
+    );
+    key = decodeURIComponent(url.pathname.slice(1));
+  }
+  check(
+    key && !/[\\\x00-\x1f?#:]/.test(key) && !key.split('/').some((x) => ['', '.', '..'].includes(x)),
+    '作品存储路径不可用。',
+  );
+  return key;
+}
+async function storage(api) {
+  const s = await api.get('/sys/v1/oss/sts');
+  const bucket = s.Bucket || 'xh-sparkprogram',
+    region = s.Region || 'oss-cn-hangzhou';
+  check(
+    /^[a-z0-9-]{3,63}$/.test(bucket) &&
+      /^oss-[a-z0-9-]+$/.test(region) &&
+      s.AccessKeyId &&
+      s.AccessKeySecret &&
+      s.SecurityToken,
+    '存储授权不可用。',
+  );
+  const { default: OSS } = await import('ali-oss');
+  const store = new OSS({
+    bucket,
+    region,
+    secure: true,
+    authorizationV4: true,
+    accessKeyId: s.AccessKeyId,
+    accessKeySecret: s.AccessKeySecret,
+    stsToken: s.SecurityToken,
+    timeout: 120000,
+  });
+  return { store, bucket, region };
+}
+export async function upload(api, files) {
+  if (!files.length) return [];
+  const { store } = await storage(api);
+  const { spaceId, uid } = api.session;
+  const result = [];
+  for (const file of files) {
+    const kind = kinds[file.kind];
+    const key = [
+      'users',
+      id(spaceId || 'unknown'),
+      id(uid),
+      kind,
+      randomUUID() + extname(file.path).toLowerCase(),
+    ].join('/');
+    try {
+      if (file.bytes < 5 * 1024 * 1024) await store.put(key, file.path);
+      else await store.multipartUpload(key, file.path, { parallel: 3, partSize: 2 * 1024 * 1024 });
+    } catch {
+      throw new Error(
+        '素材 ' + file.label + ' 上传未确认，已成功 ' + result.length + ' 个，未提交生成。不要自动重传。',
+      );
+    }
+    result.push({ kind, url: key });
+  }
+  return result;
+}
+
+export async function saveMedia(api, source, label, kind = 'video') {
+  check(isLocalPath(downloadDir), '下载目录必须为本机绝对路径。');
+  check(source, '没有可下载的成片。');
+  const { store, bucket, region } = await storage(api);
+  let key;
+  try {
+    key = objectKey(source, bucket, region);
+  } catch {
+    throw new Error('未识别的媒体来源，未下载。可用网页模式核对。');
+  }
+  const ext = extname(key).toLowerCase();
+  const suffix = /^\.(mp4|mov|webm|m4v|png|jpg|jpeg|gif|webp|wav|mp3)$/.test(ext)
+    ? ext
+    : { image: '.png', audio: '.wav', video: '.mp4' }[kind] || '.bin';
+  const name = label.replace(/[^a-z0-9_-]/gi, '_') + '-' + randomUUID();
+  await mkdir(downloadDir, { recursive: true, mode: 0o700 });
+  const dest = join(downloadDir, name + suffix),
+    temp = join(downloadDir, '.' + name + '.part');
+  try {
+    const { stream } = await store.getStream(key);
+    await pipeline(stream, createWriteStream(temp, { flags: 'wx', mode: 0o600 }));
+    const info = await stat(temp);
+    check(info.size > 0, '文件为空。');
+    if (kind === 'video') {
+      const handle = await open(temp, 'r');
+      try {
+        const buf = Buffer.alloc(16);
+        await handle.read(buf, 0, 16, 0);
+        check(
+          /^(....ftyp|....moov|....mdat|\x1aE\xdf\xa3)/s.test(buf.toString('latin1')),
+          '视频文件头不正确。',
+        );
+      } finally {
+        await handle.close();
+      }
+    }
+    try {
+      await link(temp, dest);
+    } catch (e) {
+      if (!['ENOTSUP', 'EOPNOTSUPP', 'EPERM', 'EXDEV', 'ENOSYS', 'EINVAL'].includes(e.code)) throw e;
+      await copyFile(temp, dest, constants.COPYFILE_EXCL);
+    }
+    return { path: dest, bytes: info.size };
+  } catch {
+    throw new Error('媒体下载未完成，请检查权限、有效期和下载目录。不要重复生成。');
+  } finally {
+    await unlink(temp).catch(() => {});
+  }
+}

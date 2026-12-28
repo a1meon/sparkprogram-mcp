@@ -14,10 +14,14 @@ import {
 } from './canvas.mjs';
 import { Deliveries } from './delivery.mjs';
 import { tools } from './tools.mjs';
+import { ApiRuntime } from './api.mjs';
+import { loadSession, SparkHTTP, signIn } from './http.mjs';
 
 export class Runtime {
-  constructor(session = new Session(), enqueue = (fn) => fn()) {
+  constructor(session = new Session(), enqueue = (fn) => fn(), read = loadSession) {
     this.session = session;
+    this.read = read;
+    this.clients = new Map();
     this.tickets = new Tickets();
     this.deliveries = new Deliveries(enqueue);
   }
@@ -30,9 +34,30 @@ export class Runtime {
     const gen = () => session.page('generate'),
       works = () => session.page('assets'),
       list = () => session.page('canvas');
-    if (tool === 'spark_health') return session.status();
-    if (tool === 'spark_open') return session.open(a.area);
+    const active = this.clients.get(client);
+    if (tool === 'spark_health') return { ...(await session.status()), mode: active?.mode ?? null };
+    if (tool === 'spark_open') {
+      if (a.mode === 'browser') {
+        this.clients.set(client, { mode: 'browser' });
+        return { ...(await session.open(a.area)), mode: 'browser' };
+      }
+      const credentials = await this.read();
+      if (!credentials) {
+        this.clients.delete(client);
+        return { area: a.area, mode: 'api', ready: false, loginRequired: true, message: signIn };
+      }
+      const runtime =
+        active?.mode === 'api' && hash(credentials) === hash(active.api.session)
+          ? active
+          : new ApiRuntime(client, new SparkHTTP(credentials, fetch, this.read), this.deliveries);
+      runtime.mode = 'api';
+      this.clients.set(client, runtime);
+      return runtime.open(a.area);
+    }
     if (tool === 'spark_delivery') return this.deliveries.read(client, a);
+    if (active?.mode === 'api') return { ...(await active.call(tool, a)), mode: 'api' };
+    if (!active && session instanceof Session && tool !== 'spark_submit')
+      throw new Error('请先调用 spark_open 连接 SparkAI 接口。');
     if (tool === 'spark_submit') {
       const item = tickets.take(client, a.ticket);
       check(hash(item.tag) === hash(a.tag), '标签与已核对的草稿不一致，未提交。');

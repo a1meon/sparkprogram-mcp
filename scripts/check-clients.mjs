@@ -35,7 +35,7 @@ for (const [label, config] of Object.entries(clients)) {
     assert.deepEqual(found.map((t) => t.name).sort(), Object.keys(tools).sort());
     const call = async (name, args) => mcp.callTool({ name, arguments: args });
     const status = await call('spark_health', {});
-    assert.equal(status.structuredContent.chromeInstalled, true);
+    assert.equal(status.structuredContent.defaultMode, 'api');
     const args = { prompt: '雨滴从窗玻璃上划过。' };
     if (process.argv[2])
       Object.assign(args, {

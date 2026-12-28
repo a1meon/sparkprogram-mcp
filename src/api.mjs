@@ -1,0 +1,266 @@
+import { check, hash, plan, publicPlan, validateFiles, unique, Tickets } from './domain.mjs';
+import { id } from './http.mjs';
+import {
+  tree,
+  tagChoices,
+  selectTag,
+  binding,
+  conversations,
+  conversationsList,
+  projects,
+  findProject,
+  history,
+  taskDetail,
+  taskRow,
+  videoSource,
+  pollTask,
+  taskState,
+  listAssets,
+  getAsset,
+} from './api-history.mjs';
+import { models, selectVideo, modelChoices, validateMedia, videoRequest } from './api-models.mjs';
+import { kinds, upload, saveMedia } from './api-media.mjs';
+import {
+  canvas,
+  canvasAction,
+  canvasIdentity,
+  prepareNode,
+  markSubmitted,
+  finishNode,
+} from './api-canvas.mjs';
+
+// One state per MCP connection. Credentials, signed object keys and raw canvas blobs
+// stay inside the local worker and never enter tool parameters or results.
+export class ApiRuntime {
+  constructor(client, api, deliveries, media = { upload, save: saveMedia }) {
+    this.client = client;
+    this.api = api;
+    this.deliveries = deliveries;
+    this.media = media;
+    this.tickets = new Tickets();
+    this.keys = new Map();
+  }
+  async open(area) {
+    let session;
+    if (area === 'generate') {
+      const items = await conversationsList(this.api);
+      const match = items.find((r) => id(r.id) === this.current) ?? items[0];
+      this.current = match ? id(match.id) : undefined;
+      session = match?.title;
+    } else if (area === 'canvas') await canvasAction(this.api, 'spark_canvas_projects', {});
+    else await listAssets(this.api, this.keys, { offset: 0, limit: 1 });
+    return { area, session, ready: true, mode: 'api', browserRequired: false };
+  }
+  async session(name) {
+    const list = await conversationsList(this.api);
+    const current = name
+      ? unique(list, (c) => c.title === name, '会话')
+      : this.current
+        ? list.find((c) => id(c.id) === this.current)
+        : list[0];
+    check(current, '没有选定会话，请列出会话或新建已打标签的会话。');
+    if (this.current) check(id(current.id) === this.current, '请先用 spark_switch_session 切换到指定会话。');
+    this.current = id(current.id);
+    return current;
+  }
+  async bind(tool, a) {
+    const api = this.api,
+      tags = await tree(api);
+    if (tool === 'spark_tags') return tagChoices(tags, a.primary);
+    if (tool === 'spark_new_session') {
+      check(!this.draft, '请先处理本连接中未提交的草稿。');
+      const tagId = selectTag(tags, a.tag);
+      const result = await api.post(conversations, { title: a.title, tagIds: [tagId], isPinned: false });
+      this.current = id(result?.id ?? result);
+      this.draft = null;
+      this.tickets.invalidate('generate');
+      return { changed: true, title: a.title, tag: binding(tags, await this.session(a.title), a.tag) };
+    }
+    const read = () => (a.project ? findProject(api, a.project) : this.session());
+    const current = await read();
+    if (tool === 'spark_binding') return binding(tags, current);
+    const tagId = selectTag(tags, a.tag),
+      key = id(current.id);
+    check(a.confirmChange === true, '改绑需要单独授权。');
+    if (a.project) await api.put(projects + '/' + key + '/ip', { ipId: tagId });
+    else {
+      check((current.tags || []).length <= 1, '原会话有多个标签，请用网页处理。');
+      await api.put(conversations + '/' + key, {
+        id: key,
+        title: current.title,
+        tagIds: [tagId],
+        isPinned: current.isPinned,
+      });
+      this.draft = null;
+    }
+    this.tickets.invalidate(a.project ? 'canvas' : 'generate');
+    const updated = await read();
+    check(id(updated.id) === key, '改绑结果须核实，禁止自动重试。');
+    return { changed: true, title: updated.title, tag: binding(tags, updated, a.tag) };
+  }
+  issue(draft, scope, tag) {
+    return {
+      ...draft.result,
+      ...this.tickets.issue(this.client, scope, draft.identity, { draft, tag }),
+      next: '请用户核对项目标签、素材、参数、提示词和本次额度，明确确认后才能提交。',
+    };
+  }
+  async prepare(a, review = false) {
+    const api = this.api,
+      session = await this.session(a.session);
+    const tags = await tree(api);
+    const tag = binding(tags, session, a.tag);
+    const identity = [id(session.id), session.title, selectTag(tags, a.tag), tag];
+    this.tickets.invalidate('generate');
+    if (review) {
+      check(
+        this.draft && hash(this.draft.identity) === hash(identity),
+        '没有本连接准备的 API 草稿。网页未提交的草稿只能用网页模式复核。',
+      );
+      for (const [k, v] of Object.entries(this.draft.result.settings))
+        check(a[k] == null || a[k] === v, '复核参数有变化，请重新准备。');
+      return this.issue(this.draft, 'generate', a.tag);
+    }
+    check(!this.draft || a.replace, 'API 草稿已存在，请先核对，确认覆盖后传 replace=true。');
+    const build = plan(a.prompt, a.references);
+    await validateFiles(build.files);
+    const options = selectVideo(await models(api), a, session.title);
+    if (options.pending) return options.pending;
+    const { m, settings } = options;
+    validateMedia(
+      m,
+      settings,
+      build.files.map((f) => ({ kind: kinds[f.kind] })),
+    );
+    const files = await this.media.upload(api, build.files);
+    const request = videoRequest(m, settings, build.canonical, files, { conversationId: id(session.id) });
+    const result = {
+      ...publicPlan(build),
+      session: session.title,
+      tag,
+      settings,
+      uploaded: files.length > 0,
+    };
+    this.draft = { result, identity, request, isVideo: true };
+    return this.issue(this.draft, 'generate', a.tag);
+  }
+  async submit(a) {
+    const item = this.tickets.take(this.client, a.ticket),
+      { draft } = item;
+    check(a.confirmSpend === true && hash(item.tag) === hash(a.tag), '项目标签或额度确认不一致，未提交。');
+    const api = this.api,
+      onCanvas = item.scope === 'canvas';
+    let board;
+    if (onCanvas) {
+      board = await canvas(api, draft.args);
+      this.tickets.verify(item, canvasIdentity(board));
+    } else {
+      check(this.draft === draft, '草稿已变化。');
+      const current = await this.session(draft.result.session);
+      const tags = await tree(api);
+      this.tickets.verify(item, [
+        id(current.id),
+        current.title,
+        selectTag(tags, a.tag),
+        binding(tags, current, a.tag),
+      ]);
+    }
+    // This is the only chargeable request. Never replay it, including on an unknown response.
+    let taskId;
+    try {
+      const created = await api.post(draft.request.path, draft.request.body);
+      taskId = id(created.taskId);
+    } catch {
+      if (!onCanvas) this.draft = null;
+      return {
+        submission: 'unknown',
+        retry: false,
+        warning: '提交结果未确认，请核对任务列表或画布，禁止自动重试或切换网页再提交。',
+      };
+    }
+    const result = {
+      submission: 'observed',
+      id: taskId,
+      retry: false,
+      tag: draft.result.tag,
+      session: draft.result.session,
+    };
+    let key,
+      sync = onCanvas;
+    if (onCanvas) {
+      result.nodeId = draft.args.nodeId;
+      key = hash([board.scope, draft.args.nodeId]);
+      this.deliveries.supersede(key);
+      try {
+        await markSubmitted(api, board, draft.args.nodeId, taskId);
+      } catch {
+        sync = false;
+        result.warning = '任务已创建，但画布写回未确认，请核对原节点，不要重提。';
+      }
+    } else this.draft = null;
+    const deliver = draft.isVideo && a.autoDeliver;
+    if (!sync && !deliver) return result;
+    const poll = async () => {
+      const task = await pollTask(api, taskId, onCanvas);
+      const state = taskState(task.status);
+      if (!['ready', 'cancelled', 'failed', 'expired'].includes(state)) return { state };
+      let warning;
+      if (sync) {
+        try {
+          await finishNode(api, draft, task);
+        } catch {
+          warning = '画布结果同步未确认，请核对节点，不要重新提交。';
+        }
+      }
+      if (state !== 'ready') return { state, warning };
+      if (!deliver) return { state: 'synced', warning };
+      const file = await this.media.save(api, videoSource(task), 'task-' + taskId);
+      return { state: 'saved', ...file, warning };
+    };
+    const receipt = this.deliveries.start(this.client, poll, key);
+    return deliver ? { ...result, ...receipt } : result;
+  }
+  async call(tool, a) {
+    const api = this.api;
+    if (['spark_tags', 'spark_binding', 'spark_new_session', 'spark_bind'].includes(tool))
+      return this.bind(tool, a);
+    if (tool === 'spark_sessions' || tool === 'spark_switch_session') {
+      const list = await conversationsList(api);
+      if (a.name) {
+        const next = unique(list, (s) => s.title === a.name, '会话');
+        check(!this.draft || id(next.id) === this.current, '存在尚未提交的草稿，未切换。');
+        this.current = id(next.id);
+      }
+      const active = list.find((s) => id(s.id) === this.current) ?? (!this.current ? list[0] : null);
+      return { current: active?.title, names: list.map((s) => s.title) };
+    }
+    if (tool === 'spark_controls') {
+      const list = await models(api);
+      return {
+        choices: { model: list.map((m) => m.label) },
+        byModel: list.map((m) => ({ model: m.label, ...modelChoices(list, m.label).choices })),
+      };
+    }
+    if (tool === 'spark_prepare' || tool === 'spark_review') return this.prepare(a, tool === 'spark_review');
+    if (tool === 'spark_canvas_prepare') {
+      this.tickets.invalidate('canvas');
+      const draft = await prepareNode(api, a);
+      return draft.pending ?? this.issue(draft, 'canvas', a.tag);
+    }
+    if (tool === 'spark_submit') return this.submit(a);
+    if (tool === 'spark_tasks') return history(api, await this.session(), a);
+    if (tool === 'spark_download' || tool === 'spark_task') {
+      const current = await this.session();
+      const raw = await taskDetail(api, current, a);
+      const row = taskRow(raw);
+      if (tool === 'spark_task') return { session: current.title, ...row };
+      check(row.canDownload, '当前任务尚不能下载。');
+      return this.media.save(api, videoSource(raw), 'task-' + a.id);
+    }
+    if (tool === 'spark_assets') return listAssets(api, this.keys, a);
+    if (tool === 'spark_asset' || tool === 'spark_asset_download')
+      return getAsset(api, this.keys, a.assetKey, tool.endsWith('download') ? this.media.save : null);
+    if (tool.startsWith('spark_canvas_')) return canvasAction(api, tool, a, this.media.save);
+    throw new Error('未知的 SparkAI 操作。');
+  }
+}

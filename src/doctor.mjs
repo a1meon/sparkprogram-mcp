@@ -2,6 +2,8 @@ import { system, version } from './platform.mjs';
 import { pathToFileURL } from 'node:url';
 import { userDir, inbox, roots, downloadDir } from './domain.mjs';
 import { tools } from './tools.mjs';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 export function health() {
   return {
     version,
@@ -11,6 +13,9 @@ export function health() {
     architecture: process.arch,
     node: process.version,
     tools: Object.keys(tools).length,
+    defaultMode: 'api',
+    apiSessionPresent: existsSync(join(system.dir, 'api-session.json')),
+    browserRequired: false,
     chromeInstalled: Boolean(system.chrome),
     chromePath: system.chrome || null,
     userDir,

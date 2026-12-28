@@ -2,7 +2,9 @@
 
 [![Windows 和 macOS 测试](https://github.com/a1meon/sparkprogram-mcp/actions/workflows/test.yml/badge.svg)](https://github.com/a1meon/sparkprogram-mcp/actions/workflows/test.yml)
 
-通过本机 Chrome 操作 [SparkProgram](https://ai.sparkprogram.cn/)，准备视频、绑定参考素材、查询作品和管理画布。支持 **Windows 和 macOS**，可接入 Codex、Claude Code、Claude Desktop 及其他支持本地 stdio 的 MCP 客户端。非官方项目。
+默认直接调用 [SparkAI](https://ai.sparkprogram.cn/) 网页使用的业务接口，支持准备视频、绑定参考素材、查询作品和管理画布。**接口模式无需安装或打开 Chrome**，原网页模式仍可选。适用于 Windows 和 macOS，可接入 Codex、Claude Code 和 Claude Desktop。非官方项目。
+
+这些接口没有公开的兼容性承诺。详情见[网页请求与返回字段清单](docs/requests.md)。0.4.0 依据网页代码和模拟响应开发，未使用真实账号跑通直连。建议首次登录后只读核对项目、标签和历史记录，再进行写操作。
 
 ## 一句话安装
 
@@ -12,7 +14,7 @@
 请按 https://github.com/a1meon/sparkprogram-mcp 的说明，为当前智能体安装 SparkProgram MCP，并保留原有配置。
 ```
 
-智能体应在目标电脑上检测系统。若无法判断用户想安装到哪个客户端，请先询问。纯网页聊天无法直接修改本机配置。环境需要 Google Chrome、Git、Node.js 22.12 或更高版本、npm 和有权访问网站的账号。首次使用需在独立的 Chrome 窗口中登录。
+智能体应在目标电脑上检测系统。若无法判断用户想安装到哪个客户端，请先询问。纯网页聊天无法直接修改本机配置。环境需要 Git、Node.js 22.12 或更高版本、npm 和有权访问网站的账号。仅网页模式需要 Google Chrome。
 
 ## 一句话使用
 
@@ -79,9 +81,19 @@ npm ci --ignore-scripts
 
 ## 第一次使用
 
-先发下面这句话。第一次会打开独立 Chrome 窗口，请在其中自行完成登录，再让助手继续。
+在安装目录用自己的交互式终端执行一次以下命令，Windows 和 macOS 相同。请亲自输入账号和密码，密码输入时不显示。不要把密码或令牌粘贴给智能体。
 
-> 用 sparkprogram 打开生成页，列出我可以选的一级项目标签和当前可用模型。先不要创建会话、上传或生成。
+```sh
+node scripts/login.mjs
+```
+
+本机通过 HTTPS 向 SparkAI 提交登录信息，验证模块权限并保存当前会话。不会读取常用 Chrome 的数据。已在该电脑登录网页的用户也需单独登录接口。令牌失效后重新执行同一命令。移除本机 API 会话用 `node scripts/login.mjs --logout`，该操作不会注销其他设备。
+
+然后在对话里说以下这句话。
+
+> 用 sparkprogram 直连 SparkAI，列出我可以选的一级项目标签和当前可用模型。先不要创建会话、上传或生成。
+
+`spark_open` 默认使用 `mode: "api"`。返回 `ready: true` 才表示目标区域的请求成功。没有本机会话时返回登录指引，不自动启动浏览器。接口模式在本地内存中准备普通生成草稿，上传素材会写入对象存储。网页中尚未提交的草稿、部分特殊人像引用及不支持的媒体地址请用 `spark_open` 指定 `mode: "browser"`，在专用 Chrome 单独登录。两种模式不共享草稿或确认凭据。写入结果不明确时禁止换模式重试。
 
 登录后可以这样操作。
 
@@ -110,8 +122,8 @@ npm ci --ignore-scripts
 
 - `spark_submit` 默认启用 `autoDeliver`。只有确认已提交的视频任务才自动跟踪。生成页按原会话和任务 ID 定位，画布按原项目、分画布和视频节点核对结果。每次提交只启动一次自动下载。用户明确不需要自动下载时才传 `autoDeliver: false`。
 - 智能体收到 `deliveryId` 且 `done: false` 时，保持本轮对话运行，立即用该凭据调用 `spark_delivery`，每次默认等待 30 秒，直到 `done: true`。无需用户再问进度。成功时得到本机路径和 `resource_link`，请直接在原对话内展示视频。播放器依赖客户端支持，无法内嵌时提供可打开的本地文件链接。不要发布到外部服务或发送桌面通知。
-- 保持专用 Chrome 登录并停留在原会话或画布。后台每约 10 秒检查一次，最长两小时。失败、取消、切换会话或无法确认结果时停止，禁止重新提交。回传凭据仅供发起任务的 MCP 连接在当前浏览器服务存续期间使用，结果最多缓存 24 小时。
-- 本地 stdio 服务无法自行唤醒已经结束的聊天。若智能体停止等待或客户端退出，浏览器服务仍在运行时可继续下载，但不会另开对话发消息。已保存的视频保留在下载目录。
+- 接口模式使用原任务 ID 查询进度并下载，网页模式需保持专用 Chrome 登录并停留在原会话或画布。后台每约 10 秒检查一次，最长两小时。失败、取消或无法核对结果时停止。回传凭据仅供发起任务的 MCP 连接在本机服务存续期间使用，结果最多缓存 24 小时。
+- 本地 stdio 服务无法自行唤醒已经结束的聊天。若智能体停止等待或客户端退出，本机工作进程仍在运行且登录有效时可继续下载，但不会另开对话发消息。已保存的视频保留在下载目录。
 
 ### 参数示例
 
@@ -122,6 +134,7 @@ npm ci --ignore-scripts
   "session": "海边清晨",
   "tag": { "primary": "已确认的一级项目全名", "secondary": "已确认的二级项目全名" },
   "model": "Seedance2.0",
+  "capability": "全能参考",
   "duration": 4,
   "resolution": "720p",
   "ratio": "16:9",
@@ -137,16 +150,16 @@ npm ci --ignore-scripts
 
 ## 画布操作
 
-在其他电脑上查找已有节点时，请使用同一个 SparkAI 账号在该电脑的专用 Chrome 登录。这个服务通过网页读取画布，不需要本机导出文件，也不会连接其他电脑的浏览器。可以直接说：
+在其他电脑查找已有节点时，请先在该电脑登录同一账号和空间。接口模式直接读取服务器已保存的节点和连线，不需要本机导出文件。浏览器中尚未同步的修改不会出现在接口结果里。
 
 > 只用 sparkprogram 检查 SparkAI 画布。先调用 spark_health，再打开 canvas，列出项目并查找指定节点的提示词。只读，不修改、不生成。
 
-若当前对话找不到 `spark_health`，检查该客户端是否加载了 MCP。新版返回的 `mcpConnected` 表示工具已连通，`chromeRunning` 表示专用 Chrome 正在运行，`canvasReady` 和 `boardReady` 分别表示项目列表或画布编辑器已加载。未打开相应页面时为 false，不能据此断定登录失效。诊断本身不会启动浏览器。
+若当前对话找不到 `spark_health`，检查该客户端是否加载了 MCP。`mcpConnected` 表示工具已连通，`apiSessionPresent` 只表示本机会话文件存在，`activeMode` 表示当前连接选择的方式。`chromeRunning`、`canvasReady` 和 `boardReady` 只反映网页模式，在接口模式下可以全是 false。诊断不会登录或启动浏览器。
 
 `spark_canvas_projects` 列出项目。用 `spark_canvas_open` 传入项目全名 `project`，可指定分画布名 `board`。后续调用请传回准确的项目和分画布名称，避免跨项目操作。
 
 - 用 `spark_canvas_graph` 读取节点 ID、类型、位置、媒体状态和连线。用 `spark_canvas_node` 选中节点并查看参数。
-- `spark_canvas_add_node` 通过菜单添加文本、图片或视频节点。`spark_canvas_connect` 连接两个可见端口。两者都会修改项目，画布可能自动保存。若网页等待手动选位或节点不在视野内，请先查看画布状态。
+- `spark_canvas_add_node` 添加文本、图片或视频节点。`spark_canvas_connect` 连接节点。接口模式通过带版本号的画布保存请求写入。版本冲突时停止并要求重新读取，不覆盖并发修改。避免同时在网页里编辑同一张画布。
 - `spark_canvas_prepare` 在已有图片或视频节点填写提示词。缺失参数按网页可识别的选项询问，视频支持模型、时长、比例及分辨率，图片按可识别的比例与张数控件选择。画布目前复用已连接且可识别的素材，批量本地文件上传入口在生成页。提交仍需核对项目标签并调用 `spark_submit`。
 - `spark_canvas_download` 从选中节点下载作品。当前版本面向已有画布项目，没有项目删除、批量重排或自动创建新画布项目的工具。
 
@@ -155,7 +168,7 @@ npm ci --ignore-scripts
 | 操作 | 工具 |
 | --- | --- |
 | 按用户请求从 GitHub 更新 | `spark_update` |
-| 环境检查、离线素材计划、打开专用窗口、可用参数 | `spark_health` · `spark_plan` · `spark_open` · `spark_controls` |
+| 环境检查、离线素材计划、连接站点、可用参数 | `spark_health` · `spark_plan` · `spark_open` · `spark_controls` |
 | 可选标签、当前绑定、修改绑定 | `spark_tags` · `spark_binding` · `spark_bind` |
 | 新建、列出、切换会话 | `spark_new_session` · `spark_sessions` · `spark_switch_session` |
 | 准备、复核、提交、等待视频回传 | `spark_prepare` · `spark_review` · `spark_submit` · `spark_delivery` |
@@ -164,12 +177,12 @@ npm ci --ignore-scripts
 | 画布项目、打开、节点图、节点详情 | `spark_canvas_projects` · `spark_canvas_open` · `spark_canvas_graph` · `spark_canvas_node` |
 | 画布新增节点、连接、准备、下载 | `spark_canvas_add_node` · `spark_canvas_connect` · `spark_canvas_prepare` · `spark_canvas_download` |
 
-生成历史是虚拟滚动列表。当前会话和筛选条件影响可见范围，找不到任务时可调整 `scrolls`。作品页的 `assetKey` 由封面临时地址计算，刷新或链接过期后需重新列出。无法唯一确定时改用任务 ID。
+接口模式使用会话分页，网页模式读取虚拟滚动列表。查找较早任务时可增大 `scrolls`。作品的 `assetKey` 仅用于当前连接和模式，重新连接后请再次列出作品。
 
 ## 本机文件与运行方式
 
-- 客户端使用标准输入输出连接 MCP。Windows 通过命名管道和用户目录中的本机凭据连接浏览器进程，macOS 使用 Unix 套接字。多个客户端共用独立浏览器，操作按顺序执行。服务不开放 HTTP 监听端口。关闭独立 Chrome 后，空闲进程约一分钟退出。
-- 登录状态由独立 Chrome 保存，不读取普通 Chrome 的登录凭证。请勿分享上述本机运行目录、IPC 凭据或 Chrome 资料。结束使用时可在独立窗口退出网站账号。
+- 客户端使用标准输入输出连接 MCP。Windows 通过命名管道和本机凭据连接工作进程，macOS 使用 Unix 套接字。服务不开放 HTTP 监听端口。接口模式不运行 Chrome，工作进程在没有待处理任务且闲置约 30 分钟后退出。
+- 同一系统用户下的客户端共用本机 API 登录。会话文件位于 Windows 的 `%LOCALAPPDATA%\SparkProgram MCP\api-session.json` 或 macOS 的 `~/Library/Application Support/SparkProgram MCP/api-session.json`。文件包含会话令牌、用户 ID 和空间 ID，使用本机文件权限保护，不另行加密，不保存密码和刷新令牌。请勿复制到仓库、同步盘或聊天。更换账号后重新调用 `spark_open`。网页模式使用单独的 Chrome 资料。
 - 默认允许项目的 `inbox` 和用户目录下的 Desktop、Documents、Downloads、Pictures、Music 及 Videos（Windows）或 Movies（macOS）。只上传用户明确指定的本地文件，不支持 Windows 网络共享路径。OneDrive 重定向或自定义目录可以通过 `SPARK_UPLOAD_ROOTS` 指定。设置后会替换默认列表。
 - 指定多个素材目录时，Windows 可写 `D:\素材;E:\配音`，macOS 可写 `/Users/your-name/素材:/Users/your-name/配音`。用 `SPARK_DOWNLOAD_DIR` 指定下载目录。给各客户端配置相同环境变量，修改后关闭专用浏览器并等待旧进程退出，再重新打开客户端。
 - 服务端不会把素材签名地址作为工具返回值。历史提示词、会话名、项目标签和本机路径会按工具请求返回到所用 AI 客户端。请以任务需要为限查询。
@@ -194,4 +207,4 @@ npm run verify
 
 开发时已在 Chrome 检查生成页、两级项目标签、作品详情和画布控件，并验证了单张图片上传及真实的 `@图片1` 绑定。离线测试覆盖 MCP 握手、跨客户端连接、标签校验、参数表单、草稿变更、重复提交保护、模拟下载回传和本地 Git 镜像更新。
 
-计费提交、线上会话和画布写入、多文件上传、视频与音频引用、实际下载和各客户端内的播放效果仍需在使用者的账号环境中验证。页面结构、账号权限和模型变化可能影响操作。先从只读查询开始，遇到不确定的提交结果时请回到网站核对。
+新版接口的登录、标签、模型、分页、上传请求结构、画布版本保护、模拟生成与回传均使用离线测试验证。真实登录、对象存储、计费提交、实际画布写入和客户端内播放仍需在使用者的账号环境中验证。先从只读查询开始，遇到不确定的提交结果时请回到网站核对。

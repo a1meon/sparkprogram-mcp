@@ -93,6 +93,12 @@ test(
         const noBrowser = await c.callTool({ name: 'spark_sessions', arguments: {} });
         assert.ok(noBrowser.isError);
         assert.match(noBrowser.content[0].text, /spark_open/);
+        const open = await c.callTool({ name: 'spark_open', arguments: { area: 'canvas' } });
+        assert.equal(open.structuredContent.mode, 'api');
+        assert.equal(open.structuredContent.ready, false);
+        assert.equal(open.structuredContent.loginRequired, true);
+        const after = await c.callTool({ name: 'spark_health', arguments: {} });
+        assert.equal(after.structuredContent.chromeRunning, false);
         const res = await c.callTool({
           name: 'spark_submit',
           arguments: { ticket: randomUUID(), tag: { primary: '已明确指定' }, confirmSpend: true },

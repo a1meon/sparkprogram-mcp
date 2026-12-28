@@ -11,6 +11,9 @@ const next =
 // Browser work shares the worker's queue. Waiting for a receipt never holds that queue.
 export class Deliveries {
   #jobs = new Map();
+  get pending() {
+    return [...this.#jobs.values()].some((job) => !job.done);
+  }
   constructor(enqueue, { interval = 10000, lifetime = 2 * 3600000 } = {}) {
     this.enqueue = enqueue;
     this.interval = interval;
@@ -48,7 +51,7 @@ export class Deliveries {
             uri: pathToFileURL(result.path).href,
             next: '现在就在发起任务的原对话中展示本地视频。支持内嵌播放时用 ![生成视频](本地绝对路径)，否则给可打开的本地文件链接。不要转发或外传。',
           });
-        } else if (['failed', 'cancelled', 'expired', 'timeout'].includes(result.state)) {
+        } else if (['failed', 'cancelled', 'expired', 'timeout', 'synced'].includes(result.state)) {
           this.finish(job, result);
         } else {
           job.state = result.state;

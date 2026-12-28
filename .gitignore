@@ -14,3 +14,6 @@ inbox/*
 *.zip
 downloads/
 chrome-profile/
+api-session.json*
+*.har
+spark-request-shapes*.json

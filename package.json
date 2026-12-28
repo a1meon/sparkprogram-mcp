@@ -1,13 +1,15 @@
 {
   "name": "sparkprogram-mcp",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
-  "description": "Local MCP adapter for the SparkProgram video generation workspace in Chrome",
+  "description": "API-first SparkProgram MCP adapter with optional Chrome support",
   "engines": {
     "node": ">=22.12.0"
   },
   "scripts": {
+    "login": "node scripts/login.mjs",
+    "logout": "node scripts/login.mjs --logout",
     "start": "node src/server.mjs",
     "test": "node --test",
     "doctor": "node src/doctor.mjs",
@@ -16,9 +18,10 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.26.0",
+    "ali-oss": "6.23.0",
+    "cross-spawn": "7.1.2",
     "playwright-core": "^1.60.0",
-    "zod": "^4.3.0",
-    "cross-spawn": "7.1.2"
+    "zod": "^4.3.0"
   },
   "devDependencies": {
     "linkedom": "^0.18.12"

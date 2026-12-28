@@ -1,4 +1,4 @@
-import { system, requireChrome } from '../src/platform.mjs';
+import { system } from '../src/platform.mjs';
 // Smoke-test this checkout without opening a browser or accessing any site account.
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
@@ -24,7 +24,8 @@ try {
   console.log('MCP stdio 握手成功，已发现 ' + found.length + ' 个工具，spark_health 已通过。');
   assert.equal(status.structuredContent.platform, process.platform);
   assert.equal(status.structuredContent.chromeInstalled, Boolean(system.chrome));
-  console.log('检测到 ' + system.name + ' (' + process.arch + ')，Chrome 路径 ' + requireChrome());
+  assert.equal(status.structuredContent.defaultMode, 'api');
+  console.log('检测到 ' + system.name + ' (' + process.arch + ')，默认直连接口，Chrome 可选。');
 } finally {
   await client.close();
 }

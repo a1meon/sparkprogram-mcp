@@ -1,0 +1,214 @@
+# SparkAI 网站请求与返回字段
+
+本清单依据 [SparkAI](https://ai.sparkprogram.cn/) 公开下发的前端代码整理，对应 MCP 0.4.0。范围包括登录、生成页、作品页、画布项目和编辑器，以及这些页面调用的素材、反馈和人像功能。共识别 66 个业务请求定义，另有 1 个画布离页保存请求。下方按方法与路径逐项列出。网页按账号权限和操作动态触发请求，一次访问通常只用到其中一部分。
+
+**没有使用个人账号或实际提交生成任务。** 字段来自调用方构造的参数及读取的结果。示例均为合成数据，字段的必填性、完整枚举和线上返回值未经实测。管理后台、其他站点、浏览器插件、缓存命中、重试、预检及实际请求次数不在此静态清单内。不要把它当成站方承诺兼容的 API 规范。
+
+## 如何使用这份清单
+
+| 证据 | 能确定什么 | 仍需验证什么 |
+|---|---|---|
+| 网页组装请求的代码 | 方法、路径、传入的字段和部分条件分支 | 后端是否接受省略字段、限制值或其他类型 |
+| 网页读取响应的代码 | 页面用到的字段、通用成功结构、部分错误处理 | 全部字段、空值、错误码及不同权限下的差异 |
+| 离线模拟 | MCP 能否按这些结构收发、识别冲突并阻止重复提交 | 真实登录、上传、生成、下载与画布写回是否成功 |
+
+使用直连功能不需要知道响应里的每个字段。例如查画布提示词只需定位正确的画布和节点，读取 `data.nodes[].data.prompt`。改写节点还需保留完整画布，按 `version` 保存，再回读核对。若缺少决定成败的字段，例如提交响应未提供可识别的 `taskId`，MCP 返回结果未知并禁止自动重试。
+
+表中 GET 的字段位于路径或查询字符串，POST 和 PUT 通常提交 JSON。写着“刷新列表”或“未见依赖业务返回值”的条目仅能确认网页后续行为，不能据此断言响应为空。文中 ID 示例统一用字符串表示，长整数按原值保存。
+
+## 传输与登录
+
+业务请求发送至 `https://apis.sparkprogram.cn`。下表的路径相对于该域名。网页请求头包含 `p: 5`。登录后通常在 `t` 中发送当前会话令牌，存在工作空间时使用 `X-Space-Id`。登录请求不附带已有令牌。不要把密码、任何令牌、临时存储凭据或签名地址发给智能体或提交到仓库。
+
+登录使用 `POST /sys/v1/user/login`，注意字段拼写为 `passWord`。请求示意如下。
+
+```json
+{"userName":"示例账号","passWord":"<只在本机输入>"}
+```
+
+网页从成功响应读取以下字段。这里用字符串保留长 ID，空值与可选字段可能因账号不同而变化。
+
+```json
+{
+  "status": 200,
+  "result": {
+    "uid": "10001", "name": "示例用户", "spaceId": "20001",
+    "phone": null, "header": null, "hasMenuPermission": false,
+    "concurrencyLimit": 1, "token": "<省略>", "refreshToken": "<省略>"
+  }
+}
+```
+
+网页的通用客户端识别两种成功结构，即 `{"status":200,"result":...}` 和 `{"code":200,"data":...}`。下表除特别说明外只列出内部数据。错误信息可能位于 `message`、`msg` 或 `error`。HTTP 401、403、业务错误、解析失败和超时均须停止。写操作结果不明确时先核对原记录。登录后读取模块权限。未见可确认的自动续期流程，令牌失效请重新登录。
+
+## 账号、权限、存储、模型
+
+| # | 方法与路径 | 请求字段 | 前端读取的返回字段 |
+|---|---|---|---|
+| 01 | POST `/sys/v1/user/login` | userName, passWord | 见上方示例 |
+| 02 | GET `/sys/v1/module/user/list` | 默认空查询 | 数组，元素含 moduleCode |
+| 03 | GET `/sys/v1/oss/sts` | 网页按原始响应处理 | AccessKeyId, AccessKeySecret, SecurityToken, Expiration, Bucket, Region, PublicBaseUrl。仅交给 OSS SDK |
+| 04 | GET `/sys/v1/space/config/seedance-model-list` | 当前空间 | 数组，含 endpointId, modelType, modelTypeLabel, modelName |
+
+## 项目标签和会话
+
+| # | 方法与路径 | 请求字段 | 前端读取的返回字段 |
+|---|---|---|---|
+| 05 | GET `/sys/v1/ai/conversation-tag/enabled-list` | 无 | 树形数组，含 id, name, enabled, children |
+| 06 | GET `/sys/v1/ai/conversation/page` | 页面默认不传分页 | 会话数组，含 id, title, tags, isPinned |
+| 07 | GET `/sys/v1/ai/conversation/{id}` | cursor, limit，按需带筛选条件 | id, generationTaskPage，分页字段见下方 |
+| 08 | POST `/sys/v1/ai/conversation` | title, tagIds, isPinned | 字符串 ID 或可解析出 id 的对象 |
+| 09 | PUT `/sys/v1/ai/conversation/{id}` | id, title, tagIds, isPinned | 页面重新拉取列表与详情 |
+| 10 | DELETE `/sys/v1/ai/conversation/{id}` | 路径 ID | 未见依赖业务返回值 |
+| 11 | POST `/sys/v1/ai/conversation/pin` | conversationId | 刷新会话列表 |
+| 12 | POST `/sys/v1/ai/conversation/unpin` | conversationId | 刷新会话列表 |
+
+当用户选定二级项目时，`tagIds` 传入二级 ID。MCP 不会自动选择历史标签。以下为会话详情内部数据示例。
+
+```json
+{
+  "id": "901",
+  "generationTaskPage": {
+    "current": 1, "pages": 1, "total": 1, "size": 20,
+    "records": [{
+      "taskId": "1234567890123456789", "status": "succeeded",
+      "promptText": "参考@图片1的构图", "model": "<模型标识>",
+      "materialsJson": "[]", "resultJson": "{\"duration\":6,\"resolution\":\"720p\"}",
+      "videoOssObjectKey": "<省略>", "videoPlayUrl": "<省略>"
+    }]
+  }
+}
+```
+
+## 视频、图片和任务进度
+
+| # | 方法与路径 | 请求字段 | 前端读取的返回字段 |
+|---|---|---|---|
+| 13 | POST `/sys/v1/ai/video-generation/task` | model, content, generate_audio, resolution, ratio, duration, watermark，可含 draft、omni_reference_task_type 和归属字段 | taskId, arkTaskId, isDraft, draftSourceTaskId |
+| 14 | POST `/sys/v1/ai/video-generation/extend` | model, content, resolution, duration, generateAudio, watermark，归属字段 | taskId 等 |
+| 15 | GET `/sys/v1/ai/video-generation/task/{id}` | 任务 ID | taskId, status, model, videoAssetId, ossVideoObjectKey, videoPlayUrl, resultJson, errorCode, errorMessage |
+| 16 | DELETE `/sys/v1/ai/video-generation/task/{id}` | 任务 ID | 页面按任务状态决定取消排队或删除记录 |
+| 17 | GET `/sys/v1/ai/video-generation/tasks/awaiting` | 无 | 数组，含 taskId, conversationId, isQualityEnhanced |
+| 18 | POST `/sys/v1/ai/video-enhance/task` | sourceTaskId, resolution，画布可带 projectId, canvasId, canvasNodeId, assetCategoryId | enhanceTaskId 或 taskId |
+| 19 | GET `/sys/v1/ai/video-enhance/task/{id}` | 增强任务 ID | status, ossVideoObjectKey, videoPlayUrl, resolution 等 |
+| 20 | POST `/sys/v1/ai/image-generation/task` | model, prompt, ratio, quality, count, content 及画布归属 | taskId |
+| 21 | GET `/sys/v1/ai/image-generation/task/{id}` | 任务 ID | 存在请求封装，独立响应未核实 |
+| 22 | GET `/sys/v1/ai/task/{id}` | 任务 ID | type, status, result, error。画布视频使用 result.url、coverUrl，图片使用 result.urls |
+
+生成页传 `conversationId`。画布传 `projectId`、`canvasId` 和 `canvasNodeId`。以下是准备请求的示例，MCP 只有在单独确认额度后才发送。
+
+```json
+{
+  "conversationId": "901", "model": "<endpointId>",
+  "content": [
+    {"type":"text","text":"参考@图片1的构图，海浪轻轻拍岸。"},
+    {"type":"image_url","image_url":{"url":"<站内素材标识>"},"role":"reference_image"}
+  ],
+  "generate_audio": true, "resolution": "720p", "ratio": "16:9",
+  "duration": 6, "watermark": false
+}
+```
+
+视频和音频的条目分别使用 `video_url`、`audio_url`，角色分别为 `reference_video`、`reference_audio`。首尾帧使用 `first_frame` 和 `last_frame`。常见任务状态包括 queued、running、succeeded、failed、canceled、cancelled 和 expired。生成记录使用 videoOssObjectKey，单任务进度可能使用 ossVideoObjectKey，二者命名不同。
+
+以下两段合成示例分别表示创建视频任务和查询已完成任务的最小返回结构。实际成功响应的外层格式取决于接口。
+
+```json
+{"status":200,"result":{"taskId":"1234567890123456789"}}
+```
+
+```json
+{"status":200,"result":{"taskId":"1234567890123456789","status":"succeeded","ossVideoObjectKey":"<省略>"}}
+```
+
+外层的 `status` 表示本次请求的结果。只有内层任务状态和可用的成片地址都符合要求，才能开始下载。
+
+## 作品与问题反馈
+
+| # | 方法与路径 | 请求字段 | 前端读取的返回字段 |
+|---|---|---|---|
+| 23 | GET `/sys/v1/ai/video-asset/page` | cursor, limit, favoritedOnly | total, records 或数组，按组展开 items。作品含 id, title, duration, ossObjectKey, coverOssKey, favorited |
+| 24 | GET `/sys/v1/ai/video-asset/{id}/detail` | 作品 ID | asset, generationTask |
+| 25 | DELETE `/sys/v1/ai/video-asset/{id}` | 作品 ID | 页面移除对应作品 |
+| 26 | POST `/sys/v1/ai/video-asset/{id}/favorite` | 空对象 | 页面更新收藏状态 |
+| 27 | DELETE `/sys/v1/ai/video-asset/{id}/favorite` | 作品 ID | 页面取消收藏 |
+| 28 | GET `/sys/v1/ai/seedance/task-badcase/types` | 无 | 问题类型数组 |
+| 29 | POST `/sys/v1/ai/seedance/task-badcase/report` | badcaseType, taskId, remark, contactInfo 可选 | reportStatus, volcRejectedMessage |
+| 30 | GET `/sys/v1/ai/seedance/task-badcase/{id}` | refresh | reported, badcaseType, remark 等 |
+
+## 画布项目、分画布和节点
+
+| # | 方法与路径 | 请求字段 | 前端读取的返回字段 |
+|---|---|---|---|
+| 31 | GET `/sys/v1/canvas/projects` | 默认空查询 | 数组，含 id, name, coverUrl, ipId, ipName, ipLevel, ipPid, ipParentName |
+| 32 | GET `/sys/v1/canvas/projects/{id}` | 项目 ID | 项目详情 |
+| 33 | POST `/sys/v1/canvas/projects` | name, coverUrl, ipId | 项目对象，含 id |
+| 34 | PUT `/sys/v1/canvas/projects/{id}` | name 或 coverUrl | 页面刷新列表 |
+| 35 | PUT `/sys/v1/canvas/projects/{id}/ip` | ipId | 页面重新核对绑定 |
+| 36 | DELETE `/sys/v1/canvas/projects/{id}` | 项目 ID | 页面刷新列表 |
+| 37 | GET `/sys/v1/canvas/projects/{id}/canvases` | 项目 ID | 分画布数组，含 id, name |
+| 38 | POST `/sys/v1/canvas/projects/{id}/canvases` | name 可选 | 新分画布对象，含 id |
+| 39 | GET `/sys/v1/canvases/{id}` | 分画布 ID | id, projectId, name, version, data.nodes, data.edges |
+| 40 | PUT `/sys/v1/canvases/{id}` | version, data | 读取原响应。成功时 result.version、updateTime，冲突时 409、currentVersion |
+| 41 | PUT `/sys/v1/canvases/{id}/meta` | name | 页面刷新分画布列表 |
+| 42 | DELETE `/sys/v1/canvases/{id}` | 分画布 ID | 页面更新导航 |
+| 43 | POST `/sys/v1/canvases/{id}/save-beacon` | 离页快照 body 含 version 和 data，认证值省略 | status, result.version 或 currentVersion |
+
+画布节点嵌在分画布详情内。只查提示词不需要下载视频或读取本地导出文件。示例省略了其他节点和展示字段。
+
+```json
+{
+  "id": "301", "projectId": "201", "name": "分镜", "version": 7,
+  "data": {
+    "nodes": [
+      {"id":"n_a","type":"imageUploaded","position":{"x":0,"y":0},"data":{"kind":"image","name":"参考图","url":"<省略>"}},
+      {"id":"n_b","type":"videoAI","position":{"x":500,"y":0},
+       "data":{"kind":"video","name":"片段","prompt":"参考@图片1","status":"idle",
+       "references":[{"sourceNodeId":"n_a","kind":"image","role":"reference_image","url":"<省略>"}]}}
+    ],
+    "edges":[{"id":"e_ab","source":"n_a","target":"n_b","type":"default"}]
+  }
+}
+```
+
+保存时提交画布数据和读取到的版本。MCP 收到版本冲突时停止，不覆盖其他人的更新。画布素材库使用以下独立请求。
+
+| # | 方法与路径 | 请求字段 | 前端读取的返回字段 |
+|---|---|---|---|
+| 44 | GET `/sys/v1/canvas/asset-library/browse` | keyword 或 folderId，根目录支持 cursor, limit, searchCount | mode, total, pages, records |
+| 45 | GET `/sys/v1/canvas/asset-library/folders` | keyword 可选 | 文件夹列表 |
+| 46 | GET `/sys/v1/canvas/asset-library/folders/{id}/tree` | 文件夹 ID | 嵌套 children，文件含 type, name, kind, url |
+| 47 | POST `/sys/v1/canvas/asset-library/folders` | name, parentId | 文件夹对象，含 id |
+| 48 | PUT `/sys/v1/canvas/asset-library/folders/{id}` | name, coverUrl 可选 | 文件夹变更信息 |
+| 49 | DELETE `/sys/v1/canvas/asset-library/folders/{id}` | 文件夹 ID | 刷新列表 |
+| 50 | POST `/sys/v1/canvas/asset-library/files` | folderId, name, kind, url, size | 刷新列表 |
+| 51 | POST `/sys/v1/canvas/asset-library/files/batch` | folderId, files | 按批次确认，完整字段未核实 |
+| 52 | DELETE `/sys/v1/canvas/asset-library/files/{id}` | 文件 ID | 刷新列表 |
+| 53 | POST `/sys/v1/canvas/asset-library/files/batch-delete` | fileIds | 批量结果未核实 |
+| 54 | POST `/sys/v1/canvas/asset-library/files/batch-move` | fileIds, targetFolderId | 刷新目标目录 |
+| 55 | PUT `/sys/v1/canvas/asset-library/files/{id}` | name | 刷新列表 |
+
+## 人像与分组
+
+| # | 方法与路径 | 请求字段 | 前端读取的返回字段 |
+|---|---|---|---|
+| 56 | GET `/sys/v1/simple-profile-group/list-with-profiles` | keyword 可选 | 分组数组，含 id, name, profiles |
+| 57 | POST `/api/v1/portrait/upload` | groupId, name, url, assetType, remark 可选 | accepted, profileId, message |
+| 58 | GET `/api/v1/portrait/{id}/poll` | 档案 ID | 处理进度和档案信息，完整字段未核实 |
+| 59 | DELETE `/api/v1/portrait/{id}` | 档案 ID | 未见依赖业务返回值 |
+| 60 | GET `/api/v1/virtual-portrait/tree` | 默认空查询 | groups 数组，含 profiles |
+| 61 | POST `/api/v1/virtual-portrait/upload` | groupId, name, url, assetType | accepted, profileId, message |
+| 62 | GET `/api/v1/virtual-portrait/{id}/poll` | 档案 ID | 处理进度和档案信息，完整字段未核实 |
+| 63 | POST `/sys/v1/virtual-profile-group` | name, coverUrl, description 可选 | 页面更新分组 |
+| 64 | PUT `/sys/v1/virtual-profile-group/{id}` | name, coverUrl, description 可选 | 页面更新分组 |
+| 65 | DELETE `/sys/v1/virtual-profile-group/{id}` | 分组 ID | 未见依赖业务返回值 |
+| 66 | PUT `/sys/v1/virtual-profile/{id}` | 档案编辑对象 | 完整字段未核实 |
+| 67 | DELETE `/api/v1/virtual-profile/{id}` | 档案 ID | 未见依赖业务返回值 |
+
+## 其他网络请求与覆盖范围
+
+网页还会加载 HTML、JS、CSS、图标、字体和媒体。浏览器会按需预加载模块，并可能发出 OPTIONS、HEAD、分段 GET 和缓存校验请求。上传素材时使用对象存储 SDK 直接 PUT，小文件一次上传，大文件可能有初始化、分片与合并请求。播放、封面和下载使用对象存储 GET 或媒体地址，返回媒体字节或响应头。这些地址随素材和授权动态变化，不能由静态代码列出每次访问的具体 URL。
+
+清单涵盖页面可见的调用定义。MCP 保持原 29 个工具，未开放批量删除等额外操作。已接入直连的部分包括登录、模块及模型、项目标签、会话、普通视频与图片任务、作品读取、画布读写、素材上传、进度查询和下载。特殊人像引用、未提交的网页草稿以及尚未识别的存储域名可改用网页模式。
+
+本次静态核对的入口包括 [主页面脚本](https://ai.sparkprogram.cn/static/js/main-CZCkUV8m.js)、[网关客户端](https://ai.sparkprogram.cn/static/js/alova-clients-BPZm-v6l.js)、[会话](https://ai.sparkprogram.cn/static/js/ai-conversation-D30ztePe.js)、[任务](https://ai.sparkprogram.cn/static/js/video-generation-awaiting-Ck7BMnX2.js)、[生成参数](https://ai.sparkprogram.cn/static/js/use-generate-page-footer-layout-mode-CDc62DW6.js)、[作品](https://ai.sparkprogram.cn/static/js/assets-BufCct7O.js)、[画布编辑器](https://ai.sparkprogram.cn/static/js/editor-CPlv8GG0.js)、[画布数据](https://ai.sparkprogram.cn/static/js/modules-D2omyeG8.js)、[项目](https://ai.sparkprogram.cn/static/js/card.create-DyJ91P6U.js)、[反馈](https://ai.sparkprogram.cn/static/js/badcase-result-modal-CTYCboVr.js)和[对象存储](https://ai.sparkprogram.cn/static/js/date-Bso8pEZy.js)。网站更新后文件名和字段可能变化。
