@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; media-src https://xh-sparkprogram.oss-cn-hangzhou.aliyuncs.com; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+    />
+    <title>SparkAI 视频</title>
+    <style>
+      body {
+        margin: 0;
+        color-scheme: light dark;
+        font:
+          14px/1.5 system-ui,
+          sans-serif;
+      }
+      video {
+        display: block;
+        width: 100%;
+        max-height: 540px;
+        border-radius: 12px;
+        background: #000;
+      }
+      video:not([src]) {
+        display: none;
+      }
+      p {
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <video
+      aria-label="SparkAI 生成视频"
+      controls
+      playsinline
+      autoplay
+      muted
+      loop
+      controlslist="nodownload"
+    ></video>
+    <p role="status"></p>
+    <script>
+      const video = document.querySelector('video');
+      const statusLine = document.querySelector('p');
+      const send = (message) => window.parent.postMessage({ jsonrpc: '2.0', ...message }, '*');
+      let ready = false;
+      const clear = () => {
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+      };
+      const error = () => {
+        clear();
+        statusLine.textContent = '暂时无法播放。请在对话中说“刷新播放链接”，或要求提供在线播放页。';
+      };
+      video.addEventListener('error', () => {
+        if (video.hasAttribute('src')) error();
+      });
+      const resize = () => {
+        if (ready)
+          send({ method: 'ui/notifications/size-changed', params: { height: document.body.offsetHeight } });
+      };
+      new ResizeObserver(resize).observe(document.body);
+      window.addEventListener('message', ({ source, data }) => {
+        if (source !== window.parent || data?.jsonrpc !== '2.0') return;
+        if (!ready && data.id === 1 && data.result?.protocolVersion === '2026-01-26') {
+          ready = true;
+          send({ method: 'ui/notifications/initialized', params: {} });
+          resize();
+          return;
+        }
+        if (!ready) return;
+        if (data.method === 'ping' || data.method === 'ui/resource-teardown') {
+          if (data.method === 'ui/resource-teardown') {
+            ready = false;
+            clear();
+          }
+          send({ id: data.id, result: {} });
+          return;
+        }
+        if (data.method !== 'ui/notifications/tool-result') return;
+        clear();
+        statusLine.textContent = '';
+        const result = data.params?.structuredContent;
+        if (result?.display !== 'inline') return;
+        try {
+          const url = new URL(data.params._meta['sparkprogram/video']);
+          if (
+            url.origin !== 'https://xh-sparkprogram.oss-cn-hangzhou.aliyuncs.com' ||
+            url.username ||
+            url.password ||
+            !url.searchParams.get('Signature') ||
+            !(Number(url.searchParams.get('Expires')) * 1000 > Date.now())
+          )
+            return error();
+          video.src = url.href;
+        } catch {
+          error();
+        }
+      });
+      send({
+        id: 1,
+        method: 'ui/initialize',
+        params: {
+          protocolVersion: '2026-01-26',
+          appInfo: { name: 'sparkprogram-player', version: '1.0.0' },
+          appCapabilities: {},
+        },
+      });
+    </script>
+  </body>
+</html>

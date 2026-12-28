@@ -12,6 +12,7 @@ import {
   visible,
 } from './ui.mjs';
 import { readGraph } from './dom.mjs';
+import { previewElement } from './playback.mjs';
 import { inspectTags, matchTag } from './tags.mjs';
 import { askParameters } from './parameters.mjs';
 import { availableOptions } from './generate.mjs';
@@ -334,7 +335,7 @@ export async function videoKey(p, nodeId) {
   return sources[0] ? hash(sources[0]) : null;
 }
 
-export async function collectNode(session, { page, args }, before) {
+export async function collectNode(session, { page, args }, before, deliveryMode = 'online') {
   const { project, board, nodeId } = args;
   const p = await active(session, project, board);
   check(p === page, '原画布窗口已更换。');
@@ -350,6 +351,11 @@ export async function collectNode(session, { page, args }, before) {
   );
   const selected = (await graph(p)).nodes.filter((n) => n.selected);
   check(selected.length === 1 && selected[0].id === nodeId && selected[0].state === 'media', '已切换节点。');
+  if (deliveryMode !== 'download')
+    return {
+      nodeId,
+      ...(await previewElement(node(p, nodeId), (src) => src && hash(src.split('?')[0]) === key)),
+    };
   const file = await download(p, btn(p.locator('.vue-flow__node-toolbar'), '下载'), 'node-' + nodeId);
   return { state: 'saved', ...file };
 }
@@ -361,6 +367,10 @@ export async function canvasAction(session, action, args, tickets, client) {
   if (action === 'node' || action === 'download') {
     await selectNode(p, nodeId);
     const selected = (await graph(p)).nodes.find((n) => n.id === nodeId);
+    if (action === 'node' && args.preview) {
+      check(selected?.type === 'videoAI' && selected.state === 'media', '节点没有已完成的生成视频。');
+      return { nodeId, ...(await previewElement(node(p, nodeId))) };
+    }
     if (action === 'node') return { ...selected, ...((await panel(p).count()) ? await panelInfo(p) : {}) };
     return download(p, btn(p.locator('.vue-flow__node-toolbar'), '下载'), 'node-' + nodeId);
   }

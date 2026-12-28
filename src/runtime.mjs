@@ -68,7 +68,7 @@ export class Runtime {
         const result = await sendNode(session, item, tickets);
         this.deliveries.supersede(key);
         if (!item.video || !a.autoDeliver || result.submission !== 'observed') return result;
-        const poll = () => collectNode(session, item, before);
+        const poll = () => collectNode(session, item, before, a.deliveryMode);
         return { ...result, ...this.deliveries.start(client, poll, key) };
       }
       check(item.page === session.pages.get('generate'), '生成窗口已更换。');
@@ -77,7 +77,7 @@ export class Runtime {
       let scans = 0;
       const poll = () => {
         check(item.page === session.pages.get('generate'), '原生成窗口已更换。');
-        return collectVideo(item.page, result, ++scans % 4 === 0);
+        return collectVideo(item.page, result, ++scans % 4 === 0, a.deliveryMode);
       };
       return { ...result, ...this.deliveries.start(client, poll) };
     }

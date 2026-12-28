@@ -21,6 +21,18 @@ test('SDK client initializes over stdio and discovers declared tools', async (t)
   assert.match(client.getInstructions(), /spark_delivery/);
   assert.match(client.getInstructions(), /needs_parameters/);
   assert.match(client.getInstructions(), /spark_update/);
+  const app = list.tools.find((x) => x.name === 'spark_delivery')._meta.ui;
+  const [view] = (await client.readResource({ uri: app.resourceUri })).contents;
+  assert.equal(view.mimeType, 'text/html;profile=mcp-app');
+  assert.deepEqual(view._meta.ui.csp.resourceDomains, [
+    'https://xh-sparkprogram.oss-cn-hangzhou.aliyuncs.com',
+  ]);
+  assert.match(view.text, /<video\b/);
+  assert.doesNotMatch(view.text, /OSSAccessKeyId=|Signature=/);
+  assert.equal(
+    list.tools.find((x) => x.name === 'spark_submit').inputSchema.properties.deliveryMode.default,
+    'online',
+  );
   for (const args of [{}, { confirmUpdate: false }]) {
     const denied = await client.callTool({ name: 'spark_update', arguments: args });
     assert.ok(denied.isError);
@@ -42,6 +54,7 @@ test('SDK client initializes over stdio and discovers declared tools', async (t)
   }
   const status = await client.callTool({ name: 'spark_health', arguments: {} });
   assert.equal(status.structuredContent.tools, Object.keys(tools).length);
+  assert.equal(status.structuredContent.videoDisplay, 'page');
   const draft = await client.callTool({ name: 'spark_plan', arguments: { prompt: '海浪轻轻拍打沙滩。' } });
   assert.equal(draft.structuredContent.uploaded, false);
   assert.equal(draft.structuredContent.submitted, false);

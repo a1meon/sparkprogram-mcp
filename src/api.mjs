@@ -20,6 +20,7 @@ import {
 } from './api-history.mjs';
 import { models, selectVideo, modelChoices, validateMedia, videoRequest } from './api-models.mjs';
 import { kinds, upload, saveMedia } from './api-media.mjs';
+import { previewTask } from './playback.mjs';
 import {
   canvas,
   canvasAction,
@@ -29,8 +30,7 @@ import {
   finishNode,
 } from './api-canvas.mjs';
 
-// One state per MCP connection. Credentials, signed object keys and raw canvas blobs
-// stay inside the local worker and never enter tool parameters or results.
+// One state per MCP connection. Only scoped playback URLs can reach the renderer.
 export class ApiRuntime {
   constructor(client, api, deliveries, media = { upload, save: saveMedia }) {
     this.client = client;
@@ -200,10 +200,27 @@ export class ApiRuntime {
     } else this.draft = null;
     const deliver = draft.isVideo && a.autoDeliver;
     if (!sync && !deliver) return result;
+    let missingUrl = 0;
     const poll = async () => {
       const task = await pollTask(api, taskId, onCanvas);
       const state = taskState(task.status);
       if (!['ready', 'cancelled', 'failed', 'expired'].includes(state)) return { state };
+      // A status change may arrive just before the playback URL. Only repeat
+      // read-only status requests, never POST the generation again.
+      if (
+        !onCanvas &&
+        state === 'ready' &&
+        deliver &&
+        a.deliveryMode !== 'download' &&
+        !task.videoPlayUrl &&
+        !task.result?.url &&
+        missingUrl++ < 2
+      )
+        return { state: 'waiting' };
+      const preview =
+        state === 'ready' && deliver && a.deliveryMode !== 'download'
+          ? previewTask(api, task, onCanvas ? task.result?.url : undefined)
+          : null;
       let warning;
       if (sync) {
         try {
@@ -214,10 +231,11 @@ export class ApiRuntime {
       }
       if (state !== 'ready') return { state, warning };
       if (!deliver) return { state: 'synced', warning };
+      if (preview) return { ...(await preview), warning };
       const file = await this.media.save(api, videoSource(task), 'task-' + taskId);
       return { state: 'saved', ...file, warning };
     };
-    const receipt = this.deliveries.start(this.client, poll, key);
+    const receipt = this.deliveries.start(this.client, poll, key, { api: true, independent: !onCanvas });
     return deliver ? { ...result, ...receipt } : result;
   }
   async call(tool, a) {
@@ -251,8 +269,10 @@ export class ApiRuntime {
     if (tool === 'spark_tasks') return history(api, await this.session(), a);
     if (tool === 'spark_download' || tool === 'spark_task') {
       const current = await this.session();
-      const raw = await taskDetail(api, current, a);
+      const raw = await taskDetail(api, current, a.preview ? { ...a, refresh: true } : a);
       const row = taskRow(raw);
+      if (a.preview && row.state === 'ready')
+        return { session: current.title, ...(await previewTask(api, raw)) };
       if (tool === 'spark_task') return { session: current.title, ...row };
       check(row.canDownload, '当前任务尚不能下载。');
       return this.media.save(api, videoSource(raw), 'task-' + a.id);

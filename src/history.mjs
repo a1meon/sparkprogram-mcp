@@ -1,6 +1,7 @@
 import { check, compact, hash, sleep, unique } from './domain.mjs';
 import { btn, download, editorSelector, editorText, text, until, verifyPath, visible } from './ui.mjs';
 import { readTasks } from './dom.mjs';
+import { previewElement } from './playback.mjs';
 
 export const taskCards = 'article[id^="generation-task-"]';
 export const taskSelector = (id) => 'article[id="generation-task-' + id + '"]';
@@ -119,6 +120,8 @@ export async function task(p, args) {
     const found = await scan(p, { id, scrolls, includePrompt: true, refresh: args.refresh && !result });
     check(found.tasks.length, '在当前会话加载范围内没有此任务，请检查会话、筛选器或增大 scrolls。');
     result = { session: found.session, ...found.tasks[0] };
+    if (args.preview && result.state === 'ready')
+      return { id, session: result.session, ...(await previewElement(p.locator(taskSelector(id)))) };
     if (['ready', 'cancelled', 'failed', 'expired'].includes(result.state) || Date.now() >= deadline)
       return result;
     await sleep(Math.min(4000, deadline - Date.now()));
@@ -134,15 +137,16 @@ export async function taskDownload(p, args) {
   return download(p, card.locator('button[aria-label="下载视频"]'), 'task-' + args.id);
 }
 
-export async function collectVideo(p, submission, refresh = false) {
+export async function collectVideo(p, submission, refresh = false, deliveryMode = 'online') {
   const { id, session } = submission;
   verifyPath(p, '/generate');
-  check((await sessionName(p)) === session, '原会话已切换，停止下载以免回传错误的作品。');
+  check((await sessionName(p)) === session, '原会话已切换，停止回传以免展示错误的作品。');
   const canRefresh = refresh && (await btn(p, '刷新当前会话任务列表').isVisible());
   const row = await task(p, { id, refresh: canRefresh });
   check(row.session === session && row.id === id, '未能锁定原任务。');
   if (row.state !== 'ready') return { state: row.state };
   const card = p.locator(taskSelector(id));
+  if (deliveryMode !== 'download') return { id, ...(await previewElement(card)) };
   await card.scrollIntoViewIfNeeded();
   await card.hover();
   const button = card.locator('button[aria-label="下载视频"]');

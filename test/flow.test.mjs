@@ -159,7 +159,12 @@ test('missing model offers only selectable options before upload or ticket issua
 test('observed submission downloads once in the background and returns a local resource only to the initiating client', async () => {
   const f = fixture();
   f.runtime.deliveries.interval = 10;
-  const { deliveryId } = await submit(f, await getTicket(f));
+  const { deliveryId } = await f.runtime.call('A', 'spark_submit', {
+    ticket: await getTicket(f),
+    confirmSpend: true,
+    tag,
+    deliveryMode: 'download',
+  });
   const read = (client = 'A', waitSeconds = 0) =>
     f.runtime.call(client, 'spark_delivery', { deliveryId, waitSeconds });
   assert.equal((await read()).done, false);
@@ -178,6 +183,40 @@ test('observed submission downloads once in the background and returns a local r
   assert.deepEqual(await read(), file);
   await assert.rejects(read('B'), /凭据/);
   assert.deepEqual([f.count(), f.downloads()], [1, 1]);
+});
+
+test('browser mode only plays the selected result, without clicking download', async () => {
+  const f = fixture();
+  f.runtime.deliveries.interval = 10;
+  const { deliveryId, id } = await submit(f, await getTicket(f));
+  const src =
+    'https://xh-sparkprogram.oss-cn-hangzhou.aliyuncs.com/mock.mp4?Expires=4102444800&Signature=demo&OSSAccessKeyId=demo';
+  f.document
+    .querySelector('article')
+    .insertAdjacentHTML(
+      'beforeend',
+      '<video src="' + src + '"></video><button aria-label="下载视频"></button>',
+    );
+  const response = await f.runtime.call('A', 'spark_delivery', { deliveryId, waitSeconds: 2 });
+  assert.equal(response._playback, src);
+  assert.equal((await f.runtime.call('A', 'spark_task', { id, preview: 'online' }))._playback, src);
+  assert.equal(f.downloads(), 0);
+});
+
+test('browser preview still waits for a running card when waitSeconds is supplied', async () => {
+  const f = fixture();
+  const id = '12345';
+  f.document.body.insertAdjacentHTML(
+    'beforeend',
+    '<article id="generation-task-12345"><div class="generate-main-item-video-body">生成中</div></article>',
+  );
+  const read = f.runtime.call('A', 'spark_task', { id, preview: 'online', waitSeconds: 1 });
+  setTimeout(() => {
+    f.document.querySelector('.generate-main-item-video-body').innerHTML =
+      '<video src="https://xh-sparkprogram.oss-cn-hangzhou.aliyuncs.com/mock.mp4?Expires=4102444800&Signature=demo&OSSAccessKeyId=demo"></video>';
+  }, 50);
+  assert.equal((await read).state, 'playable');
+  assert.equal(f.downloads(), 0);
 });
 
 test('session switch stops automatic delivery before any download', async () => {

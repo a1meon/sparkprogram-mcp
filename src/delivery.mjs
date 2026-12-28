@@ -3,6 +3,7 @@ import { basename, extname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { check } from './domain.mjs';
 import { safeError } from './ipc.mjs';
+import { renderPlayer, showFirst } from './player.mjs';
 
 const mime = { '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.m4v': 'video/x-m4v' };
 const next =
@@ -14,12 +15,14 @@ export class Deliveries {
   get pending() {
     return [...this.#jobs.values()].some((job) => !job.done);
   }
-  constructor(enqueue, { interval = 10000, lifetime = 2 * 3600000 } = {}) {
+  constructor(enqueue, { interval, lifetime = 2 * 3600000 } = {}) {
     this.enqueue = enqueue;
     this.interval = interval;
     this.lifetime = lifetime;
   }
-  start(client, probe, key) {
+  start(client, probe, key, { api = false, independent = false } = {}) {
+    const interval = this.interval ?? (api ? 2000 : 10000);
+    const run = independent ? (fn) => fn() : this.enqueue;
     const deliveryId = randomUUID();
     const job = {
       client,
@@ -35,7 +38,7 @@ export class Deliveries {
     this.#jobs.set(deliveryId, job);
     const tick = async () => {
       try {
-        const result = await this.enqueue(async () => {
+        const result = await run(async () => {
           if (job.done) return;
           if (Date.now() >= job.deadline)
             return { state: 'timeout', message: '等待已超时，请核对原任务，勿重复提交。' };
@@ -49,13 +52,17 @@ export class Deliveries {
             ...result,
             mimeType,
             uri: pathToFileURL(result.path).href,
-            next: '现在就在发起任务的原对话中展示本地视频。支持内嵌播放时用 ![生成视频](本地绝对路径)，否则给可打开的本地文件链接。不要转发或外传。',
+            next: '本地视频请用 ![生成视频](本地绝对路径) 内嵌，不支持时给文件链接。' + showFirst,
           });
-        } else if (['failed', 'cancelled', 'expired', 'timeout', 'synced'].includes(result.state)) {
+        } else if (
+          ['playable', 'no_preview', 'failed', 'cancelled', 'expired', 'timeout', 'synced'].includes(
+            result.state,
+          )
+        ) {
           this.finish(job, result);
         } else {
           job.state = result.state;
-          job.timer = setTimeout(tick, this.interval);
+          job.timer = setTimeout(tick, interval);
           job.timer.unref();
         }
       } catch (err) {
@@ -63,7 +70,7 @@ export class Deliveries {
         this.finish(job, { state: 'stopped', message: safeError(err) });
       }
     };
-    job.timer = setTimeout(tick, Math.min(1500, this.interval));
+    job.timer = setTimeout(tick, Math.min(1500, interval));
     job.timer.unref();
     return { deliveryId, done: false, next };
   }
@@ -121,16 +128,17 @@ export async function firstDelivery(submission, read) {
   }
 }
 
-export function toolResponse(result) {
+export function toolResponse({ _playback, ...result }, options) {
+  const _meta = result.state === 'playable' ? renderPlayer(result, _playback, options) : undefined;
   const content = [{ type: 'text', text: JSON.stringify(result) }];
-  if (result.state === 'saved' && result.deliveryId && result.uri) {
+  if ((result.display === 'page' || (result.state === 'saved' && result.deliveryId)) && result.uri) {
     content.push({
       type: 'resource_link',
-      name: basename(result.path),
+      name: result.display === 'page' ? '在线播放' : basename(result.path),
       uri: result.uri,
       mimeType: result.mimeType,
       size: result.bytes,
     });
   }
-  return { content, structuredContent: result };
+  return { content, structuredContent: result, ...(_meta ? { _meta } : {}) };
 }

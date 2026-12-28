@@ -4,6 +4,7 @@ import { id } from './http.mjs';
 import { binding, findProject, projects, taskState, tree } from './api-history.mjs';
 import { models, rows, selectVideo, mediaLabels, validateMedia, videoRequest } from './api-models.mjs';
 import { askParameters } from './parameters.mjs';
+import { previewTask } from './playback.mjs';
 
 const canvases = '/sys/v1/canvases/';
 export const getNode = (data, nodeId) => unique(data.nodes, (n) => n.id === nodeId, '画布节点');
@@ -211,6 +212,18 @@ export async function canvasAction(api, tool, args, saveMedia) {
     return creating ? { created: change } : change;
   }
   const n = getNode(c.data, args.nodeId);
+  if (tool === 'spark_canvas_node' && args.preview) {
+    const d = n.data;
+    check(n.type === 'videoAI' && d.status === 'done' && d.result, '节点没有已完成的生成视频。');
+    return {
+      nodeId: n.id,
+      ...(await previewTask(
+        api,
+        { taskId: d.taskId ? id(d.taskId) : undefined, result: { url: d.result } },
+        d.result,
+      )),
+    };
+  }
   if (tool === 'spark_canvas_node') return nodeInfo(n, c);
   if (tool === 'spark_canvas_download') {
     check(taskState(n.data.status) !== 'running', '节点仍在生成。');

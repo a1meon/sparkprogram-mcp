@@ -5,6 +5,7 @@ import { ApiRuntime } from '../src/api.mjs';
 import { Runtime } from '../src/runtime.mjs';
 import { Deliveries } from '../src/delivery.mjs';
 import { objectKey } from '../src/api-media.mjs';
+import { mediaOrigin } from '../src/playback.mjs';
 import { selectVideo, videoRequest, models } from '../src/api-models.mjs';
 import { tools } from '../src/tools.mjs';
 import { tmpdir } from 'node:os';
@@ -155,7 +156,7 @@ function offline() {
       if (path === '/sys/v1/space/config/seedance-model-list')
         return [{ endpointId: 'model', modelType: 3, modelTypeLabel: video.model }];
       if (path === conv + '/1') return { id: '1', generationTaskPage: { pages: 1, records: [receipt] } };
-      if (path === base + 'video-generation/task/' + taskId) return receipt;
+      if (path === base + 'video-generation/task/' + taskId) return { ...receipt, ...state.live };
       if (path === base + 'task/' + taskId)
         return { taskId, status: 'succeeded', result: { url: 'private/new.mp4', urls: ['private/new.png'] } };
       if (path === base + 'video-asset/page')
@@ -247,7 +248,7 @@ test('missing parameters gate, tag recheck and single-use submission prevent dup
   await assert.rejects(run('spark_prepare', { ...args, ...video, resolution: '4k' }), /分辨率/);
   await run('spark_prepare', { ...args, ...video });
   const review = await run('spark_review', { tag, session: '样片' });
-  const submit = { ticket: review.ticket, confirmSpend: true, tag };
+  const submit = { ticket: review.ticket, confirmSpend: true, tag, deliveryMode: 'download' };
   state.sessions[0].tags = [{ id: '13' }];
   await assert.rejects(run('spark_submit', submit), /标签/);
   assert.equal(
@@ -267,6 +268,65 @@ test('missing parameters gate, tag recheck and single-use submission prevent dup
   assert.equal(writes[0].body.conversationId, '1');
   assert.deepEqual(writes[0].body.content, [{ type: 'text', text: '海岸' }]);
 });
+const signed = (key) => mediaOrigin + '/' + key + '?Expires=4102444800&OSSAccessKeyId=example&Signature=mock';
+
+test('online by default, bypasses a blocked browser queue and refreshes without download or resubmit', async () => {
+  const { run, state, q } = offline();
+  q.enqueue = () => assert.fail('must not wait for uploads');
+  state.live = { videoPlayUrl: signed(receipt.ossVideoObjectKey) };
+  const { ticket } = await run('spark_prepare', { tag, ...video, prompt: '海岸' });
+  const { deliveryId } = await run('spark_submit', { tag, ticket, confirmSpend: true });
+  const result = await q.read('A', { deliveryId, waitSeconds: 1 });
+  assert.equal(result.done, true);
+  assert.equal(result.state, 'playable');
+  assert.equal(result.id, taskId);
+  assert.equal(result._playback, state.live.videoPlayUrl);
+  await assert.rejects(q.read('B', { deliveryId, waitSeconds: 0 }), /凭据/);
+  state.live.videoPlayUrl += '2';
+  const fresh = await run('spark_task', { id: taskId, preview: 'online' });
+  assert.equal(fresh._playback, state.live.videoPlayUrl);
+  assert.equal((await run('spark_task', { id: taskId }))._playback, undefined);
+  await assert.rejects(run('spark_task', { id: '123', preview: 'online' }), /当前会话/);
+  assert.equal(state.downloads, 0);
+  assert.equal(state.calls.filter((c) => c.method === 'POST').length, 1);
+});
+
+test('a missing playback URL ends cleanly, never initiates a download', async () => {
+  const { run, state, q } = offline();
+  const { ticket } = await run('spark_prepare', { tag, ...video, prompt: '海岸' });
+  const { deliveryId } = await run('spark_submit', { tag, ticket, confirmSpend: true });
+  const result = await q.read('A', { deliveryId, waitSeconds: 1 });
+  assert.equal(result.done, true);
+  assert.equal(result.state, 'no_preview');
+  assert.equal(state.calls.filter((c) => c.path === base + 'video-generation/task/' + taskId).length, 3);
+  assert.equal(state.downloads, 0);
+});
+
+test('canvas playback matches the newly written object and refuses another take', async () => {
+  const { run, state, q } = offline();
+  state.live = { videoPlayUrl: signed('private/new.mp4'), ossVideoObjectKey: 'private/new.mp4' };
+  const node = { ...board, nodeId: 'n2' };
+  await run('spark_canvas_connect', { ...board, tag, source: 'n1', target: 'n2' });
+  const { ticket } = await run('spark_canvas_prepare', {
+    ...node,
+    tag,
+    prompt: '参考@图片1',
+    model: video.model,
+    ratio: video.ratio,
+    resolution: '720p',
+    duration: 6,
+  });
+  const { deliveryId } = await run('spark_submit', { tag, ticket, confirmSpend: true });
+  const done = await q.read('A', { deliveryId, waitSeconds: 1 });
+  assert.equal(done.state, 'playable');
+  assert.equal(state.page.data.nodes[1].data.result, 'private/new.mp4');
+  const replay = () => run('spark_canvas_node', { ...node, preview: 'online' });
+  assert.equal((await replay())._playback, state.live.videoPlayUrl);
+  state.live = { videoPlayUrl: signed('private/other.mp4'), ossVideoObjectKey: 'private/other.mp4' };
+  assert.equal((await replay()).state, 'no_preview');
+  assert.equal(state.downloads, 0);
+});
+
 test('uncertain API submission never falls back or submits twice', async () => {
   const { run, state } = offline();
   const { ticket } = await run('spark_prepare', { tag, ...video, prompt: '海岸' });
@@ -301,7 +361,12 @@ test('canvas lookup, changes and task write-back are scoped to the selected vers
   state.page.version++;
   await assert.rejects(run('spark_submit', { ticket: prev.ticket, tag, confirmSpend: true }), /变化/);
   const draft = await run('spark_canvas_prepare', { ...args, replace: true });
-  const result = await run('spark_submit', { ticket: draft.ticket, tag, confirmSpend: true });
+  const result = await run('spark_submit', {
+    ticket: draft.ticket,
+    tag,
+    confirmSpend: true,
+    deliveryMode: 'download',
+  });
   const done = await q.read('A', { deliveryId: result.deliveryId, waitSeconds: 1 });
   assert.equal(done.state, 'saved');
   assert.equal(state.page.data.nodes[1].data.result, 'private/new.mp4');
