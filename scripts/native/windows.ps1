@@ -5,8 +5,12 @@ $inPipe = [Console]::OpenStandardInput()
 if ($inPipe.ReadByte() -ne 71) { exit 1 }
 $outPipe = [System.IO.StreamWriter]::new([Console]::OpenStandardOutput(), [Text.UTF8Encoding]::new($false))
 $outPipe.AutoFlush = $true
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
+# The installer intentionally passes a limited environment. Use framework
+# assemblies directly so opening the form never waits on module discovery.
+$null = [Reflection.Assembly]::Load('System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089')
+$null = [Reflection.Assembly]::Load('System.Drawing, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a')
+$null = [Reflection.Assembly]::Load('System.Web.Extensions, Version=4.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35')
+$json = [System.Web.Script.Serialization.JavaScriptSerializer]::new()
 [System.Windows.Forms.Application]::EnableVisualStyles()
 $form = [System.Windows.Forms.Form]::new()
 $form.SuspendLayout()
@@ -106,7 +110,7 @@ $submit.Add_Click({
   $submit.Text = '验证中…'
   $status.ForeColor = $muted
   $status.Text = '正在验证账号并保存本机会话…'
-  $outPipe.WriteLine((ConvertTo-Json -Compress -InputObject @{account = $account.Text.Trim(); password = $password.Text}))
+  $outPipe.WriteLine($json.Serialize(@{account = $account.Text.Trim(); password = $password.Text}))
   $password.Clear()
 })
 $cancel.Add_Click({ $form.Close() })

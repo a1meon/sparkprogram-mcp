@@ -1,6 +1,6 @@
 {
   "name": "sparkprogram-mcp",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "private": true,
   "type": "module",
   "description": "API-first SparkProgram MCP adapter with optional Chrome support",
