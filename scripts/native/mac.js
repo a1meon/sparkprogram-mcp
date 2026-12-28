@@ -120,6 +120,10 @@ function run() {
   submit.target = cancel.target = actions;
   submit.action = 'submit:';
   cancel.action = 'cancel:';
+  // Return in the field editor does not always invoke the window's default button.
+  password.target = actions;
+  password.action = 'submit:';
+  password.cell.sendsActionOnEndEditing = false;
   const center = $.NSNotificationCenter.defaultCenter;
   center.addObserverSelectorNameObject(actions, 'receive:', $.NSFileHandleDataAvailableNotification, input);
   input.waitForDataInBackgroundAndNotify;
@@ -128,9 +132,12 @@ function run() {
   win.makeKeyAndOrderFront(null);
   app.activateIgnoringOtherApps(true);
   write('ready');
+  // JXA rounds AppKit's 64-bit NSEventMaskAny and drops the low bits for
+  // keyboard and mouse events. All current event types fit in 53 exact bits.
+  const eventMask = Number.MAX_SAFE_INTEGER;
   while (!done && win.isVisible) {
     const event = app.nextEventMatchingMaskUntilDateInModeDequeue(
-      $.NSEventMaskAny, $.NSDate.dateWithTimeIntervalSinceNow(0.1), $.NSDefaultRunLoopMode, true,
+      eventMask, $.NSDate.dateWithTimeIntervalSinceNow(0.1), $.NSDefaultRunLoopMode, true,
     );
     if (!event.isNil()) app.sendEvent(event);
     app.updateWindows;

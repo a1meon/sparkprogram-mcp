@@ -225,6 +225,76 @@ test(
   },
 );
 
+if (process.platform === 'darwin') {
+  test(
+    'Mac input reaches both editors, Tab switches fields, click submits and Return retries',
+    { timeout: 15000 },
+    async (t) => {
+      const [exe, args] = await nativeCommand();
+      const path = join(await temporary(t), 'input.js');
+      const driver = String.raw`
+  // App-local NSEvents only. No system keyboard, pointer, accessibility or network access.
+  let phase = 0;
+  const deadline = Date.now() + 3500;
+  function key(text, code) {
+    app.postEventAtStart($.NSEvent.keyEventWithTypeLocationModifierFlagsTimestampWindowNumberContextCharactersCharactersIgnoringModifiersIsARepeatKeyCode(
+      $.NSEventTypeKeyDown, $.NSMakePoint(0, 0), 0, $.NSProcessInfo.processInfo.systemUptime,
+      win.windowNumber, null, text, text, false, code,
+    ), false);
+  }
+  function click(view) {
+    const frame = view.frame;
+    const point = $.NSMakePoint(frame.origin.x + frame.size.width/2, frame.origin.y + frame.size.height/2);
+    for (const type of [$.NSEventTypeLeftMouseDown, $.NSEventTypeLeftMouseUp]) {
+      app.postEventAtStart($.NSEvent.mouseEventWithTypeLocationModifierFlagsTimestampWindowNumberContextEventNumberClickCountPressure(
+        type, point, 0, $.NSProcessInfo.processInfo.systemUptime, win.windowNumber, null, 1, 1, 1,
+      ), false);
+    }
+  }
+  while (!done && win.isVisible) {
+    if (Date.now() > deadline) throw Error('No response at phase ' + phase);
+    if (phase === 0) {
+      phase++;
+      key('x', 7);
+    } else if (phase === 1 && ObjC.unwrap(account.stringValue) === 'x') {
+      phase++;
+      key('\t', 48);
+    } else if (phase === 2 && !password.currentEditor.isNil()) {
+      phase++;
+      key('p', 35);
+    } else if (phase === 3 && ObjC.unwrap(password.stringValue) === 'p') {
+      phase++;
+      click(submit);
+    } else if (phase === 4 && !busy && ObjC.unwrap(status.stringValue) === messages.A) {
+      if (ObjC.unwrap(password.stringValue) || ObjC.unwrap(account.stringValue) !== 'x') throw Error('bad retry');
+      phase++;
+      key('e', 14);
+    } else if (phase === 5 && ObjC.unwrap(password.stringValue) === 'e') {
+      phase++;
+      key('\r', 36);
+    }
+`;
+      const source = (await readFile(args.at(-1), 'utf8'))
+        .replace('win.makeKeyAndOrderFront(null);', 'win.alphaValue = 0; win.makeKeyAndOrderFront(null);')
+        .replace('app.activateIgnoringOtherApps(true);', '')
+        .replace('while (!done && win.isVisible) {', driver);
+      assert.ok(source.includes('win.alphaValue = 0;') && source.includes('let phase = 0;'));
+      await writeFile(path, source);
+      args[args.length - 1] = path;
+      const received = [];
+      const outcome = await interact([exe, args], async (data) => {
+        received.push(data);
+        return received.length === 1 ? 'A' : 'S';
+      });
+      assert.equal(outcome, 'success');
+      assert.deepEqual(received, [
+        { account: 'x', password: 'p' },
+        { account: 'x', password: 'e' },
+      ]);
+    },
+  );
+}
+
 test('a cancelled dialog performs no requests, and malformed output is never echoed', async () => {
   const simulate = (program) =>
     interact([process.execPath, ['-e', program]], async () => {

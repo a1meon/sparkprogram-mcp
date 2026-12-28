@@ -3,7 +3,7 @@ import { posix, win32 } from 'node:path';
 import { statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 
-export const version = '0.5.1';
+export const version = '0.5.2';
 const isFile = (file) => {
   try {
     return statSync(file).isFile();
