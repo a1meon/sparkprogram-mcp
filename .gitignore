@@ -1,0 +1,16 @@
+node_modules/
+inbox/*
+!inbox/.gitkeep
+.env
+.DS_Store
+*.log
+*.sock
+*.part
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.zip
+downloads/
+chrome-profile/

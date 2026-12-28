@@ -1,0 +1,55 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { fileURLToPath } from 'node:url';
+import { tools } from '../src/tools.mjs';
+
+test('SDK client initializes over stdio and discovers declared tools', async (t) => {
+  const client = new Client({ name: 'local-test', version: '1' });
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [fileURLToPath(new URL('../src/server.mjs', import.meta.url))],
+    cwd: '/',
+  });
+  await client.connect(transport);
+  t.after(() => client.close());
+  const list = await client.listTools();
+  assert.deepEqual(list.tools.map((t) => t.name).sort(), Object.keys(tools).sort());
+  assert.match(client.getInstructions(), /标签/);
+  for (const n of [
+    'spark_new_session',
+    'spark_review',
+    'spark_prepare',
+    'spark_canvas_prepare',
+    'spark_submit',
+    'spark_bind',
+    'spark_canvas_add_node',
+    'spark_canvas_connect',
+  ]) {
+    const spec = list.tools.find((x) => x.name === n);
+    assert.ok(spec.inputSchema.required.includes('tag'), n);
+    assert.ok(spec.inputSchema.properties.tag.required.includes('primary'), n);
+  }
+  const status = await client.callTool({ name: 'spark_health', arguments: {} });
+  assert.equal(status.structuredContent.tools, Object.keys(tools).length);
+  const draft = await client.callTool({ name: 'spark_plan', arguments: { prompt: '海浪轻轻拍打沙滩。' } });
+  assert.equal(draft.structuredContent.uploaded, false);
+  assert.equal(draft.structuredContent.submitted, false);
+  const bad = await client.callTool({ name: 'spark_plan', arguments: { prompt: '参考@图片1' } });
+  assert.equal(bad.isError, true);
+  for (const [name, args] of [
+    ['spark_prepare', { prompt: 'hello' }],
+    ['spark_new_session', { title: 'untagged' }],
+    ['spark_canvas_prepare', { project: 'p', board: 'b', nodeId: 'n', prompt: 'x' }],
+    [
+      'spark_submit',
+      { tag: { primary: 'p' }, ticket: '00000000-0000-4000-a000-000000000000', confirmSpend: false },
+    ],
+  ]) {
+    const res = await client.callTool({ name, arguments: args });
+    assert.equal(res.isError, true);
+    if (name !== 'spark_submit') assert.match(res.content[0].text, /这次选哪个项目标签/);
+    else assert.match(res.content[0].text, /confirmSpend/);
+  }
+});
