@@ -11,6 +11,10 @@ const stages = [
   '$inPipe =',
   'if ($inPipe.ReadByte()',
   '$outPipe =',
+  '$outPipe.AutoFlush',
+  'Add-Type -AssemblyName System.Windows.Forms',
+  'Add-Type -AssemblyName System.Drawing',
+  '[System.Windows.Forms.Application]::EnableVisualStyles()',
   '$form =',
   '$state.read =',
   '$timer.Add_Tick',
@@ -25,8 +29,9 @@ for (const [i, marker] of stages.entries()) {
   src = src.slice(0, offset) + "[Console]::Error.WriteLine('stage-" + i + "')\n" + src.slice(offset);
 }
 src = src.replace('$form.SuspendLayout()', '$form.SuspendLayout()\n$form.Opacity = 0\n$form.ShowInTaskbar = $false');
-const child = spawn(exe, [...args,src], {
-  env:workerEnvironment(), stdio:['pipe','pipe','pipe'], windowsHide:true,
+async function check(name, script, env=workerEnvironment()) {
+const child = spawn(exe, [...args,script], {
+  env, stdio:['pipe','pipe','pipe'], windowsHide:true,
 });
 const timer = setTimeout(() => child.kill(), 12000);
 let ready = false;
@@ -39,8 +44,15 @@ child.stdin.on('error',()=>{});
 child.stdin.write('G');
 const [code, signal] = await once(child, 'close');
 clearTimeout(timer);
-if (code !== 0 || !ready) {
-  const stagesSeen = markers.match(/stage-\d+/g) || [];
-  console.log('::error::Native window startup ' + stagesSeen.join(' ') + ' ready=' + ready + ' exit=' + (signal || code));
-  process.exitCode = 1;
+const stagesSeen = markers.match(/stage-\d+/g) || [];
+console.log('::notice::' + name + ' ' + stagesSeen.join(' ') + ' ready=' + ready + ' exit=' + (signal || code));
+return code === 0 && ready;
 }
+const [passed] = await Promise.all([
+  check('default', src),
+  check('console', src.replace(/\$outPipe = .*\n/, "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n$outPipe = [Console]::Out\n").replace('$outPipe.AutoFlush = $true','')),
+  check('standard environment', src,process.env),
+  check('direct output', src.replace('$outPipe.AutoFlush = $true', '$outPipe.AutoFlush = $false').replace("$outPipe.WriteLine('ready')","$outPipe.WriteLine('ready'); $outPipe.Flush()")),
+  check('assembly loader', src.replaceAll(/Add-Type -AssemblyName ([A-Za-z.]+)/g, (_,name) => "$null = [Reflection.Assembly]::Load('" + name + ", Version=4.0.0.0, Culture=neutral, PublicKeyToken=" + (name.endsWith("Forms") ? "b77a5c561934e089" : "b03f5f7f11d50a3a") + "')")),
+]);
+if(!passed) process.exitCode = 1;
