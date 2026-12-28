@@ -1,0 +1,146 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { withSelections, askParameters } from '../src/parameters.mjs';
+import { Deliveries, toolResponse, firstDelivery } from '../src/delivery.mjs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+
+test('real SDK form selections expose no default, preserve inputs, and re-query after model change', async (t) => {
+  const mcp = new McpServer({ name: 'mock', version: '1' });
+  const client = new Client(
+    { name: 'fixture', version: '1' },
+    { capabilities: { elicitation: { form: {} } } },
+  );
+  const [c, s] = InMemoryTransport.createLinkedPair();
+  const rounds = [];
+  client.setRequestHandler(ElicitRequestSchema, async ({ params }) => {
+    const schema = params.requestedSchema;
+    rounds.push(schema);
+    return {
+      action: 'accept',
+      content: rounds.length === 1 ? { model: '模型乙' } : { duration: '6', ratio: '16:9' },
+    };
+  });
+  mcp.registerTool('prepare', { inputSchema: {} }, async (_, extra) => {
+    const invoke = async (args) => {
+      const choices = args.model
+        ? { duration: { min: 4, max: 8, step: 2 }, ratio: ['16:9', '9:16'], resolution: ['720p'] }
+        : { model: ['模型甲', '模型乙'] };
+      return askParameters(choices, args, '会话') || { args, submitted: false };
+    };
+    return toolResponse(
+      await withSelections(mcp.server, 'spark_prepare', { resolution: '720p' }, invoke, extra),
+    );
+  });
+  mcp.registerTool('finished', { inputSchema: {} }, async () =>
+    toolResponse({
+      state: 'saved',
+      deliveryId: 'x',
+      uri: 'file:///a.mp4',
+      mimeType: 'video/mp4',
+      bytes: 123,
+      path: 'a.mp4',
+    }),
+  );
+  await Promise.all([mcp.connect(s), client.connect(c)]);
+  t.after(() => Promise.all([client.close(), mcp.close()]));
+  const response = await client.callTool({ name: 'prepare', arguments: {} });
+  assert.equal(response.structuredContent?.submitted, false, response.content[0].text);
+  assert.deepEqual(response.structuredContent.args, {
+    session: '会话',
+    model: '模型乙',
+    duration: 6,
+    ratio: '16:9',
+    resolution: '720p',
+  });
+  assert.deepEqual(rounds[0].properties.model.enum, ['模型甲', '模型乙']);
+  assert.ok(!('default' in rounds[0].properties.model));
+  assert.deepEqual(rounds[1].properties.duration.enum, ['4', '6', '8']);
+  assert.deepEqual(rounds[1].required, ['duration', 'ratio']);
+  const result = await client.callTool({ name: 'finished', arguments: {} });
+  assert.equal(result.content[1].type, 'resource_link');
+});
+
+test('decline, unsupported clients and missing options cannot trigger an upload or submission', async () => {
+  const extra = { signal: new AbortController().signal };
+  const tools = ['spark_prepare', 'spark_canvas_prepare', 'spark_review'];
+  for (const tool of tools) {
+    for (const supported of [true, false]) {
+      let calls = 0;
+      const server = {
+        getClientCapabilities: () => (supported ? { elicitation: { form: {} } } : {}),
+        elicitInput: async () => ({ action: 'decline' }),
+      };
+      const result = await withSelections(
+        server,
+        tool,
+        {},
+        async (args) => {
+          calls++;
+          return askParameters({ ratio: ['1:1', '16:9'] }, args);
+        },
+        extra,
+      );
+      assert.equal(result.status, supported ? 'cancelled' : 'needs_parameters');
+      assert.equal(calls, 1);
+      assert.equal(result.uploaded, false);
+      assert.equal(result.submitted, false);
+    }
+  }
+  assert.throws(() => askParameters({ ratio: [] }, {}), /未上传/);
+  assert.throws(() => askParameters({ duration: { min: 0, max: 8 } }, {}), /未上传/);
+});
+
+test('terminal states, superseded canvas nodes and expired waits do not retry or resubmit', async () => {
+  for (const [state, lifetime] of [
+    ['failed', 1000],
+    ['cancelled', 1000],
+    ['timeout', 0],
+    ['stopped', 1000],
+  ]) {
+    let attempts = 0;
+    const q = new Deliveries((fn) => fn(), { interval: 2, lifetime });
+    const id = q.start(
+      'A',
+      async () => {
+        attempts++;
+        return { state };
+      },
+      'canvas',
+    );
+    if (state === 'stopped') q.supersede('canvas');
+    const done = await q.read('A', { deliveryId: id.deliveryId, waitSeconds: 1 });
+    assert.equal(done.state, state);
+    assert.equal(done.done, true);
+    assert.equal(attempts, ['stopped', 'timeout'].includes(state) ? 0 : 1);
+  }
+  const submission = { submission: 'observed', deliveryId: 'x', id: '123' };
+  assert.deepEqual(
+    await firstDelivery(submission, async () => {
+      throw Error('offline');
+    }),
+    submission,
+  );
+  const unknown = { submission: 'unknown' };
+  assert.equal(await firstDelivery(unknown, () => assert.fail()), unknown);
+});
+
+test('first wait can return a completed video in the submission response', async () => {
+  const q = new Deliveries((fn) => fn(), { interval: 3 });
+  const receipt = q.start('A', async () => ({
+    state: 'saved',
+    path: join(tmpdir(), '临时 视频.mp4'),
+    bytes: 123,
+  }));
+  const ready = await firstDelivery({ submission: 'observed', id: '1', ...receipt }, (input) =>
+    q.read('A', input),
+  );
+  assert.equal(ready.done, true);
+  assert.equal(ready.state, 'saved');
+  assert.equal(ready.id, '1');
+  assert.equal(toolResponse(ready).content[1].type, 'resource_link');
+});

@@ -1,7 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseHTML } from 'linkedom';
-import { Runtime } from '../src/runtime.mjs';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after } from 'node:test';
+const temp = await mkdtemp(join(tmpdir(), 'spark-flow-'));
+process.env.SPARK_DOWNLOAD_DIR = temp;
+after(() => rm(temp, { force: true, recursive: true }));
+const { Runtime } = await import('../src/runtime.mjs');
+const { toolResponse } = await import('../src/delivery.mjs');
 
 // Minimal in-memory page contract. Nothing here can make a network request.
 function fixture() {
@@ -9,7 +17,8 @@ function fixture() {
     '<html><body><button class="generate-header__switch">片段一</button><button aria-label="会话更多操作"></button><button aria-label="选择模型">Seedance2.0</button><button aria-label="选择时长">时长 · 4s</button><button aria-label="选择分辨率">分辨率 · 720p</button><button aria-label="选择宽高比">16 : 9</button><button aria-label="选择模型能力">全能参考</button><button aria-label="发送生成任务"></button><div class="composer-prompt-rich-input" contenteditable="true"><p>测试场景</p></div><div class="n-dropdown-option-body__label">编辑会话</div></body></html>',
   );
   let primary = '项目甲',
-    clicks = 0;
+    clicks = 0,
+    downloads = 0;
   const button = (el) => el.getAttribute('aria-label') || el.textContent.trim();
   const wrap = (query) => ({
     locator: (s) => wrap(() => query().flatMap((e) => [...e.querySelectorAll(s)])),
@@ -32,10 +41,25 @@ function fixture() {
     evaluateAll: async (fn) => fn(query()),
     evaluate: async (fn) => fn(query()[0]),
     textContent: async () => query()[0]?.textContent || '',
+    scrollIntoViewIfNeeded: async () => {},
+    hover: async () => {},
     click: async () => {
       const e = query()[0];
       assert.ok(e);
       switch (button(e)) {
+        case '选择模型': {
+          const menu = document.querySelector('.testmodels');
+          if (menu) menu.remove();
+          else
+            document.body.insertAdjacentHTML(
+              'beforeend',
+              '<div class="testmodels"><div class="n-base-select-option">模型 A</div><div class="n-base-select-option" aria-disabled="true">不可用</div><div class="n-base-select-option">模型 B</div></div>',
+            );
+          break;
+        }
+        case '下载视频':
+          downloads++;
+          break;
         case '编辑会话': {
           const m = document.createElement('section');
           m.className = 'n-modal';
@@ -64,10 +88,16 @@ function fixture() {
     ...wrap(() => [document]),
     url: () => 'https://ai.sparkprogram.cn/generate',
     isClosed: () => false,
+    waitForEvent: async (event) => {
+      assert.equal(event, 'download');
+      return { suggestedFilename: () => 'test.mp4', saveAs: (path) => writeFile(path, 'testftyp mock') };
+    },
   };
   return {
     runtime: new Runtime({ pages: new Map([['generate', page]]), page: async () => page }),
     count: () => clicks,
+    document,
+    downloads: () => downloads,
     change: () => {
       primary = '项目乙';
     },
@@ -77,7 +107,18 @@ function fixture() {
   };
 }
 const tag = { primary: '项目甲' };
-const getTicket = async (f) => (await f.runtime.call('A', 'spark_review', { tag, session: '片段一' })).ticket;
+const getTicket = async (f) =>
+  (
+    await f.runtime.call('A', 'spark_review', {
+      tag,
+      session: '片段一',
+      model: 'Seedance2.0',
+      capability: '全能参考',
+      ratio: '16:9',
+      resolution: '720p',
+      duration: 4,
+    })
+  ).ticket;
 const submit = (f, ticket) => f.runtime.call('A', 'spark_submit', { ticket, confirmSpend: true, tag });
 
 test('offline mock only: a matching reviewed draft emits one click and identifies the new 19-digit task', async () => {
@@ -102,4 +143,49 @@ test('offline mock only: changing prompt text after review blocks submission', a
   f.edit();
   await assert.rejects(submit(f, ticket), /变化/);
   assert.equal(f.count(), 0);
+});
+
+test('missing model offers only selectable options before upload or ticket issuance', async () => {
+  const f = fixture();
+  f.document.querySelector('.composer-prompt-rich-input p').textContent = '';
+  const options = await f.runtime.call('A', 'spark_prepare', { tag, prompt: '新草稿' });
+  assert.equal(options.status, 'needs_parameters');
+  assert.deepEqual(options.questions, [{ key: 'model', title: '模型', options: ['模型 A', '模型 B'] }]);
+  assert.equal(options.uploaded, false);
+  assert.equal(options.ticket, undefined);
+  assert.equal(f.count(), 0);
+});
+
+test('observed submission downloads once in the background and returns a local resource only to the initiating client', async () => {
+  const f = fixture();
+  f.runtime.deliveries.interval = 10;
+  const { deliveryId } = await submit(f, await getTicket(f));
+  const read = (client = 'A', waitSeconds = 0) =>
+    f.runtime.call(client, 'spark_delivery', { deliveryId, waitSeconds });
+  assert.equal((await read()).done, false);
+  await assert.rejects(read('B'), /凭据/);
+  const art = f.document.querySelector('article');
+  art.insertAdjacentHTML('beforeend', '<div class="generate-main-item-video-body">生成中</div>');
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(f.downloads(), 0);
+  art.querySelector('.generate-main-item-video-body').innerHTML =
+    '<video></video><button aria-label="下载视频"></button>';
+  const file = await read('A', 2);
+  assert.equal(file.state, 'saved', file.message);
+  assert.match(file.uri, /^file:.*1234567890123456789.*\.mp4$/);
+  assert.equal(await readFile(file.path, 'utf8'), 'testftyp mock');
+  assert.equal(toolResponse(file).content[1].mimeType, 'video/mp4');
+  assert.deepEqual(await read(), file);
+  await assert.rejects(read('B'), /凭据/);
+  assert.deepEqual([f.count(), f.downloads()], [1, 1]);
+});
+
+test('session switch stops automatic delivery before any download', async () => {
+  const f = fixture();
+  f.runtime.deliveries.interval = 5;
+  const { deliveryId } = await submit(f, await getTicket(f));
+  f.document.querySelector('.generate-header__switch').textContent = '另一会话';
+  const r = await f.runtime.call('A', 'spark_delivery', { deliveryId, waitSeconds: 2 });
+  assert.equal(r.state, 'stopped');
+  assert.equal(f.downloads(), 0);
 });

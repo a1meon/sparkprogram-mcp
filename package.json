@@ -1,6 +1,6 @@
 {
   "name": "sparkprogram-mcp",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "Local MCP adapter for the SparkProgram video generation workspace in Chrome",

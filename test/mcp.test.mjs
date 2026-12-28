@@ -18,6 +18,14 @@ test('SDK client initializes over stdio and discovers declared tools', async (t)
   const list = await client.listTools();
   assert.deepEqual(list.tools.map((t) => t.name).sort(), Object.keys(tools).sort());
   assert.match(client.getInstructions(), /标签/);
+  assert.match(client.getInstructions(), /spark_delivery/);
+  assert.match(client.getInstructions(), /needs_parameters/);
+  assert.match(client.getInstructions(), /spark_update/);
+  for (const args of [{}, { confirmUpdate: false }]) {
+    const denied = await client.callTool({ name: 'spark_update', arguments: args });
+    assert.ok(denied.isError);
+    assert.match(denied.content[0].text, /confirmUpdate/);
+  }
   for (const n of [
     'spark_new_session',
     'spark_review',

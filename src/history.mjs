@@ -119,7 +119,8 @@ export async function task(p, args) {
     const found = await scan(p, { id, scrolls, includePrompt: true, refresh: args.refresh && !result });
     check(found.tasks.length, '在当前会话加载范围内没有此任务，请检查会话、筛选器或增大 scrolls。');
     result = { session: found.session, ...found.tasks[0] };
-    if (['ready', 'cancelled', 'failed'].includes(result.state) || Date.now() >= deadline) return result;
+    if (['ready', 'cancelled', 'failed', 'expired'].includes(result.state) || Date.now() >= deadline)
+      return result;
     await sleep(Math.min(4000, deadline - Date.now()));
   } while (true);
 }
@@ -131,6 +132,25 @@ export async function taskDownload(p, args) {
   await card.scrollIntoViewIfNeeded();
   await card.hover();
   return download(p, card.locator('button[aria-label="下载视频"]'), 'task-' + args.id);
+}
+
+export async function collectVideo(p, submission, refresh = false) {
+  const { id, session } = submission;
+  verifyPath(p, '/generate');
+  check((await sessionName(p)) === session, '原会话已切换，停止下载以免回传错误的作品。');
+  const canRefresh = refresh && (await btn(p, '刷新当前会话任务列表').isVisible());
+  const row = await task(p, { id, refresh: canRefresh });
+  check(row.session === session && row.id === id, '未能锁定原任务。');
+  if (row.state !== 'ready') return { state: row.state };
+  const card = p.locator(taskSelector(id));
+  await card.scrollIntoViewIfNeeded();
+  await card.hover();
+  const button = card.locator('button[aria-label="下载视频"]');
+  if (!(await button.count()) || !(await button.isEnabled())) return { state: 'waiting' };
+  check((await sessionName(p)) === session, '会话已切换，未下载。');
+  verifyPath(p, '/generate');
+  const file = await download(p, button, 'task-' + id);
+  return { state: 'saved', ...file };
 }
 
 async function readAssets(p) {

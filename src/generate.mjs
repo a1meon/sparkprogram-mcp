@@ -15,6 +15,7 @@ import {
 } from './ui.mjs';
 import { inspectTags, matchTag } from './tags.mjs';
 import { sessionName, taskCards } from './history.mjs';
+import { askParameters } from './parameters.mjs';
 
 const fields = {
   model: '选择模型',
@@ -79,10 +80,11 @@ export async function configure(p, wanted) {
   }
   verifySettings(wanted, await settings(p));
 }
-export async function listControls(p) {
+export async function listControls(p, keys = Object.keys(fields)) {
   const values = await settings(p),
     choices = {};
   for (const [k, name] of Object.entries(fields)) {
+    if (!keys.includes(k)) continue;
     const trigger = btn(p, name);
     if (!(await trigger.isVisible()) || !(await trigger.isEnabled())) continue;
     await trigger.click();
@@ -93,6 +95,7 @@ export async function listControls(p) {
         choices[k] = await slider.evaluate((e) => ({
           min: Number(e.getAttribute('aria-valuemin')),
           max: Number(e.getAttribute('aria-valuemax')),
+          step: Number(e.getAttribute('step') || e.getAttribute('aria-valuestep') || 1),
         }));
       } else {
         const list = visible(
@@ -100,7 +103,7 @@ export async function listControls(p) {
           k === 'ratio' ? '[aria-label="固定宽高比"] [role=option]' : '.n-base-select-option',
         );
         await list.first().waitFor({ timeout: 2200 });
-        choices[k] = (await list.allTextContents()).map((s) => s.trim());
+        choices[k] = await availableOptions(list, k);
       }
     } catch {
       choices[k] = null;
@@ -110,6 +113,29 @@ export async function listControls(p) {
     }
   }
   return { session: await sessionName(p), values, choices, scope: '当前模型与账号实际可选范围' };
+}
+
+export async function availableOptions(list, key) {
+  const labels = await list.evaluateAll((elements) =>
+    elements
+      .filter((el) => !el.matches(':disabled,[aria-disabled=true],[class*="--disabled"]'))
+      .map((el) => el.textContent.trim())
+      .filter(Boolean),
+  );
+  return labels.map((label) => (['model', 'capability'].includes(key) ? label : itemLabel(label)));
+}
+
+async function missingControls(p, args, reviewOnly = false) {
+  // Changing the model or capability can replace all subsequent options.
+  for (const keys of [['model'], ['capability'], ['resolution', 'ratio', 'duration']]) {
+    const missing = keys.filter((key) => args[key] == null);
+    if (missing.length) {
+      const { choices, session } = await listControls(p, missing);
+      const request = askParameters(choices, args, session);
+      if (request) return request;
+    }
+    if (!reviewOnly && keys.length === 1 && !missing.length) await configure(p, { [keys[0]]: args[keys[0]] });
+  }
 }
 async function upload(p, files) {
   const input = p.locator(
@@ -166,9 +192,14 @@ export function checkDraft(state) {
   check(hash(build.mentions) === hash(state.bindings), '存在未绑定的 @ 引用，请在页面选择真实素材标签。');
   check(new Set(state.labels).size === state.labels.length, '参考素材编号重复，无法确定绑定。');
 }
-export async function review(p, { session, tag }, tickets, client) {
+export async function review(p, args, tickets, client) {
+  const { session, tag } = args;
   const state = await snapshot(p, tag);
   check(state.session === session, '当前会话与指定会话不一致。请先核对会话。');
+  tickets.invalidate('generate');
+  const request = await missingControls(p, args, true);
+  if (request) return request;
+  verifySettings(args, state.settings);
   checkDraft(state);
   return {
     ...state,
@@ -189,6 +220,9 @@ export async function prepare(p, args, tickets, client) {
   check(!existing.length, '输入区已有参考素材，未清除或覆盖。请先在专用窗口核对并移除，避免引用错位。');
   check(replace || !(await editorText(editor)).trim(), '输入区已有草稿，未覆盖。');
   tickets.invalidate('generate');
+  const request = await missingControls(p, args);
+  if (request) return request;
+  check(name === (await sessionName(p)), '选择参数时会话已改变，未上传。');
   await configure(p, args);
   if (build.files.length) await upload(p, build.files);
   await fillRich(p, editor, build, replace);

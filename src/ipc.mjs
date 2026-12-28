@@ -38,16 +38,14 @@ export async function privateDir() {
   }
   throw new Error('无法读取当前 Windows 用户的本机通信配置。');
 }
-function request(data) {
+function request(data, timeout = 9 * 60 * 1000, credential = access) {
   return new Promise((resolve, reject) => {
     const conn = createConnection(socket);
     let buffer = '';
-    conn.setTimeout(9 * 60 * 1000, () =>
-      conn.destroy(new Error('服务超时。请核实浏览器状态，勿自动重复请求。')),
-    );
+    conn.setTimeout(timeout, () => conn.destroy(new Error('服务超时。请核实浏览器状态，勿自动重复请求。')));
     conn.setEncoding('utf8');
     conn.on('error', reject);
-    conn.once('connect', () => conn.write(JSON.stringify({ ...data, access }) + '\n'));
+    conn.once('connect', () => conn.write(JSON.stringify({ ...data, access: credential }) + '\n'));
     conn.on('data', (chunk) => {
       buffer += chunk;
       if (buffer.includes('\n')) {
@@ -65,6 +63,43 @@ function request(data) {
       if (!buffer.includes('\n')) reject(new Error('浏览器服务已停止，请核实操作结果。'));
     });
   });
+}
+// No mkdir, browser launch, navigation, login or profile inspection during diagnostics.
+export async function browserStatus(client) {
+  try {
+    const info = await lstat(dir);
+    check(
+      info.isDirectory() && (system.windows || (info.uid === process.getuid() && !(info.mode & 0o077))),
+      '本机服务目录不可用。',
+    );
+    const key = system.windows ? await readFile(join(dir, 'ipc-access.key'), 'utf8') : undefined;
+    if (system.windows) check(/^[a-f0-9]{64}$/.test(key), '本机服务配置异常。');
+    const result = await request({ client, tool: 'spark_health', input: {} }, 1800, key);
+    return {
+      browserChecked: true,
+      workerConnected: true,
+      chromeRunning: result.chromeRunning,
+      canvasReady: result.canvasReady,
+      boardReady: result.boardReady,
+    };
+  } catch (e) {
+    if (['ENOENT', 'ECONNREFUSED'].includes(e.code))
+      return {
+        browserChecked: true,
+        workerConnected: false,
+        chromeRunning: false,
+        canvasReady: false,
+        boardReady: false,
+      };
+    return {
+      browserChecked: false,
+      workerConnected: null,
+      chromeRunning: null,
+      canvasReady: null,
+      boardReady: null,
+      diagnostic: '暂时无法确认专用浏览器状态，可能繁忙或仍在运行旧版服务。',
+    };
+  }
 }
 export async function callWorker(data) {
   await privateDir();

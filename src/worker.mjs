@@ -7,17 +7,22 @@ import { check } from './domain.mjs';
 
 if (!system.windows) process.umask(0o077);
 const expectedAccess = await privateDir();
-const runtime = new Runtime();
 let chain = Promise.resolve(),
   last = Date.now(),
   busy = 0;
+function enqueue(fn) {
+  const task = chain.then(fn);
+  chain = task.catch(() => {});
+  return task;
+}
+const runtime = new Runtime(undefined, enqueue);
 const worker = createServer((conn) => {
   conn.setEncoding('utf8');
   conn.on('error', () => {});
   conn.setTimeout(30000, () => conn.destroy());
   let buffer = '',
     received = false;
-  conn.on('data', (s) => {
+  conn.on('data', async (s) => {
     if (received) return;
     buffer += s;
     if (buffer.length > 1024 * 1024) return conn.destroy();
@@ -25,21 +30,23 @@ const worker = createServer((conn) => {
     received = true;
     conn.setTimeout(0);
     busy++;
-    chain = chain.then(async () => {
-      try {
+    try {
+      const { client, tool, input, access } = JSON.parse(buffer);
+      check(!system.windows || access === expectedAccess, '本机客户端认证失败。');
+      check(typeof client === 'string' && client.length === 36, '无效的客户端标识。');
+      const handle = async () => {
         if (conn.destroyed) return;
-        const { client, tool, input, access } = JSON.parse(buffer);
-        check(!system.windows || access === expectedAccess, '本机客户端认证失败。');
-        check(typeof client === 'string' && client.length === 36, '无效的客户端标识。');
         const result = await runtime.call(client, tool, input);
         conn.end(JSON.stringify({ result }) + '\n');
-      } catch (e) {
-        conn.end(JSON.stringify({ error: safeError(e) }) + '\n');
-      } finally {
-        last = Date.now();
-        busy--;
-      }
-    });
+      };
+      // Receipts only wait on in-memory state. Serializing them would block the download.
+      await (tool === 'spark_delivery' ? handle() : enqueue(handle));
+    } catch (e) {
+      conn.end(JSON.stringify({ error: safeError(e) }) + '\n');
+    } finally {
+      last = Date.now();
+      busy--;
+    }
   });
 });
 const listen = () =>

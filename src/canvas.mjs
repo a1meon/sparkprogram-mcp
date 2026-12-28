@@ -13,6 +13,8 @@ import {
 } from './ui.mjs';
 import { readGraph } from './dom.mjs';
 import { inspectTags, matchTag } from './tags.mjs';
+import { askParameters } from './parameters.mjs';
+import { availableOptions } from './generate.mjs';
 
 const cards = '.card-project__wrapper';
 const graph = async (p) => p.locator('html').evaluate(readGraph);
@@ -173,29 +175,80 @@ async function panelInfo(p) {
 async function configure(p, args, type) {
   const el = panel(p);
   const left = el.locator('.video-dialog__footer-left button,.image-dialog__footer-left button');
+  if (!args.model && (await left.first().isEnabled())) {
+    await left.first().click();
+    try {
+      const menu = visible(p, '.n-base-select-option, .n-dropdown-option-body');
+      await menu.first().waitFor();
+      return askParameters({ model: await availableOptions(menu, 'model') }, args);
+    } finally {
+      await p.keyboard.press('Escape');
+    }
+  }
   if (args.model && compact(await text(left.first())) !== compact(args.model))
     await chooseMenu(p, left.first(), args.model);
-  if (args.ratio || args.resolution || args.duration) {
-    check(type === 'videoAI', '图片节点暂用网页当前比例及张数，可在网页设置后再准备。');
-    await el.locator('.video-dialog__summary').click();
-    const pop = visible(p, '.video-dialog__params');
+  const video = type === 'videoAI';
+  check(video ? !args.count : !args.duration, '视频节点不设置张数，图片节点不设置时长。');
+  const prefix = video ? '.video-dialog__' : '.image-dialog__';
+  const summary = el.locator(prefix + 'summary');
+  if (await summary.count()) {
+    await summary.click();
+    const pop = visible(p, prefix + 'params');
     await pop.waitFor();
     try {
-      for (const opt of [args.resolution, args.ratio].filter(Boolean)) {
+      const radios = visible(pop, '[role=radio]');
+      const labels = await availableOptions(radios, 'ratio');
+      const choices = {};
+      const formats = { resolution: /^\d+[pk]$/i, ratio: /^\d+:\d+$/ };
+      for (const [key, re] of Object.entries(formats)) {
+        const values = labels.filter((s) => re.test(s));
+        if (values.length || video || key === 'ratio') choices[key] = values;
+      }
+      const slider = visible(pop, '[role=slider]');
+      if (video && (await slider.count())) {
+        choices.duration = await slider.evaluate((e) => ({
+          min: Number(e.getAttribute('aria-valuemin')),
+          max: Number(e.getAttribute('aria-valuemax')),
+          step: Number(e.getAttribute('step') || e.getAttribute('aria-valuestep') || 1),
+        }));
+      }
+      if (!video) {
+        const counts = labels.filter((v) => /^\d+张$/.test(v)).map((s) => parseInt(s, 10));
+        choices.count = counts;
+      }
+      if (video && !choices.duration && !args.duration) choices.duration = [];
+      const pending = askParameters(choices, args);
+      if (pending) return pending;
+      for (const opt of [args.resolution, args.ratio, args.count && args.count + '张'].filter(Boolean)) {
         const radio = pop.getByRole('radio', { name: opt, exact: true });
         check((await radio.count()) === 1 && (await radio.isEnabled()), '参数不可用 ' + opt);
         await radio.click();
       }
       if (args.duration) await setSeconds(p, args.duration);
     } finally {
-      if (await pop.isVisible()) await el.locator('.video-dialog__summary').click();
+      if (await pop.isVisible()) await summary.click();
     }
+  } else {
+    check(!video, '未能确认画布参数控件，已停止准备，请核对节点设置。');
+    const current = (await panelInfo(p)).parameters.join(' ');
+    const ratio = current.match(/\d+\s*:\s*\d+/)?.[0];
+    const count = current.match(/(\d+)\s*张/)?.[1];
+    const pending = askParameters(
+      { ratio: ratio ? [compact(ratio)] : [], count: count ? [Number(count)] : [] },
+      args,
+    );
+    if (pending) return pending;
   }
   await sleep(260);
   const params = (await panelInfo(p)).parameters;
   if (args.model) check(compact(params[0]) === compact(args.model), '画布模型回读不一致。');
   const tokens = params.flatMap((x) => x.split('·').map(compact));
-  for (const val of [args.resolution, args.ratio, args.duration && args.duration + 's'].filter(Boolean))
+  for (const val of [
+    args.resolution,
+    args.ratio,
+    args.duration && args.duration + 's',
+    args.count && args.count + '张',
+  ].filter(Boolean))
     check(tokens.includes(compact(val)), '画布参数未生效 ' + val);
 }
 async function nodeSnapshot(session, p, args) {
@@ -227,14 +280,15 @@ async function prepareNode(session, p, args, tickets, client) {
     .map((x) => x?.replace(/^@/, ''))
     .filter((x) => /^(图片|视频|音频)\d+$/.test(x));
   const build = plan(prompt, [], labels);
-  await configure(p, args, type);
+  const pending = await configure(p, args, type);
+  if (pending) return pending;
   await fillRich(p, panel(p).locator('.prompt-editor__tiptap'), build, replace);
   const state = await nodeSnapshot(session, p, args);
   check(compact(state.prompt) === compact(build.canonical), '画布提示词回读不匹配，未提交。');
   return {
     ...publicPlan(build),
     ...state,
-    ...tickets.issue(client, 'canvas', state, { tag: args.tag, page: p, args }),
+    ...tickets.issue(client, 'canvas', state, { tag: args.tag, page: p, args, video: type === 'videoAI' }),
     next: '请用户核对节点、标签、模型与额度，确认后再提交。',
   };
 }
@@ -261,6 +315,43 @@ export async function sendNode(session, item, tickets) {
   } catch {
     return { submission: 'unknown', retry: false, message: '结果不确定，请回到该节点核对，禁止自动重试。' };
   }
+}
+
+// A canvas node may still be showing the previous take while a new one renders.
+export async function videoKey(p, nodeId) {
+  checkBoard(p);
+  const sources = await node(p, nodeId)
+    .locator('video')
+    .evaluateAll((videos) =>
+      videos.map(
+        (v) =>
+          (v.currentSrc || v.getAttribute('src') || v.querySelector('source')?.src || v.poster || '').split(
+            '?',
+          )[0],
+      ),
+    );
+  check(sources.length <= 1, '画布节点有多个视频，无法唯一确定成片。');
+  return sources[0] ? hash(sources[0]) : null;
+}
+
+export async function collectNode(session, { page, args }, before) {
+  const { project, board, nodeId } = args;
+  const p = await active(session, project, board);
+  check(p === page, '原画布窗口已更换。');
+  const info = (await graph(p)).nodes.find((n) => n.id === nodeId);
+  check(info?.type === 'videoAI', '原视频节点已更换。');
+  if (info.state !== 'media') return { state: info.state };
+  const key = await videoKey(p, nodeId);
+  if (!key || key === before) return { state: 'waiting' };
+  await selectNode(p, nodeId);
+  check(
+    (await active(session, project, board)) === p && (await videoKey(p, nodeId)) === key,
+    '节点结果已变化。',
+  );
+  const selected = (await graph(p)).nodes.filter((n) => n.selected);
+  check(selected.length === 1 && selected[0].id === nodeId && selected[0].state === 'media', '已切换节点。');
+  const file = await download(p, btn(p.locator('.vue-flow__node-toolbar'), '下载'), 'node-' + nodeId);
+  return { state: 'saved', ...file };
 }
 
 export async function canvasAction(session, action, args, tickets, client) {

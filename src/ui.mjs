@@ -169,6 +169,20 @@ export async function download(page, button, label) {
 const routes = { generate: '/generate', assets: '/assets', canvas: '/canvas' };
 export class Session {
   pages = new Map();
+  async status() {
+    let canvasReady = false,
+      boardReady = false;
+    for (const page of this.context?.pages() || []) {
+      if (page.isClosed()) continue;
+      const url = new URL(page.url());
+      if (url.origin !== home) continue;
+      if (url.pathname === '/canvas')
+        canvasReady ||= await page.locator('.projects__wrapper').first().isVisible();
+      if (/^\/canvas\/project\/\d+\/?$/.test(url.pathname))
+        boardReady ||= await page.locator('.drawer-canvas__button').first().isVisible();
+    }
+    return { chromeRunning: Boolean(this.context), canvasReady, boardReady };
+  }
   async launch({ headless = false } = {}) {
     if (this.context) return this.context;
     const ctx = await chromium.launchPersistentContext(userDir, {

@@ -9,10 +9,22 @@
 把下面这一行复制给能在本机执行命令、修改 MCP 配置的智能体。
 
 ```text
-请自动识别我的电脑系统（Windows 或 macOS），按 https://github.com/a1meon/sparkprogram-mcp 的 README 安装 SparkProgram MCP，只注册到当前客户端，保留原有配置，验证 spark_health 和工具列表，不上传素材或提交生成任务。
+请按 https://github.com/a1meon/sparkprogram-mcp 的说明，为当前智能体安装 SparkProgram MCP，并保留原有配置。
 ```
 
 智能体应在目标电脑上检测系统。若无法判断用户想安装到哪个客户端，请先询问。纯网页聊天无法直接修改本机配置。环境需要 Google Chrome、Git、Node.js 22.12 或更高版本、npm 和有权访问网站的账号。首次使用需在独立的 Chrome 窗口中登录。
+
+## 一句话使用
+
+> 用 SparkProgram MCP 上传我的素材，填写提示词并绑定素材，缺少的参数让我点选，确认后生成视频，完成后发回本对话。
+
+## 一句话更新
+
+> 请将 SparkProgram MCP 更新到 GitHub 最新版。
+
+收到用户明确的更新请求时，智能体直接调用 `spark_update`，传入 `confirmUpdate: true`。没有用户请求时不自动更新。新版从 [GitHub 的 main 分支](https://github.com/a1meon/sparkprogram-mcp/tree/main) 获取代码，只允许快进合并，依赖变更时才运行 `npm ci --ignore-scripts`，随后启动新进程自检。不会改写客户端配置。来源不匹配、本地有修改或分支分叉时停止，保留本地文件。
+
+若旧版没有此工具，请智能体按下文“开发、更新与卸载”完成首次升级。升级后等待已有视频回传，再关闭专用 Chrome，等旧浏览器服务退出并重新加载 MCP 或重启客户端。
 
 ## 安装步骤
 
@@ -53,7 +65,7 @@ npm ci --ignore-scripts
 
 ### 3. 在客户端确认
 
-保留仓库和 `node_modules`。重启客户端或新开会话，请智能体列出 `sparkprogram` 的 27 个工具并调用 `spark_health`。返回值中的 `os`、`platform`、`chromePath` 和 `userDir` 可用于确认当前运行环境。如果暂时无法重载客户端，请区分本机服务自检与客户端内验证。
+保留仓库和 `node_modules`。重启客户端或新开会话，请智能体列出 `sparkprogram` 的 29 个工具并调用 `spark_health`。返回值中的 `os`、`platform`、`chromePath` 和 `userDir` 可用于确认当前运行环境。如果暂时无法重载客户端，请区分本机服务自检与客户端内验证。
 
 | 位置或设置 | Windows | macOS |
 | --- | --- | --- |
@@ -85,10 +97,21 @@ npm ci --ignore-scripts
 
 1. 调用 `spark_open`，首次登录后再调用一次，确认返回 `ready: true`。
 2. 用 `spark_tags` 列出一级项目。选定后传 `primary` 读取对应二级选项。用 `spark_binding` 核对当前会话，传入 `project` 则核对画布项目。可用 `spark_new_session` 创建会话。
-3. 先用 `spark_plan` 离线检查素材，再用 `spark_prepare` 设置参数、上传并核验引用。上传会把文件发送至网站，可能保留素材记录。没有提供的模型参数沿用当前界面值，返回值可供核对。
+3. 先用 `spark_plan` 离线检查素材，再用 `spark_prepare` 设置参数、上传并核验引用。**用户没有提供的参数请留空，不能代填页面默认值。** 先选模型，再从网页实际可用的模型能力、分辨率、比例和时长中补选。上传会把文件发送至网站，可能保留素材记录。
 4. 展示会话或画布、项目标签、模型、参数、提示词和素材清单。**用户明确同意本次消耗额度后**，只可由原客户端在 10 分钟内调用一次 `spark_submit`，传入原 `ticket`、相同 `tag` 与 `confirmSpend: true`。该参数是客户端的确认声明，服务无法独立判断谁发出了同意。
 5. 若返回 `unknown`、站点弹窗、断线或超时，先检查网页和 `spark_tasks` 或 `spark_canvas_graph`，不可直接重试。生成页草稿仍存在且确认未提交时可用 `spark_review` 重新核对，无需再次上传。
-6. `spark_task` 可按字符串 ID 查询进度和完整提示词。任务 ID 可能有 19 位，始终保留为字符串。用 `spark_download` 保存已完成的视频。
+6. 观察到新视频任务后自动跟踪、下载并交给原对话展示。修改提示词重做时仍须确认项目标签与本次额度。手动查询和下载可用 `spark_task`、`spark_download`，19 位任务 ID 始终保留为字符串。
+
+### 点选参数
+
+支持 MCP 表单的客户端会收到单选表单。用户确认选项后继续准备，不会自动扣费。客户端不支持表单时，工具返回 `needs_parameters`，智能体应通过客户端的点选提问展示 `questions`。若不支持点选，列出编号等待答复。保留用户已给的参数，合并后再次调用同一准备工具。取消后停止。按用户已选模型切换控件可能改变网页设置，选完前不会上传新素材、签发确认凭据或提交任务。
+
+### 视频回传到原对话
+
+- `spark_submit` 默认启用 `autoDeliver`。只有确认已提交的视频任务才自动跟踪。生成页按原会话和任务 ID 定位，画布按原项目、分画布和视频节点核对结果。每次提交只启动一次自动下载。用户明确不需要自动下载时才传 `autoDeliver: false`。
+- 智能体收到 `deliveryId` 且 `done: false` 时，保持本轮对话运行，立即用该凭据调用 `spark_delivery`，每次默认等待 30 秒，直到 `done: true`。无需用户再问进度。成功时得到本机路径和 `resource_link`，请直接在原对话内展示视频。播放器依赖客户端支持，无法内嵌时提供可打开的本地文件链接。不要发布到外部服务或发送桌面通知。
+- 保持专用 Chrome 登录并停留在原会话或画布。后台每约 10 秒检查一次，最长两小时。失败、取消、切换会话或无法确认结果时停止，禁止重新提交。回传凭据仅供发起任务的 MCP 连接在当前浏览器服务存续期间使用，结果最多缓存 24 小时。
+- 本地 stdio 服务无法自行唤醒已经结束的聊天。若智能体停止等待或客户端退出，浏览器服务仍在运行时可继续下载，但不会另开对话发消息。已保存的视频保留在下载目录。
 
 ### 参数示例
 
@@ -114,21 +137,28 @@ npm ci --ignore-scripts
 
 ## 画布操作
 
+在其他电脑上查找已有节点时，请使用同一个 SparkAI 账号在该电脑的专用 Chrome 登录。这个服务通过网页读取画布，不需要本机导出文件，也不会连接其他电脑的浏览器。可以直接说：
+
+> 只用 sparkprogram 检查 SparkAI 画布。先调用 spark_health，再打开 canvas，列出项目并查找指定节点的提示词。只读，不修改、不生成。
+
+若当前对话找不到 `spark_health`，检查该客户端是否加载了 MCP。新版返回的 `mcpConnected` 表示工具已连通，`chromeRunning` 表示专用 Chrome 正在运行，`canvasReady` 和 `boardReady` 分别表示项目列表或画布编辑器已加载。未打开相应页面时为 false，不能据此断定登录失效。诊断本身不会启动浏览器。
+
 `spark_canvas_projects` 列出项目。用 `spark_canvas_open` 传入项目全名 `project`，可指定分画布名 `board`。后续调用请传回准确的项目和分画布名称，避免跨项目操作。
 
 - 用 `spark_canvas_graph` 读取节点 ID、类型、位置、媒体状态和连线。用 `spark_canvas_node` 选中节点并查看参数。
 - `spark_canvas_add_node` 通过菜单添加文本、图片或视频节点。`spark_canvas_connect` 连接两个可见端口。两者都会修改项目，画布可能自动保存。若网页等待手动选位或节点不在视野内，请先查看画布状态。
-- `spark_canvas_prepare` 在已有图片或视频节点填写提示词。可设置视频模型、时长、比例及分辨率。图片的比例与张数使用当前网页值。画布目前复用已连接且可识别的素材，批量本地文件上传入口在生成页。提交仍需核对项目标签并调用 `spark_submit`。
+- `spark_canvas_prepare` 在已有图片或视频节点填写提示词。缺失参数按网页可识别的选项询问，视频支持模型、时长、比例及分辨率，图片按可识别的比例与张数控件选择。画布目前复用已连接且可识别的素材，批量本地文件上传入口在生成页。提交仍需核对项目标签并调用 `spark_submit`。
 - `spark_canvas_download` 从选中节点下载作品。当前版本面向已有画布项目，没有项目删除、批量重排或自动创建新画布项目的工具。
 
 ## 工具清单
 
 | 操作 | 工具 |
 | --- | --- |
+| 按用户请求从 GitHub 更新 | `spark_update` |
 | 环境检查、离线素材计划、打开专用窗口、可用参数 | `spark_health` · `spark_plan` · `spark_open` · `spark_controls` |
 | 可选标签、当前绑定、修改绑定 | `spark_tags` · `spark_binding` · `spark_bind` |
 | 新建、列出、切换会话 | `spark_new_session` · `spark_sessions` · `spark_switch_session` |
-| 准备、复核、提交 | `spark_prepare` · `spark_review` · `spark_submit` |
+| 准备、复核、提交、等待视频回传 | `spark_prepare` · `spark_review` · `spark_submit` · `spark_delivery` |
 | 查询历史、任务详情、视频下载 | `spark_tasks` · `spark_task` · `spark_download` |
 | 作品列表、详情、下载 | `spark_assets` · `spark_asset` · `spark_asset_download` |
 | 画布项目、打开、节点图、节点详情 | `spark_canvas_projects` · `spark_canvas_open` · `spark_canvas_graph` · `spark_canvas_node` |
@@ -162,6 +192,6 @@ npm run verify
 
 [GitHub Actions](https://github.com/a1meon/sparkprogram-mcp/actions/workflows/test.yml) 在 Windows 与 macOS 上运行安装预览、MCP 握手、回归测试和独立 Chrome 离线页面检查。自动测试不登录网站或提交生成任务。
 
-开发时已在 Chrome 检查生成页、两级项目标签、作品详情和画布控件，并验证了单张图片上传及真实的 `@图片1` 绑定。离线测试覆盖 MCP 握手、跨客户端连接、标签校验、草稿变更和重复提交保护。
+开发时已在 Chrome 检查生成页、两级项目标签、作品详情和画布控件，并验证了单张图片上传及真实的 `@图片1` 绑定。离线测试覆盖 MCP 握手、跨客户端连接、标签校验、参数表单、草稿变更、重复提交保护、模拟下载回传和本地 Git 镜像更新。
 
-计费提交、线上会话和画布写入、多文件上传、视频与音频引用、实际下载仍需在使用者的账号环境中验证。页面结构、账号权限和模型变化可能影响操作。先从只读查询开始，遇到不确定的提交结果时请回到网站核对。
+计费提交、线上会话和画布写入、多文件上传、视频与音频引用、实际下载和各客户端内的播放效果仍需在使用者的账号环境中验证。页面结构、账号权限和模型变化可能影响操作。先从只读查询开始，遇到不确定的提交结果时请回到网站核对。

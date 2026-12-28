@@ -32,18 +32,20 @@ export function readTasks(elements) {
       .filter((x) => x && x !== '详细信息');
     const msg = card.querySelector('.generate-main-item-video-body')?.textContent?.trim().slice(0, 180) || '';
     const hasVideo = !!card.querySelector('video'),
-      hasDownload = !!card.querySelector('[aria-label="下载视频"]:not([disabled])');
+      hasDownload = !!card.querySelector('[aria-label="下载视频"]:not([disabled]):not([aria-disabled=true])');
     const state = /生成失败|审核不通过|已失败|生成出错/.test(msg)
       ? 'failed'
       : /已取消/.test(msg)
         ? 'cancelled'
-        : /排队|等待中/.test(msg)
-          ? 'queued'
-          : /生成中|处理中|渲染中|正在生成/.test(msg)
-            ? 'running'
-            : hasVideo || hasDownload
-              ? 'ready'
-              : 'unknown';
+        : /已过期/.test(msg)
+          ? 'expired'
+          : /排队|等待中/.test(msg)
+            ? 'queued'
+            : /生成中|处理中|渲染中|正在生成/.test(msg)
+              ? 'running'
+              : hasVideo || hasDownload
+                ? 'ready'
+                : 'unknown';
     const ref = card
       .querySelector('.generate-main-item-reference-echo')
       ?.getAttribute('aria-label')
@@ -83,11 +85,13 @@ export function readGraph(doc) {
       ? 'failed'
       : /已过期/.test(message)
         ? 'expired'
-        : /生成中|处理中|排队中/.test(message)
-          ? 'running'
-          : el.querySelector('video,.node-image__stage img,.node-card__body audio')
-            ? 'media'
-            : 'unknown';
+        : /已取消/.test(message)
+          ? 'cancelled'
+          : /生成中|处理中|排队中/.test(message)
+            ? 'running'
+            : el.querySelector('video,.node-image__stage img,.node-card__body audio')
+              ? 'media'
+              : 'unknown';
     return {
       id: el.getAttribute('data-id'),
       name,

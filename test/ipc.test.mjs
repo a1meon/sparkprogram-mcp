@@ -84,6 +84,12 @@ test(
             env,
           }),
         );
+        const ready = (await c.callTool({ name: 'spark_health', arguments: {} })).structuredContent;
+        assert.equal(ready.mcpConnected, true);
+        assert.equal(ready.workerConnected, true);
+        assert.equal(ready.chromeRunning, false);
+        assert.equal(ready.canvasReady, false);
+        assert.equal(ready.boardReady, false);
         const noBrowser = await c.callTool({ name: 'spark_sessions', arguments: {} });
         assert.ok(noBrowser.isError);
         assert.match(noBrowser.content[0].text, /spark_open/);

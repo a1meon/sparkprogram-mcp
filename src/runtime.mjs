@@ -1,15 +1,25 @@
 import { Session } from './ui.mjs';
 import { Tickets, check, hash } from './domain.mjs';
 import { inspectTags, requireTag, saveTags, tagChoices } from './tags.mjs';
-import { sessions, scan, task, taskDownload, assets, asset } from './history.mjs';
+import { sessions, scan, task, taskDownload, collectVideo, assets, asset } from './history.mjs';
 import { listControls, prepare, review, send } from './generate.mjs';
-import { projects, openBoard, projectCard, canvasAction, sendNode } from './canvas.mjs';
+import {
+  projects,
+  openBoard,
+  projectCard,
+  canvasAction,
+  sendNode,
+  collectNode,
+  videoKey,
+} from './canvas.mjs';
+import { Deliveries } from './delivery.mjs';
 import { tools } from './tools.mjs';
 
 export class Runtime {
-  constructor(session = new Session()) {
+  constructor(session = new Session(), enqueue = (fn) => fn()) {
     this.session = session;
     this.tickets = new Tickets();
+    this.deliveries = new Deliveries(enqueue);
   }
   async call(client, tool, input) {
     check(Object.hasOwn(tools, tool), '未知操作。');
@@ -20,13 +30,31 @@ export class Runtime {
     const gen = () => session.page('generate'),
       works = () => session.page('assets'),
       list = () => session.page('canvas');
+    if (tool === 'spark_health') return session.status();
     if (tool === 'spark_open') return session.open(a.area);
+    if (tool === 'spark_delivery') return this.deliveries.read(client, a);
     if (tool === 'spark_submit') {
       const item = tickets.take(client, a.ticket);
       check(hash(item.tag) === hash(a.tag), '标签与已核对的草稿不一致，未提交。');
-      if (item.scope === 'canvas') return sendNode(session, item, tickets);
+      if (item.scope === 'canvas') {
+        const { project, board, nodeId } = item.args;
+        const key = hash([project, board, nodeId]);
+        const before = a.autoDeliver && item.video ? await videoKey(item.page, nodeId) : null;
+        const result = await sendNode(session, item, tickets);
+        this.deliveries.supersede(key);
+        if (!item.video || !a.autoDeliver || result.submission !== 'observed') return result;
+        const poll = () => collectNode(session, item, before);
+        return { ...result, ...this.deliveries.start(client, poll, key) };
+      }
       check(item.page === session.pages.get('generate'), '生成窗口已更换。');
-      return send(item.page, item, tickets);
+      const result = await send(item.page, item, tickets);
+      if (result.submission !== 'observed' || !a.autoDeliver) return result;
+      let scans = 0;
+      const poll = () => {
+        check(item.page === session.pages.get('generate'), '原生成窗口已更换。');
+        return collectVideo(item.page, result, ++scans % 4 === 0);
+      };
+      return { ...result, ...this.deliveries.start(client, poll) };
     }
     if (tool === 'spark_binding' || tool === 'spark_bind') {
       const p = await (a.project ? list() : gen());
