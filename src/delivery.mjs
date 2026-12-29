@@ -3,6 +3,7 @@ import { check } from './domain.mjs';
 import { safeError } from './ipc.mjs';
 import { renderPlayer } from './player.mjs';
 import { noPlayback } from './playback.mjs';
+import { reviewStep } from './film.mjs';
 import { transientRead } from './http.mjs';
 
 // Old processes may still have a file receipt. Never forward its path, URI
@@ -33,11 +34,25 @@ export class Deliveries {
     this.interval = interval;
     this.lifetime = lifetime;
   }
-  start(client, probe, key, { independent = false, paragraphId, segmentName, announce = true, deliveryId = randomUUID(), changed: notify } = {}) {
+  start(
+    client,
+    probe,
+    key,
+    {
+      independent = false,
+      paragraphId,
+      segmentName,
+      announce = true,
+      deliveryId = randomUUID(),
+      account,
+      changed: notify,
+    } = {},
+  ) {
     const started = Date.now();
     const run = independent ? (fn) => fn() : this.enqueue;
     const job = {
       clients: new Set([client]),
+      account,
       notify,
       misses: 0,
       key,
@@ -143,6 +158,9 @@ export class Deliveries {
         state: job.done ? job.result.state : job.state,
       }));
   }
+  owner(deliveryId) {
+    return this.#jobs.get(deliveryId)?.account;
+  }
   stateOf(deliveryId) {
     const job = this.#jobs.get(deliveryId);
     return job && (job.done ? job.result.state : job.state);
@@ -196,15 +214,46 @@ export async function firstDelivery(submission, read) {
     return {
       ...submission,
       ...status,
-      next: submission.unsubmitted ? submission.next : (status.next ?? '回传已停止，请核对原任务，禁止重新提交。'),
+      next: submission.unsubmitted
+        ? submission.next
+        : (status.next ?? '回传已停止，请核对原任务，禁止重新提交。'),
     };
   } catch {
     return submission;
   }
 }
 
+// Only join the model's receipt once the independent player is receiving the video.
+// Never delay the player, a replay, other segments or the end of a long poll.
+export async function attachReview(result, read, budgetMs) {
+  if (
+    !result?.done ||
+    result.state !== 'playable' ||
+    !result.id ||
+    !result.cardActive ||
+    result.remaining?.length ||
+    budgetMs <= 0
+  )
+    return result;
+  let timer;
+  try {
+    const sheet = await Promise.race([
+      read({ taskId: result.id }),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, budgetMs);
+      }),
+    ]);
+    if (sheet?.id === result.id && sheet._media)
+      return { ...result, _media: sheet._media, review: { ...sheet.review, cached: sheet.cached } };
+  } catch {
+    // The film is already playable. A failed review is separate from generation.
+  } finally {
+    clearTimeout(timer);
+  }
+  return result;
+}
 export function toolResponse(input, options) {
-  const { _playback, _image, cardActive, ...result } = playerOnly(input);
+  const { _playback, _image, _media, cardActive, ...result } = playerOnly(input);
   let _meta = result.state === 'playable' ? renderPlayer(result, _playback, options) : undefined;
   if (_meta && options?.tool === 'spark_delivery' && !options.watchState) {
     _meta = undefined;
@@ -213,16 +262,31 @@ export function toolResponse(input, options) {
       ? '原卡正在接收成片，不要重复打开或再次提交。'
       : '原卡未连接。立即用本次 deliveryId 调用一次 spark_replay，不重新生成。';
   }
-  // The user sees every film first. Only then does the agent look at it.
-  const fresh = ['spark_submit', 'spark_delivery', 'spark_replay'].includes(options?.tool) && !options.watchState;
+  const ready = result.state === 'playable' && result.id && !options?.watchState;
   if (result.remaining?.length)
     result.next =
       (result.next ?? '') +
-      '还有 ' + result.remaining.length + ' 段未回传，继续对 remaining 里的 deliveryId 逐个调用 spark_delivery。全部回传后再逐段看片。';
-  else if (fresh && ['inline', 'original_card'].includes(result.display) && !result.unsubmitted)
-    result.next = (result.next ?? '') + '用户已能观看。接着用 spark_watch 传 taskId 看本次回传的每一段，说出问题。看过的不重复看。';
+      '还有 ' +
+      result.remaining.length +
+      ' 段未回传，继续按 remaining 调 spark_delivery。后台正准备完整音视频。全部回传后由智能体逐段调用 spark_watch 读到片尾，不等待用户。';
+  else if (ready && _media && result.review) result.next = '视频已回传。' + reviewStep;
+  else if (
+    ready &&
+    ['inline', 'original_card', 'unavailable'].includes(result.display) &&
+    !result.unsubmitted
+  )
+    result.next =
+      (result.next ?? '') +
+      '智能体现在调用 spark_watch，taskId 传本次 id，读取整片连续画面和声音，按 review.nextPage 读到片尾。不要等用户操作、展开侧栏或重复打开播放器。';
   const content = [{ type: 'text', text: JSON.stringify(result) }];
   // Some clients ignore pictures when structured data is present.
-  if (_image) return { content: [...content, { type: 'image', data: _image, mimeType: 'image/jpeg' }] };
+  if ((_media || _image) && !options?.watchState && !_meta) {
+    const annotations = { audience: ['assistant'] };
+    for (const data of _media?.images ?? [_image])
+      content.push({ type: 'image', data, mimeType: 'image/jpeg', annotations });
+    if (_media?.audio)
+      content.push({ type: 'audio', data: _media.audio, mimeType: 'audio/wav', annotations });
+    return { content };
+  }
   return { content, structuredContent: result, ...(_meta ? { _meta } : {}) };
 }

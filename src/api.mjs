@@ -509,6 +509,7 @@ export class ApiRuntime {
       segmentName: draft.result.segmentName,
       announce: deliver,
       deliveryId: record.deliveryId,
+      account: record.account,
       changed: (state) => this.keep(record, { state }),
     });
     if (!deliver) return result;
@@ -600,6 +601,7 @@ export class ApiRuntime {
       paragraphId: record.paragraphId,
       segmentName: record.segmentName,
       deliveryId: record.deliveryId,
+      account: record.account,
       changed: (state) => this.keep(record, { state }),
     });
   }

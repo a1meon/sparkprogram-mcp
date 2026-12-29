@@ -11,6 +11,7 @@ import { verifyMedia } from './api-media.mjs';
 import { playback, recentPreviews } from './playback.mjs';
 import { lookupParagraph } from './paragraphs.mjs';
 import { loadTake, savedShots } from './cuts.mjs';
+import { readFilm, filmPage } from './film.mjs';
 import { nativeCommand } from './fullscreen.mjs';
 
 const most = 16;
@@ -45,7 +46,9 @@ export async function readFrames(link, options, { command, spawn = start, timeou
       try {
         const result = JSON.parse(output);
         if (result.error === 'range')
-          return reject(new RangeError('时间范围超出视频，全长 ' + Number(result.duration).toFixed(1) + ' 秒。'));
+          return reject(
+            new RangeError('时间范围超出视频，全长 ' + Number(result.duration).toFixed(1) + ' 秒。'),
+          );
         check(/^\/9j\/[\w+/]+=*$/.test(result.jpeg) && result.times?.length, '画面无效。');
         resolve(result);
       } catch {
@@ -59,7 +62,11 @@ export async function readFrames(link, options, { command, spawn = start, timeou
 // A working copy for a local video tool. It lives in the system's temporary
 // folder, apart from the user's downloads, and is removed after a day.
 const copy = /^watch-[a-f0-9]{24}\.mp4$/;
-export async function localCopy(session, take, { read = fetch, dir = join(tmpdir(), 'sparkprogram-watch') } = {}) {
+export async function localCopy(
+  session,
+  take,
+  { read = fetch, dir = join(tmpdir(), 'sparkprogram-watch') } = {},
+) {
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const folder = await lstat(dir);
   check(
@@ -79,7 +86,11 @@ export async function localCopy(session, take, { read = fetch, dir = join(tmpdir
   check(link, '视频链接无效。');
   const part = join(dir, randomUUID() + '.part');
   try {
-    const res = await read(link, { redirect: 'error', credentials: 'omit', signal: AbortSignal.timeout(180000) });
+    const res = await read(link, {
+      redirect: 'error',
+      credentials: 'omit',
+      signal: AbortSignal.timeout(180000),
+    });
     check(res.status === 200 && res.body, '无法读取视频。');
     await pipeline(res.body, createWriteStream(part, { flags: 'wx', mode: 0o600 }));
     const { size } = await verifyMedia(part, 'video');
@@ -115,46 +126,80 @@ async function find(api, store, receipts, a) {
   return load('session').catch((error) => load('canvas').catch(() => Promise.reject(error)));
 }
 
-export async function watch(api, store, receipts, a, { frames = readFrames, keep = localCopy } = {}) {
+export async function watch(
+  api,
+  store,
+  receipts,
+  a,
+  { frames = readFrames, film = readFilm, keep = localCopy, cache, take } = {},
+) {
+  check(a.taskId || a.paragraphId, '请传要查看的 taskId 或 paragraphId。');
   check(a.end === undefined || a.end > (a.start ?? 0), '时间范围无效。');
-  const take = await find(api, store, receipts, a);
-  const shots = (await savedShots(store, api.session, take.id)) ?? take.shotStarts ?? [];
-  const result = {
-    id: take.id,
-    ...(a.paragraphId ? { paragraphId: a.paragraphId } : {}),
-    ...(shots.length > 1 ? { shotStarts: shots } : {}),
+  await api.verify?.();
+  // Resolve the exact take locally first, so a cache hit needs no status or media request.
+  let id = a.taskId;
+  if (a.paragraphId) {
+    const rows = await store.read(api.session, a.paragraphId);
+    const record = id ? rows.find((r) => r.taskId === id) : rows[0];
+    check(record, '该段落没有匹配的成片，请核对任务。');
+    id = record.taskId;
+  }
+  const result = { id, ...(a.paragraphId ? { paragraphId: a.paragraphId } : {}) };
+  const source = async () => {
+    const movie = take ?? (await find(api, store, receipts, { ...a, taskId: id }));
+    check(movie.id === id, '画面与指定任务不匹配。');
+    return movie;
   };
-  let { start, end } = a;
-  if (a.shot && start === undefined && end === undefined) {
-    if (a.shot <= shots.length) [start, end] = [shots[a.shot - 1], shots[a.shot]];
-    else result.warning = '没有该镜头的时间，已查看整片。';
+  if (a.local)
+    return { ...result, ...(await keep(api.session, await source())), next: '已按要求准备本机临时文件。' };
+  const saved = await savedShots(store, api.session, id);
+  const detail = a.shot || a.frames || a.start !== undefined || a.end !== undefined;
+  check(!a.page || !detail, '连续音视频页不能与单镜或抽帧参数合用。');
+  if (!detail) {
+    const loadFilm = async () => film((await source())._playback);
+    const movie = cache ? await cache.get(api.session, ['full-av-v1', id], loadFilm) : await loadFilm();
+    await api.verify?.();
+    const page = filmPage(movie, a.page);
+    if (saved?.length) page.review.shotStarts = saved;
+    return { ...result, ...page, duration: movie.duration, cached: movie.cached };
   }
-  const next =
-    '刚回传的成片：对照提示词，用几句话说出具体问题和秒数，没有就说未发现明显问题，不问是否要改，也不自行修改。' +
-    '用户已提意见：只按意见给修改稿，未提到的保留，不问是否顺带处理你发现的问题。';
-  const save = async (reason) => ({
-    ...result,
-    ...(await keep(api.session, take)),
-    next: reason + '用本机视频工具读取 path，无需询问用户。临时文件一天后自动清理。' + next,
-  });
-  if (a.local) return save('');
-  const whole = start === undefined && end === undefined && !a.frames;
-  const options =
-    whole && shots.length > 1 && shots.length <= most
-      ? { per: Math.max(1, Math.floor(12 / shots.length)), shots }
-      : { count: a.frames ?? (whole ? 9 : 6), start: start ?? 0, end, shots };
-  let sheet;
-  try {
-    sheet = await frames(take._playback, options);
-  } catch (error) {
-    if (error instanceof RangeError) throw error;
-    return save('在线画面不可用，已改存临时文件。');
-  }
+  const load = async () => {
+    const movie = await source();
+    const shots = saved ?? movie.shotStarts ?? [];
+    let { start, end } = a;
+    if (a.shot && start === undefined && end === undefined && a.shot <= shots.length) {
+      [start, end] = [shots[a.shot - 1], shots[a.shot]];
+    }
+    const whole = start === undefined && end === undefined && !a.frames;
+    const options =
+      whole && shots.length > 1 && shots.length <= most
+        ? { per: Math.max(1, Math.floor(12 / shots.length)), shots }
+        : { count: a.frames ?? (whole ? 9 : 6), start: start ?? 0, end, shots };
+    try {
+      const { jpeg, times, duration } = await frames(movie._playback, options);
+      return { jpeg, times, duration, shots };
+    } catch (error) {
+      if (error instanceof RangeError) throw error;
+      throw new Error('在线画面暂不可用，请按原任务重试 spark_watch。无需展开卡片，不下载或重新生成。');
+    }
+  };
+  // A player often finishes automatic cut detection after the first review.
+  // Reuse the overview then. A targeted shot must follow its current boundaries.
+  const key = [id, a.shot ? saved : null, a.shot, a.start, a.end, a.frames];
+  const sheet = cache ? await cache.get(api.session, key, load) : await load();
+  await api.verify?.();
+  const shots = saved ?? sheet.shots;
+  if (shots.length > 1) result.shotStarts = shots;
+  if (saved && JSON.stringify(saved) !== JSON.stringify(sheet.shots))
+    result.warning = '切点已更新，以 shotStarts 和画面秒数为准，忽略图中旧镜号。';
+  if (a.shot && a.shot > shots.length && a.start === undefined && a.end === undefined)
+    result.warning = '没有该镜头的时间，已查看整片。';
+  if (cache) result.cached = sheet.cached;
   return {
     ...result,
     duration: Number(sheet.duration.toFixed(2)),
     times: sheet.times,
-    next: '画面从左到右、从上到下排列，左上角是秒数和镜头号，不含声音。看不清时传 start、end 或 shot 细看。' + next,
+    next: '由智能体直接读取随附画面，不让用户操作。按从左至右、从上至下的时间码核对，不含声音。保留观察供后续修改复用，用户未要求时不展示拼图或主动点评。',
     _image: sheet.jpeg,
   };
 }

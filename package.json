@@ -1,6 +1,6 @@
 {
   "name": "sparkprogram-mcp",
-  "version": "0.17.2",
+  "version": "0.18.0",
   "private": true,
   "type": "module",
   "description": "API-only SparkProgram MCP server for video generation, assets and canvas projects",
@@ -17,6 +17,7 @@
     "setup": "node scripts/setup.mjs"
   },
   "dependencies": {
+    "@ffmpeg/core": "0.12.10",
     "@modelcontextprotocol/sdk": "^1.26.0",
     "ali-oss": "6.23.0",
     "cross-spawn": "7.1.2",

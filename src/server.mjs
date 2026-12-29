@@ -12,7 +12,7 @@ import { callWorker, safeError, workerStatus } from './ipc.mjs';
 import { plan, publicPlan, validateFiles } from './domain.mjs';
 import { health } from './doctor.mjs';
 import { withSelections } from './parameters.mjs';
-import { toolResponse, firstDelivery } from './delivery.mjs';
+import { toolResponse, firstDelivery, attachReview } from './delivery.mjs';
 import { registerPlayer, playerMeta, playerTools, supportsPlayer } from './player.mjs';
 
 const client = randomUUID();
@@ -59,6 +59,7 @@ for (const [tool, { description, schema, mode }] of Object.entries(tools)) {
     { description, _meta, inputSchema: z.looseObject({}), annotations },
     async (raw, extra) => {
       try {
+        const started = Date.now();
         const input = parseInput(schema, raw);
         let result;
         const capabilities = server.server.getClientCapabilities();
@@ -96,7 +97,18 @@ for (const [tool, { description, schema, mode }] of Object.entries(tools)) {
           result = await firstDelivery(result, (args) =>
             callWorker({ client, tool: 'spark_delivery', input: args }),
           );
-        return toolResponse(present(tool, input, result), { capabilities, tool, watchState: input.watchState });
+        if (tool === 'spark_delivery' && !input.watchState && supportsPlayer(capabilities)) {
+          result = await attachReview(
+            result,
+            (args) => callWorker({ client, tool: 'spark_watch', input: args }),
+            Math.min(10000, 52000 - (Date.now() - started)),
+          );
+        }
+        return toolResponse(present(tool, input, result), {
+          capabilities,
+          tool,
+          watchState: input.watchState,
+        });
       } catch (e) {
         return { isError: true, content: [{ type: 'text', text: safeError(e) }] };
       }

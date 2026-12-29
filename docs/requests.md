@@ -1,6 +1,6 @@
 # SparkAI 网站请求与返回字段
 
-**SparkProgram MCP 0.17.2 仅通过接口访问 SparkAI。** 登录使用本机独立窗口，生成、进度查询和画布读写直接请求服务端，不启动浏览器。工具列表及参数示例见 [README](https://github.com/a1meon/sparkprogram-mcp#readme)。
+**SparkProgram MCP 0.18.0 仅通过接口访问 SparkAI。** 登录使用本机独立窗口，生成、进度查询和画布读写直接请求服务端，不启动浏览器。工具列表及参数示例见 [README](https://github.com/a1meon/sparkprogram-mcp#readme)。
 
 ## MCP 常用操作与接口
 
@@ -22,6 +22,13 @@
 用户明确要求保存指定文件后，单独调用 `spark_download`、`spark_canvas_download` 或 `spark_asset_download`，必须传 `confirmDownload: true`。这是客户端对用户授权的声明。选片导出仍由用户在播放器确认并选择目录。
 
 生成时只有 `spark_submit` 绑定状态卡。`spark_delivery` 不绑定界面。卡片与智能体共用后台任务。支持工具回调的卡片以 `watchState` 订阅状态变化，未完成时返回 `state`、`updatedAt` 和可选的 `paragraphId`。智能体等待时不传 `watchState`。回执为 `display: "original_card"` 时由原卡播放。未检测到原卡连接时，智能体收到 `replay_required`，可用同一回执调用一次 `spark_replay`。这只读取本机回执，无需重新提交。
+
+**智能体视听回执**　原卡已连接时，`spark_delivery` 的智能体回执可附带 `review` 和仅面向助手的 MCP `image`、`audio` 内容块。原卡不等解码，卡片订阅不接收这些媒体。重播、批量回传或未赶上回执时，同轮按 `taskId` 调用 `spark_watch`。媒体返回只用 `content`，第一块为 JSON 文本。模型需要读取全部媒体块。
+
+- `spark_watch({taskId})` 默认读取整片。只给 `paragraphId` 时选择最新任务，后续分页固定用已返回的 `id`。每页最多六张 8×8 连续帧图和对应的单声道 WAV。有 `review.nextPage` 时继续传 `page`。全片完整性以解码帧数与容器帧数一致为前提，缺帧或解码失败不会退化为静帧预览。
+- `review` 给出 `duration`、`totalFrames`、从零开始的 `firstFrame`、`frameCount`、`start`、`end`、`hasAudio` 和可选的 `audioSeconds`。匀速帧用 `firstTime` 和 `frameInterval`，其余用 `timestamps`，单位均为秒。手动修改切点会更新 `shotStarts`，整片缓存无需重新解码。
+- 只看静帧细节可传 `shot`、`start`、`end` 或 `frames`，不能与页码混用。仅在用户明确要求临时副本时使用 `local=true`。
+- 本机完整解码支持有帧数信息的 MP4，输入上限 128 MiB、185 秒、12000 帧和 4096×2160 像素总量。文件过大、超时或不兼容时保留原播放结果，不能据此声称看过。单份缓存超过 48 MiB 时仅返回当前结果。缓存内容和清理规则见 README。
 
 播放器在进度条两端显示当前时间和总时长，选中单镜时仍显示整片时间，并高亮该镜头的位置。模型名与分辨率并排显示在播放控件右侧，随版本切换更新。点分割图标后用上一帧、下一帧图标微调切点，画面停在所选位置。修改意见输入框固定高度，输入文字和意见列表可独立滚动。
 

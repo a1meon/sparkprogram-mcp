@@ -556,12 +556,12 @@ test('watching reads frames online, by shot or time, and hands the picture over 
   };
   const keep = async () => assert.fail('nothing may be saved');
   const see = (a) => watch(api, store, null, { taskId: '900', ...a }, { frames, keep });
-  const result = await see({});
+  const result = await see({ frames: 12 });
   await see({ shot: 2 });
   await see({ shot: 3 });
   await see({ start: 1, end: 2.5, frames: 4 });
   assert.deepEqual(asked.map(({ shots, ...o }) => o), [
-    { per: 4 },
+    { count: 12, start: 0, end: undefined },
     { count: 6, start: 2, end: 5 },
     { count: 6, start: 5, end: undefined },
     { count: 4, start: 1, end: 2.5 },
@@ -572,28 +572,28 @@ test('watching reads frames online, by shot or time, and hands the picture over 
   // Codex ignores pictures next to structured data, so there must be none.
   const answer = toolResponse(present('spark_watch', {}, result), { tool: 'spark_watch' });
   assert.equal(answer.structuredContent, undefined);
-  assert.deepEqual(answer.content[1], { type: 'image', data: picture, mimeType: 'image/jpeg' });
+  assert.deepEqual(answer.content[1], { type: 'image', data: picture, mimeType: 'image/jpeg', annotations: { audience: ['assistant'] } });
   assert.doesNotMatch(JSON.stringify(answer), /Signature|aliyuncs|_image/);
   await assert.rejects(watch(film({ status: 'running' }).api, store, null, { taskId: '900' }, { frames, keep }), /尚不可用/);
   const canvas = film({ canvas: true });
-  assert.equal((await watch(canvas.api, store, null, { taskId: '900' }, { frames, keep })).id, '900');
+  assert.equal((await watch(canvas.api, store, null, { taskId: '900', frames: 1 }, { frames, keep })).id, '900');
 });
 
 test('the film reaches the user first, then the agent looks once and never asks', () => {
   const capabilities = { extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: ['text/html;profile=mcp-app'] } } };
   const next = (extra, tool = 'spark_delivery') =>
     toolResponse({ state: 'playable', done: true, id: '900', _playback: url, ...extra }, { tool, capabilities }).structuredContent.next;
-  assert.match(next({ cardActive: true }), /原卡正在接收.*用户已能观看.*spark_watch/);
+  assert.match(next({ cardActive: true }), /原卡正在接收.*智能体现在调用 spark_watch/);
   assert.match(next({}, 'spark_replay'), /播放器.*spark_watch/);
   // Show it first, and bring back every other segment before looking.
   assert.doesNotMatch(next({}), /spark_watch/);
   const waiting = next({ cardActive: true, remaining: [{ deliveryId: 'x' }] });
-  assert.match(waiting, /还有 1 段未回传.*全部回传后再/);
-  assert.doesNotMatch(waiting, /spark_watch/);
-  assert.doesNotMatch(next({}, 'spark_task') ?? '', /spark_watch/);
+  assert.match(waiting, /还有 1 段未回传.*全部回传后/);
+  assert.match(waiting, /spark_watch/);
+  assert.match(next({}, 'spark_task'), /spark_watch/);
 });
 
-test('a local copy is made on request or when frames are unavailable, without asking', async (t) => {
+test('a local copy is only made on explicit request and never on decoder failure', async (t) => {
   const store = new ParagraphStore(await folder(t));
   const dir = join(await folder(t), 'watch');
   const bytes = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypisom'), Buffer.alloc(40)]);
@@ -609,10 +609,9 @@ test('a local copy is made on request or when frames are unavailable, without as
   const run = (a, frames) => watch(api, store, null, { taskId: '900', ...a }, { frames, keep });
   const first = await run({ local: true }, async () => assert.fail('not needed'));
   assert.equal((await readFile(first.path)).length, first.bytes);
-  assert.match(first.next, /无需询问用户/);
+  assert.match(first.next, /按要求/);
   assert.equal(tools.spark_watch.schema.safeParse({ taskId: '900', local: true, confirmDownload: true }).success, false);
-  const fallback = await run({}, async () => Promise.reject(Error('no codec')));
-  assert.equal(fallback.path, first.path);
+  await assert.rejects(run({ frames: 1 }, async () => Promise.reject(Error('no codec'))), /画面/);
   assert.equal(reads, 1, 'an existing copy is reused');
   await assert.rejects(run({ start: 90 }, async () => Promise.reject(new RangeError('超出视频'))), /超出视频/);
   // Another account never receives this copy. Old copies go, other files stay.

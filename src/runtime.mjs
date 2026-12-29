@@ -2,12 +2,14 @@ import { check, hash, directTools } from './domain.mjs';
 import { requireTag } from './tags.mjs';
 import { Deliveries } from './delivery.mjs';
 import { tools } from './tools.mjs';
+import { watch } from './watch.mjs';
 import { ApiRuntime } from './api.mjs';
 import { loadSession, SparkHTTP, signIn } from './http.mjs';
 
 export class Runtime {
-  constructor({ enqueue = (fn) => fn(), read = loadSession, receipts = null } = {}) {
+  constructor({ enqueue = (fn) => fn(), read = loadSession, receipts = null, review } = {}) {
     this.receipts = receipts;
+    this.review = review;
     this.read = read;
     this.clients = new Map();
     this.pending = new Map();
@@ -16,9 +18,10 @@ export class Runtime {
   }
   async call(client, tool, input, disconnected) {
     const execute = () => (disconnected?.() ? undefined : this.#execute(client, tool, input));
-    // Fullscreen and frame reads look up one task and then wait for the film.
+    // Fullscreen and film reads look up one task and then wait for the film.
     // They must neither wait for, nor hold up, other requests from the client.
-    if (['spark_delivery', 'spark_health', 'spark_cut_fullscreen', 'spark_watch'].includes(tool)) return execute();
+    if (['spark_delivery', 'spark_health', 'spark_cut_fullscreen', 'spark_watch'].includes(tool))
+      return execute();
     // Protect draft and session changes within one connection. Reserve the
     // shared queue for submissions and versioned canvas mutations.
     const previous = this.pending.get(client) ?? Promise.resolve();
@@ -74,6 +77,18 @@ export class Runtime {
     if (this.deliveries.has(deliveryId)) this.deliveries.adopt(deliveryId, client);
     else active.follow(record);
   }
+  #warm(active, result) {
+    if (!this.review || !active || result?.state !== 'playable' || !result.id || !result._playback) return;
+    // Start independently of the host, its player visibility and the model's next turn.
+    // A decoding error must never change the delivery or trigger an MP4 download.
+    void watch(
+      active.api,
+      active.paragraphs,
+      active.receipts,
+      { taskId: result.id },
+      { ...this.review, take: result },
+    ).catch(() => {});
+  }
   async #execute(client, tool, input) {
     check(Object.hasOwn(tools, tool), '未知操作。');
     if (
@@ -89,7 +104,16 @@ export class Runtime {
     if (tool === 'spark_health') return { mode: active ? 'api' : null };
     if (tool === 'spark_delivery') {
       if (!this.deliveries.has(a.deliveryId, client)) await this.#recover(client, a.deliveryId);
-      return this.deliveries.read(client, a);
+      const result = await this.deliveries.read(client, a);
+      const owner = this.deliveries.owner(a.deliveryId);
+      const connection = this.clients.get(client);
+      if (owner && result.state === 'playable') {
+        const session = await this.read();
+        check(session && this.receipts?.account(session) === owner, '账号或空间已切换，请在原账号查看成片。');
+      }
+      if (!owner || (connection && this.receipts?.account(connection.api.session) === owner))
+        this.#warm(connection, result);
+      return result;
     }
     if (
       tool === 'spark_open' ||
@@ -115,6 +139,11 @@ export class Runtime {
         ? '确认凭据无效或连接已断开。请先核对原任务，禁止自动重试。'
         : '请先调用 spark_open 连接 SparkAI 接口。',
     );
-    return { ...(await active.call(tool, a)), mode: 'api' };
+    if (tool === 'spark_watch' && this.review)
+      return watch(active.api, active.paragraphs, active.receipts, a, this.review);
+    const result = await active.call(tool, a);
+    if (['spark_task', 'spark_paragraph', 'spark_canvas_node', 'spark_asset'].includes(tool))
+      this.#warm(active, result);
+    return { ...result, mode: 'api' };
   }
 }
