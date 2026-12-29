@@ -9,16 +9,17 @@ export function mountTrim(doc, commit, onCancel) {
     markers = el('cutMarkers'),
     accept = el('acceptCut');
   const before = el('framePrev'),
-    after = el('frameNext'),
-    preview = el('previewCut');
+    after = el('frameNext');
   const pad = (n) => String(n).padStart(2, '0');
   let edit;
   function controls() {
     const e = edit;
     if (!e) return;
-    before.textContent = e.frames ? '−1 帧' : '−10 ms';
-    after.textContent = e.frames ? '+1 帧' : '+10 ms';
-    for (const b of [before, after, preview, accept]) b.disabled = e.busy || !e.valid;
+    before.title = e.frames ? '上一帧 · ←' : '后退 10 毫秒 · ←';
+    after.title = e.frames ? '下一帧 · →' : '前进 10 毫秒 · →';
+    before.setAttribute('aria-label', before.title);
+    after.setAttribute('aria-label', after.title);
+    for (const b of [before, after, accept]) b.disabled = e.busy || !e.valid;
     for (const b of [clock, edge, rail, ...markers.children]) b.disabled = e.busy;
     bar.setAttribute('aria-busy', String(e.busy));
     clock.setAttribute('aria-invalid', String(!e.valid));
@@ -31,7 +32,6 @@ export function mountTrim(doc, commit, onCancel) {
   function position(t, typing = false) {
     const e = edit;
     if (!e) return;
-    e.preview = false;
     e.video.pause();
     e.valid =
       Number.isFinite(t) &&
@@ -152,7 +152,6 @@ export function mountTrim(doc, commit, onCancel) {
   async function step(direction, fine = false) {
     const e = edit;
     if (!e || !e.valid || e.busy) return;
-    e.preview = false;
     e.video.pause();
     const clamp = (t) => Math.max(e.lo, Math.min(e.hi, t));
     const millis = () => position(clamp(Math.round(e.time * 1000 + direction * 10) / 1000));
@@ -210,15 +209,6 @@ export function mountTrim(doc, commit, onCancel) {
       el('whole').focus({ preventScroll: true });
     }
   };
-  preview.onclick = () => {
-    if (!edit || edit.busy) return;
-    const e = edit;
-    e.preview = true;
-    e.video.currentTime = Math.max(0, e.time - 0.45);
-    e.video.play()?.catch(() => {
-      if (edit === e) position(e.time);
-    });
-  };
   bar.onkeydown = (event) => {
     if (event.isComposing || !edit) return;
     if (event.key === 'Escape') dismiss(true);
@@ -235,12 +225,6 @@ export function mountTrim(doc, commit, onCancel) {
   return {
     open,
     reset: () => dismiss(),
-    watch() {
-      if (!edit) return false;
-      if (edit.preview && (edit.video.ended || edit.video.currentTime >= edit.time + 0.45))
-        position(edit.time);
-      else if (edit.preview) progress(edit.video.currentTime);
-      return true;
-    },
+    isEditing: () => !!edit,
   };
 }

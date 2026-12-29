@@ -2,7 +2,7 @@ import { homedir } from 'node:os';
 import { posix, win32 } from 'node:path';
 import { createHash } from 'node:crypto';
 
-export const version = '0.16.1';
+export const version = '0.16.2';
 export function platformInfo(platform = process.platform, env = process.env, userHome = homedir()) {
   const windows = platform === 'win32';
   const paths = windows ? win32 : posix;

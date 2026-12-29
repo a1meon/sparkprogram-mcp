@@ -17,6 +17,10 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     level: 'M3 9h4l5-5v16l-5-5H3zM16 8a6 6 0 010 8M19 5a10 10 0 010 14',
     muted: 'M3 9h4l5-5v16l-5-5H3zM16 9l6 6m0-6-6 6',
     full: 'M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5',
+    split:
+      'M12 3v18M8.5 6h-4A1.5 1.5 0 0 0 3 7.5v9A1.5 1.5 0 0 0 4.5 18h4m7-12h4A1.5 1.5 0 0 1 21 7.5v9a1.5 1.5 0 0 1-1.5 1.5h-4',
+    previousFrame: 'M5 5v14M19 5.5 9 12l10 6.5z',
+    nextFrame: 'M19 5v14M5 5.5 15 12 5 18.5z',
     all: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
     keep: 'M4 12l5 5L20 6',
     maybe: 'M6 4h12v17l-6-4-6 4z',
@@ -147,7 +151,8 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
       end = focus?.end ?? video.duration;
     if (!Number.isFinite(end) || end <= start) return;
     const elapsed = Math.max(0, Math.min(video.currentTime - start, end - start));
-    get('time').textContent = time(elapsed) + ' / ' + time(end - start);
+    get('time').textContent = time(elapsed);
+    get('duration').textContent = time(end - start);
     const rail = get('seek');
     rail.value = String(elapsed / (end - start));
     rail.setAttribute('aria-valuetext', stamp(video.currentTime) + ' 秒');
@@ -163,7 +168,7 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
   const transport = () =>
     icon(get('toggle'), video.paused ? 'play' : 'pause', video.paused ? '播放' : '暂停');
   function toggle() {
-    if (!get('trim').hidden) return get('previewCut').click();
+    if (!get('trim').hidden) return;
     if (video.paused) video.play()?.catch(() => report('无法起播，请再点一次播放。'));
     else video.pause();
   }
@@ -756,6 +761,9 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     icon(get(key), key, text);
     get(key).onclick = () => mark(key);
   }
+  icon(get('split'), 'split', '调整切点');
+  icon(get('framePrev'), 'previousFrame', '上一帧');
+  icon(get('frameNext'), 'nextFrame', '下一帧');
   icon(get('suggest'), 'suggest', '修改意见');
   icon(get('ideaIcon'), 'suggest', '修改意见');
   icon(get('exportIcon'), 'download', '导出');

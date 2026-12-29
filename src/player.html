@@ -318,10 +318,12 @@
         color: var(--muted);
         font-size: 12px;
       }
-      #deck .rail {
-        display: flex;
-        align-items: center;
-        gap: 8px;
+      #deck .timeline {
+        gap: 12px;
+        padding-inline: 7px;
+      }
+      #deck .transport {
+        gap: 6px;
       }
       #deck input[type='range'] {
         appearance: none;
@@ -367,11 +369,40 @@
         outline: 0;
       }
       #deck #trim .line {
-        min-height: 30px;
+        min-height: 39px;
         gap: 3px;
       }
       #deck #trim .line:first-child {
-        min-height: 39px;
+        min-height: 46px;
+      }
+      #deck #trim .steps {
+        display: inline-flex;
+        align-items: center;
+        border-radius: 8px;
+        background: var(--surface);
+      }
+      #deck #trim .steps button {
+        width: 34px;
+        height: 30px;
+        padding: 0;
+      }
+      #deck #trim .steps svg {
+        width: 16px;
+        height: 16px;
+        fill: currentColor;
+        stroke-width: 1.65;
+      }
+      #deck #trim .steps::before {
+        content: '';
+        width: 1px;
+        height: 13px;
+        background: var(--line);
+      }
+      #deck #framePrev {
+        order: -1;
+      }
+      body:has(#trim:not([hidden])) video {
+        cursor: default;
       }
       #deck:not([data-fullscreen]) #trim .line:last-child {
         padding-right: 32px;
@@ -469,10 +500,14 @@
         width: 58px;
         margin-right: 6px;
       }
-      #deck #time {
-        font-size: 12px;
-        white-space: nowrap;
-        min-width: 73px;
+      #deck .timeline > span {
+        flex: none;
+        font-size: 11px;
+        line-height: 1;
+        font-variant-numeric: tabular-nums;
+      }
+      #deck #duration {
+        color: var(--muted);
       }
       #deck #toggle,
       #deck #exportQuick,
@@ -491,23 +526,14 @@
         min-width: 39px;
         font-size: 12px;
       }
-      #deck .progressStack {
-        flex: 1;
-        min-width: 0;
-      }
-      #deck .timeMeta {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        padding-inline: 3px;
-        line-height: 15px;
-      }
       #deck #spec {
         display: flex;
         min-width: 0;
         flex: 1;
         align-items: center;
         justify-content: flex-end;
+        gap: 7px;
+        margin-inline: 4px;
         font-size: 11px;
         white-space: nowrap;
         color: var(--muted);
@@ -520,9 +546,16 @@
       #deck #resolution {
         flex: none;
       }
-      #deck #modelName:not(:empty) + #resolution:not(:empty)::before {
-        content: '·';
-        margin-inline: 5px;
+      #deck #resolution:not(:empty) {
+        padding: 0 5px;
+        border-radius: 5px;
+        box-shadow: inset 0 0 0 1px var(--line);
+        font-size: 10px;
+        font-weight: 550;
+        line-height: 18px;
+      }
+      #deck #spec > :empty {
+        display: none;
       }
       #deck:not([data-fullscreen]) .edit {
         padding-inline-end: 32px;
@@ -615,6 +648,10 @@
       #deck #shots svg {
         width: 15px;
         height: 15px;
+      }
+      #deck #shots #split svg {
+        width: 18px;
+        height: 18px;
       }
       #deck #shots button:hover:enabled {
         color: var(--ink);
@@ -723,20 +760,25 @@
         color: var(--accent);
       }
       #deck #ideas textarea {
-        flex: 1 1 84px;
         min-height: 42px;
         width: 100%;
         resize: none;
+        overflow-y: auto;
+        overscroll-behavior: contain;
         outline: none;
         border: 1px solid var(--line);
         box-shadow: 0 1px 2px #00000005;
         border-radius: 9px;
         background: Canvas;
         color: var(--ink);
-        padding: 9px 10px;
+        padding: 8px 10px;
         font: 12px/1.6 system-ui;
         user-select: text;
         scrollbar-width: thin;
+      }
+      #deck #changeText {
+        flex: none;
+        height: 96px;
       }
       #deck #ideas textarea:focus {
         border-color: color-mix(in srgb, var(--accent) 62%, transparent);
@@ -764,14 +806,12 @@
         font-weight: 600;
       }
       #deck #ideaRows {
-        flex: 1 1 44%;
+        /* Keep this space even before typing the first opinion. */
+        flex: 1;
         min-height: 30px;
         overflow: auto;
         overscroll-behavior: contain;
         scrollbar-width: thin;
-      }
-      #deck #ideaRows:empty {
-        display: none;
       }
       #deck #ideaRows button {
         display: flex;
@@ -1249,13 +1289,11 @@
           padding: 0 3px;
         }
         #deck #ideas textarea {
-          font-size: 12px;
+          line-height: 1.5;
           padding: 5px 8px;
-          flex-basis: 44px;
         }
-        #deck #ideaRows {
-          flex-basis: 29px;
-          min-height: 29px;
+        #deck #changeText {
+          height: 48px;
         }
         #deck .manifest {
           flex-direction: row;
@@ -1288,21 +1326,15 @@
         #deck #volume {
           display: none;
         }
-        #deck .rail {
-          display: grid;
-          grid-template-columns: auto minmax(0, 1fr) repeat(4, auto);
-          gap: 0 3px;
+        #deck .timeline {
+          gap: 8px;
         }
-        #deck .progressStack {
-          display: contents;
+        #deck .transport {
+          gap: 3px;
         }
-        #deck .timeMeta {
-          grid-column: 1 / -1;
-          grid-row: 1;
-          padding-inline: 6px;
-        }
-        #deck #trim .line:first-child {
-          min-height: 47px;
+        #deck #spec {
+          gap: 5px;
+          margin-inline: 0;
         }
         #deck .edit {
           gap: 3px;
@@ -1320,6 +1352,13 @@
         }
       }
       @media (max-width: 465px) {
+        /* The shot buttons wrap to another row at this width. */
+        #deck #trim {
+          display: flex;
+          flex-direction: column;
+          min-height: 116px;
+          justify-content: space-evenly;
+        }
         #deck #cutDuration {
           display: none;
         }
@@ -1340,18 +1379,11 @@
           margin-left: auto;
           border: 0;
         }
-        #deck #time {
-          min-width: 64px;
-          font-size: 11px;
-        }
         #deck #speed {
           min-width: 28px;
         }
       }
       @media (max-width: 325px) {
-        #deck .rail {
-          grid-template-columns: auto minmax(0, 1fr) repeat(3, auto);
-        }
         #deck #speed,
         #trayCount {
           display: none;
@@ -1479,30 +1511,32 @@
             <span id="cutDuration" class="muted"></span>
           </div>
           <div class="line">
-            <button id="framePrev" title="上一帧 · 左方向键">−1 帧</button>
-            <button id="frameNext" title="下一帧 · 右方向键">+1 帧</button>
-            <button id="previewCut" title="回看切点前后">试看</button>
+            <div class="steps" role="group" aria-label="微调切点位置">
+              <button id="framePrev" aria-label="上一帧"></button>
+              <button id="frameNext" aria-label="下一帧"></button>
+            </div>
             <button id="cancelCut" class="end">取消</button>
             <button id="acceptCut" class="primary">确定</button>
           </div>
         </div>
         <div class="rail">
-          <button id="toggle" aria-label="播放"></button>
-          <div class="progressStack">
-            <div class="timeMeta">
-              <span id="time">0:00 / 0:00</span>
-              <span id="spec"><span id="modelName"></span><span id="resolution"></span></span>
-            </div>
+          <div class="line timeline">
+            <span id="time">0:00</span>
             <div class="ruler">
               <input id="seek" type="range" aria-label="播放进度" min="0" max="1" step="0.001" value="0" />
               <div id="seekMarks" class="ticks" aria-hidden="true" hidden></div>
             </div>
+            <span id="duration">0:00</span>
           </div>
-          <button id="sound" aria-label="取消静音"></button>
-          <input id="volume" type="range" aria-label="音量" min="0" max="1" step="0.01" value="1" />
-          <button id="speed" title="切换播放速度" aria-label="切换播放速度">1×</button>
-          <button id="exportQuick" aria-label="导出原片和选片索引" aria-controls="alert" disabled></button>
-          <button id="full" aria-label="全屏"></button>
+          <div class="line transport">
+            <button id="toggle" aria-label="播放"></button>
+            <button id="sound" aria-label="取消静音"></button>
+            <input id="volume" type="range" aria-label="音量" min="0" max="1" step="0.01" value="1" />
+            <span id="spec"><span id="modelName"></span><span id="resolution"></span></span>
+            <button id="speed" title="切换播放速度" aria-label="切换播放速度">1×</button>
+            <button id="exportQuick" aria-label="导出原片和选片索引" aria-controls="alert" disabled></button>
+            <button id="full" aria-label="全屏"></button>
+          </div>
         </div>
         <div class="line edit">
           <button id="version" aria-controls="versions" aria-expanded="false" hidden>
@@ -1544,22 +1578,7 @@
                 <path d="M2 10h6m-3-3 3 3-3 3m13-3h-6m3-3-3 3 3 3" />
               </svg>
             </button>
-            <button id="split" type="button" title="在当前位置切分镜头" aria-label="在当前位置切分镜头">
-              <svg
-                width="17"
-                height="17"
-                viewBox="0 0 20 20"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.55"
-                stroke-linecap="round"
-                aria-hidden="true"
-              >
-                <circle cx="5" cy="5" r="2.7" />
-                <circle cx="5" cy="15" r="2.7" />
-                <path d="m7 7 10 10M7 13 17 3" />
-              </svg>
-            </button>
+            <button id="split" type="button" aria-controls="trim" aria-label="调整切点"></button>
           </div>
 
           <div id="ratings" class="line">
@@ -1605,7 +1624,7 @@
           </div>
           <textarea
             id="changeText"
-            rows="3"
+            rows="4"
             maxlength="600"
             placeholder="写下希望调整的画面或节奏…"
             aria-label="当前修改意见"
@@ -2145,7 +2164,7 @@
         method: 'ui/initialize',
         params: {
           protocolVersion: '2026-01-26',
-          appInfo: { name: 'sparkprogram-player', version: '9.0.0' },
+          appInfo: { name: 'sparkprogram-player', version: '10.0.0' },
           appCapabilities: {},
         },
       });

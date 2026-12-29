@@ -91,7 +91,6 @@ function fixture(starts, count, scanner) {
     'cancelCut',
     'framePrev',
     'frameNext',
-    'previewCut',
     'tray',
   ])
     nodes['#' + id] = button();
@@ -301,7 +300,7 @@ test('manual editing interrupts scanning, cancellation resumes it and old callba
   assert.equal(saved[0].manual, true);
   controller.reset();
 });
-test('unreadable frames never cache invented times or permanently lock the scissors', (t) => {
+test('unreadable frames never cache invented times or permanently lock the split tool', (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const decoder = idleDecoder();
   decoder.readyState = 0;

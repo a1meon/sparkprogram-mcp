@@ -240,6 +240,28 @@ function fixture(
     receive,
   };
 }
+test('the opinion editor reserves space for drafts before typing and after clearing', async () => {
+  const { n } = fixture();
+  await flush();
+  n.suggest.click();
+  for (const value of ['', '调', '镜头稍慢'.repeat(150), '']) {
+    n.changeText.value = value;
+    n.changeText.oninput();
+    assert.equal(n.changeText.value, value);
+    assert.equal(n.ideaRows.children.length, value ? 1 : 0);
+    assert.equal(n.sendIdeas.disabled, !value);
+    assert.equal(n.ideas.hidden, false);
+  }
+  n.changeText.onblur();
+  await flush();
+  const css = playerDocument().split('</style>')[0];
+  const editor = [...css.matchAll(/#deck #changeText\s*\{([^}]*)\}/g)].map((m) => m[1]);
+  assert.match(editor[0] ?? '', /flex:\s*none;/);
+  assert.match(editor[0], /height:\s*96px;/);
+  assert.match(editor[1] ?? '', /height:\s*48px;/);
+  assert.match(css, /#deck #ideaRows\s*\{[^}]*flex:\s*1;[^}]*overflow:\s*auto;/);
+  assert.doesNotMatch(css, /#ideaRows:empty/);
+});
 test('whole and shot feedback are independent of ratings, saved by version and sent once in order', async () => {
   const opinions = new Map();
   const f = fixture(true, {
@@ -411,26 +433,26 @@ test('version switch shows the target immediately, keeps playback live and clear
   assert.equal(n.full.disabled, false);
   assert.equal(video.paused, true);
 });
-test('time and specifications sit above the seek bar, with a separate, non-shrinking resolution', async () => {
+test('time flanks the seek bar while the model and resolution live with playback controls', async () => {
   const start = {
     taskId: '42',
     model: 'Seedance 2.5 样片模式 全能参考',
     resolution: '1080p',
     source: 'session',
   };
-  const { n } = fixture(true, { start, linked: false });
+  const { n, video } = fixture(true, { start, linked: false });
   await flush();
+  video.currentTime = 1.5;
+  video.emit('timeupdate');
+  assert.equal(n.time.textContent, '0:01');
+  assert.equal(n.duration.textContent, '0:06');
   assert.equal(n.modelName.textContent, start.model);
   assert.equal(n.resolution.textContent, '1080p');
   assert.match(n.spec.title, /Seedance.*1080p/);
   const html = playerDocument();
   assert.match(
     html,
-    /class="progressStack"[^>]*>[\s\S]*?id="time"[\s\S]*?id="modelName"[\s\S]*?id="resolution"[\s\S]*?id="seek"/,
-  );
-  assert.match(
-    html,
-    /@media \(max-width: 599px\)[\s\S]*?#deck \.timeMeta\s*\{[^}]*grid-column:\s*1\s*\/\s*-1/,
+    /id="time"[\s\S]*?id="seek"[\s\S]*?id="duration"[\s\S]*?id="toggle"[\s\S]*?id="modelName"[\s\S]*?id="resolution"[\s\S]*?id="speed"/,
   );
   assert.match(html, /#deck #resolution\s*\{[^}]+flex:\s*none/);
   assert.doesNotMatch(html, /#deck #spec\s*\{[^}]*?(?:max-width:\s*\d+%|display:\s*none)/);
@@ -775,7 +797,13 @@ test('precision mode locks the chosen boundary, rejects crossings and restores o
   assert.equal(n.trim.hidden, false);
   assert.equal(video.paused, true);
   assert.equal(n.cutEdge.value, '1');
-  assert.equal(n.frameNext.textContent, '+10 ms');
+  assert.equal(n.previewCut, undefined);
+  for (const control of [n.split, n.framePrev, n.frameNext]) {
+    assert.equal(control.children[0].tag, 'svg');
+    assert.equal(control.textContent, '');
+  }
+  assert.match(n.frameNext.title, /前进 10 毫秒/);
+  assert.match(n.framePrev['aria-label'], /后退 10 毫秒/);
   n.frameNext.click();
   assert.equal(n.cutTime.value, '2.490');
   n.cutTime.value = '4.01';
@@ -794,9 +822,7 @@ test('precision mode locks the chosen boundary, rejects crossings and restores o
   assert.equal(n.cutTime.value, '4.000');
   n.cutTime.value = '4.123';
   n.cutTime.oninput();
-  n.previewCut.click();
-  assert.ok(video.currentTime < 4.123);
-  video.currentTime = 5;
+  video.onclick();
   video.emit('timeupdate');
   assert.equal(video.paused, true);
   assert.equal(video.currentTime, 4.123);
@@ -821,6 +847,8 @@ test('frame stepping uses decoded presentation times and never assumes 30 fps', 
     };
     video.currentTime = 2;
     n.split.click();
+    assert.match(n.framePrev.title, /上一帧/);
+    assert.match(n.frameNext['aria-label'], /下一帧/);
     n.frameNext.click();
     await flush();
     assert.equal(video.currentTime, frames[3]);
@@ -847,7 +875,8 @@ test('an unavailable frame callback falls back to 10 ms, cancelled probes cannot
   assert.equal(n.acceptCut.disabled, true);
   t.mock.timers.tick(500);
   await flush();
-  assert.equal(n.frameNext.textContent, '+10 ms');
+  assert.match(n.frameNext.title, /前进 10 毫秒/);
+  assert.equal(n.frameNext.children[0].tag, 'svg');
   assert.equal(video.currentTime, 2.01);
   n.cancelCut.click();
   assert.equal(video.currentTime, 2);
@@ -1047,6 +1076,8 @@ test('the actual embedded player compares a shot, saves three decisions, reorder
   assert.equal(video.currentTime, 2);
   n.seek.oninput({ target: { value: 0.5 } });
   assert.equal(video.currentTime, 3);
+  assert.equal(n.time.textContent, '0:01');
+  assert.equal(n.duration.textContent, '0:02');
   n.sound.click();
   assert.equal(video.muted, false);
   n.keep.click();

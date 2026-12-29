@@ -112,7 +112,7 @@ export function mountShots(video, root) {
     merge.hidden = !!saved || !!wanted || !(selected > 0);
     split.disabled = !active || restoring;
     split.hidden = wanted === 1;
-    split.title = starts.length > 1 ? '微调切点 · 可逐帧预览' : '手动添加切点';
+    split.title = starts.length > 1 ? '逐帧调整切点' : '手动添加切点';
     split.setAttribute('aria-label', split.title);
     onChange(range());
   }
@@ -181,7 +181,7 @@ export function mountShots(video, root) {
     next();
   }
   function guard() {
-    if (trim?.watch()) return;
+    if (trim?.isEditing()) return;
     if (!active || selected === null) return;
     const now = video.currentTime;
     if (advance && now >= end() - 0.015) return advanceOnce();
@@ -437,7 +437,7 @@ export function mountShots(video, root) {
     on('seeking', guard);
     on('seeked', schedule);
     on('ended', () => {
-      if (trim?.watch()) return;
+      if (trim?.isEditing()) return;
       if (active && advance) return advanceOnce();
       if (active && selected !== null) {
         video.currentTime = selected;
