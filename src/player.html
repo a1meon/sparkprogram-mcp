@@ -55,7 +55,7 @@
       };
       const error = () => {
         clear();
-        statusLine.textContent = '暂时无法播放。请在对话中说“刷新播放链接”，或要求提供在线播放页。';
+        statusLine.textContent = '暂时无法播放。请在对话中说“刷新播放链接”，或按需保存视频。';
       };
       video.addEventListener('error', () => {
         if (video.hasAttribute('src')) error();

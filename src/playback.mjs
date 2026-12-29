@@ -39,7 +39,7 @@ export function playback(source, ...expected) {
 export function noPlayback() {
   return {
     state: 'no_preview',
-    next: '未取得与原视频匹配的有效播放地址。请在原任务查看或稍后刷新播放链接，不要重新生成或自动下载。',
+    next: '未取得与原视频匹配的有效播放地址。请稍后刷新原任务的播放链接，不要重新生成或自动下载。',
   };
 }
 
@@ -65,14 +65,4 @@ export async function previewTask(api, task, canvasKey) {
     }
   }
   return { id: task.taskId, ...(ready ?? noPlayback()) };
-}
-
-export async function previewElement(container, expectedHash) {
-  const sources = await container
-    .locator('video')
-    .evaluateAll((els) =>
-      els.map((v) => v.currentSrc || v.getAttribute('src') || v.querySelector('source')?.src),
-    );
-  if (sources.length !== 1 || (expectedHash && !expectedHash(sources[0]))) return noPlayback();
-  return playback(sources[0]) ?? noPlayback();
 }

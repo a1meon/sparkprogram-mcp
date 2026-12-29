@@ -10,7 +10,7 @@ const titles = {
   quality: '画质（auto 自动，low 低，medium 标准，high 高）',
 };
 
-// Do not turn the website's current setting into a user choice.
+// Do not turn an inferred setting into a user choice.
 export function askParameters(choices, input, session) {
   const questions = [];
   for (const [key, raw] of Object.entries(choices)) {
@@ -26,7 +26,7 @@ export function askParameters(choices, input, session) {
     }
     check(
       titles[key] && Array.isArray(options) && options.length,
-      '无法读取可用的' + titles[key] + '选项，未上传或提交，请核对网页。',
+      '无法读取可用的' + titles[key] + '选项，未上传或提交，请核对当前模型和权限。',
     );
     questions.push({ key, title: titles[key], options: [...new Set(options)] });
   }

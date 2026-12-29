@@ -86,7 +86,7 @@ export class ApiRuntime {
     check(a.confirmChange === true, '改绑需要单独授权。');
     if (a.project) await api.put(projects + '/' + key + '/ip', { ipId: tagId });
     else {
-      check((current.tags || []).length <= 1, '原会话有多个标签，请用网页处理。');
+      check((current.tags || []).length <= 1, '原会话有多个标签，无法安全改绑。');
       await api.put(conversations + '/' + key, {
         id: key,
         title: current.title,
@@ -120,7 +120,7 @@ export class ApiRuntime {
     if (review) {
       check(
         this.draft && hash(this.draft.identity) === hash(identity),
-        '没有本连接准备的 API 草稿。网页未提交的草稿只能用网页模式复核。',
+        '没有本连接准备的草稿。请使用 spark_prepare 准备后再复核。',
       );
       for (const [k, v] of Object.entries(this.draft.result.settings))
         check(a[k] == null || a[k] === v, '复核参数有变化，请重新准备。');
@@ -179,7 +179,7 @@ export class ApiRuntime {
       return {
         submission: 'unknown',
         retry: false,
-        warning: '提交结果未确认，请核对任务列表或画布，禁止自动重试或切换网页再提交。',
+        warning: '提交结果未确认，请核对任务列表或画布，禁止自动重试或再次提交。',
       };
     }
     const result = {
@@ -239,7 +239,7 @@ export class ApiRuntime {
       const file = await this.media.save(api, videoSource(task), 'task-' + taskId);
       return { state: 'saved', ...file, warning };
     };
-    const receipt = this.deliveries.start(this.client, poll, key, { api: true, independent: !onCanvas });
+    const receipt = this.deliveries.start(this.client, poll, key, { independent: !onCanvas });
     return deliver ? { ...result, ...receipt } : result;
   }
   async call(tool, a) {

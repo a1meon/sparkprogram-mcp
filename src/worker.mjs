@@ -15,7 +15,7 @@ function enqueue(fn) {
   chain = task.catch(() => {});
   return task;
 }
-const runtime = new Runtime(undefined, enqueue);
+const runtime = new Runtime({ enqueue });
 const worker = createServer((conn) => {
   conn.setEncoding('utf8');
   conn.on('error', () => {});
@@ -77,7 +77,7 @@ try {
 }
 const timer = setInterval(() => {
   const idle = runtime.clients.size ? 30 * 60 * 1000 : 60000;
-  if (!busy && !runtime.session.context && !runtime.deliveries.pending && Date.now() - last > idle) {
+  if (!busy && !runtime.deliveries.pending && Date.now() - last > idle) {
     clearInterval(timer);
     worker.close();
   }

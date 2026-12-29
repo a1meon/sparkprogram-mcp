@@ -10,7 +10,7 @@ const file = join(dir, 'api-session.json');
 const loginPath = '/sys/v1/user/login';
 const transient = '/sys/v1/oss/sts';
 export const signIn =
-  '在安装目录运行 node scripts/login.mjs 打开独立登录窗口，由用户亲自填写。窗口关闭后再调用 spark_open。不要在对话里发送账号密码或令牌。需要网页模式时指定 mode=browser。';
+  '在安装目录运行 node scripts/login.mjs 打开独立登录窗口，由用户亲自填写。窗口关闭后再调用 spark_open。不要在对话里发送账号密码或令牌。';
 
 export function parseJSON(text) {
   return JSON.parse(text, (k, v, c) =>

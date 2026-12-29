@@ -4,9 +4,8 @@ import { mkdtemp, rm, writeFile, symlink, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { Tickets, plan, sitePath, validateFiles, unique } from '../src/domain.mjs';
+import { Tickets, plan, validateFiles, unique } from '../src/domain.mjs';
 import { requireTag, matchTag } from '../src/tags.mjs';
-import { verifySettings } from '../src/generate.mjs';
 import { Runtime } from '../src/runtime.mjs';
 import { tools } from '../src/tools.mjs';
 const tag = { primary: '剧组A', secondary: '第三集' };
@@ -51,14 +50,7 @@ test('file allowlist resolves symlinks and checks binary headers', async (t) => 
   await assert.rejects(read(join('escape', 'private.png')), /允许目录/);
   await assert.rejects(validateFiles(plan('p', [{ path: real }, { path: real }]).files, [sub]), /重复/);
 });
-test('origin guard and ambiguity guard', () => {
-  assert.equal(sitePath('https://ai.sparkprogram.cn/generate'), '/generate');
-  for (const url of [
-    'https://ai.sparkprogram.cn.example.com/generate',
-    'http://ai.sparkprogram.cn/',
-    'https://user@ai.sparkprogram.cn/generate',
-  ])
-    assert.throws(() => sitePath(url));
+test('ambiguous resources are refused', () => {
   assert.throws(() => unique([1, 1], (x) => x === 1, 'id'));
 });
 test('tag policy fails closed on missing, guessed, mismatched or partial tags', () => {
@@ -75,10 +67,11 @@ test('tag policy fails closed on missing, guessed, mismatched or partial tags', 
   assert.deepEqual(matchTag(tag, tag), tag);
 });
 test('no create, rebind, prepare, graph change or submit without a tag', async () => {
-  let opened = 0;
+  let reads = 0;
   const runtime = new Runtime({
-    page() {
-      opened++;
+    read: async () => {
+      reads++;
+      return null;
     },
   });
   for (const name of [
@@ -96,7 +89,7 @@ test('no create, rebind, prepare, graph change or submit without a tag', async (
     runtime.call('c', 'spark_prepare', { prompt: 'test', tag: { primary: '待定' } }),
     /用户/,
   );
-  assert.equal(opened, 0);
+  assert.equal(reads, 0);
 });
 test('one-use tickets are scoped to client, snapshot and expiry', () => {
   let now = 0;
@@ -116,34 +109,10 @@ test('one-use tickets are scoped to client, snapshot and expiry', () => {
   t.issue('B', 'g', state);
   assert.throws(() => t.take('A', old));
 });
-test('submit rejects different project or absent confirmation before any click', async () => {
-  const r = new Runtime({});
-  const { ticket } = r.tickets.issue('A', 'generate', {}, { tag });
+test('submit without an active draft cannot charge even with a well-formed ticket', async () => {
+  const r = new Runtime();
+  const ticket = randomUUID();
   await assert.rejects(r.call('A', 'spark_submit', { ticket, tag }), /confirmSpend/);
-  await assert.rejects(
-    r.call('A', 'spark_submit', { ticket, tag: { primary: 'B' }, confirmSpend: true }),
-    /标签/,
-  );
   await assert.rejects(r.call('A', 'spark_submit', { ticket, tag, confirmSpend: true }), /无效/);
-  assert.equal(
-    tools.spark_submit.schema.safeParse({ ticket: randomUUID(), tag, confirmSpend: false }).success,
-    false,
-  );
-});
-test('parameter mismatch and silently downgraded resolution stop generation', () => {
-  verifySettings(
-    { resolution: '1080p', duration: 4, ratio: '16:9' },
-    { resolution: '1080P', duration: 4, ratio: '16 : 9' },
-  );
-  assert.throws(() => verifySettings({ resolution: '1080p' }, { resolution: '480p' }));
-  assert.throws(() => verifySettings({ model: 'Seedance2.5' }, { model: 'Seedance2.5（样片模式）' }));
-});
-
-test('review cannot turn a plain @ string or a missing media item into a valid binding', async () => {
-  const { checkDraft } = await import('../src/generate.mjs');
-  const entry = { prompt: '参考@图片1，复用@图片1', labels: ['图片1'], bindings: ['图片1', '图片1'] };
-  checkDraft(entry);
-  assert.throws(() => checkDraft({ ...entry, bindings: [] }), /未绑定/);
-  assert.throws(() => checkDraft({ ...entry, labels: [] }), /缺少/);
-  assert.throws(() => checkDraft({ ...entry, prompt: '  ' }), /草稿为空/);
+  assert.equal(tools.spark_submit.schema.safeParse({ ticket, tag, confirmSpend: false }).success, false);
 });

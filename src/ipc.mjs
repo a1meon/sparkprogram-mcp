@@ -64,8 +64,8 @@ function request(data, timeout = 9 * 60 * 1000, credential = access) {
     });
   });
 }
-// No mkdir, browser launch, navigation, login or profile inspection during diagnostics.
-export async function browserStatus(client) {
+// Local diagnostics never start a worker or access the network.
+export async function workerStatus(client) {
   try {
     const info = await lstat(dir);
     check(
@@ -75,31 +75,10 @@ export async function browserStatus(client) {
     const key = system.windows ? await readFile(join(dir, 'ipc-access.key'), 'utf8') : undefined;
     if (system.windows) check(/^[a-f0-9]{64}$/.test(key), '本机服务配置异常。');
     const result = await request({ client, tool: 'spark_health', input: {} }, 1800, key);
-    return {
-      browserChecked: true,
-      workerConnected: true,
-      activeMode: result.mode ?? null,
-      chromeRunning: result.chromeRunning,
-      canvasReady: result.canvasReady,
-      boardReady: result.boardReady,
-    };
+    return { workerConnected: true, activeMode: result.mode ?? null };
   } catch (e) {
-    if (['ENOENT', 'ECONNREFUSED'].includes(e.code))
-      return {
-        browserChecked: true,
-        workerConnected: false,
-        chromeRunning: false,
-        canvasReady: false,
-        boardReady: false,
-      };
-    return {
-      browserChecked: false,
-      workerConnected: null,
-      chromeRunning: null,
-      canvasReady: null,
-      boardReady: null,
-      diagnostic: '暂时无法确认专用浏览器状态，可能繁忙或仍在运行旧版服务。',
-    };
+    if (['ENOENT', 'ECONNREFUSED'].includes(e.code)) return { workerConnected: false, activeMode: null };
+    return { workerConnected: null, activeMode: null, diagnostic: '本机服务暂时无法响应，请稍后检查。' };
   }
 }
 export async function callWorker(data) {
@@ -143,5 +122,5 @@ export function safeError(error) {
     .split('Call log:')[0]
     .replace(/https?:\/\/[^\s"<>]+/gu, '[站点地址]')
     .slice(0, 460);
-  return s || '操作未完成，请核对当前页面。';
+  return s || '操作未完成，请核对原任务。';
 }

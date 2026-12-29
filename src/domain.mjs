@@ -4,9 +4,7 @@ import { basename, extname, isAbsolute, join, relative, sep } from 'node:path';
 import { realpath, stat, open } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
-export const home = 'https://ai.sparkprogram.cn';
-// No implicit switch away from a browser connection. Submissions, changes
-// to existing resources and downloads still require an established context.
+// These calls can safely establish the current API session on demand.
 export const directTools = new Set([
   'spark_controls',
   'spark_tags',
@@ -26,7 +24,6 @@ export const directTools = new Set([
 export const projectDir = fileURLToPath(new URL('../', import.meta.url));
 export const inbox = join(projectDir, 'inbox');
 export const downloadDir = system.download;
-export const userDir = system.profile;
 export const roots = system.uploadRoots ?? [inbox, ...system.defaultRoots];
 
 export function check(condition, message) {
@@ -38,14 +35,6 @@ export const compact = (s) =>
   String(s ?? '')
     .replace(/\s+/gu, '')
     .toLowerCase();
-export function sitePath(url) {
-  const u = new URL(url);
-  check(
-    u.origin === home && !u.username && !u.password,
-    '请在 MCP 专用 Chrome 中完成站点登录，再调用 spark_open。',
-  );
-  return u.pathname;
-}
 export function unique(items, predicate, label) {
   const matches = items.filter(predicate);
   check(
@@ -76,15 +65,15 @@ export async function validateFiles(files, allowedRoots = roots) {
     allowedRoots.every((p) => isLocalPath(p)),
     '素材目录必须是本机绝对路径。Windows 多目录用分号分隔。',
   );
-  const profile = await realpath(userDir).catch(() => userDir);
+  const privateDir = await realpath(system.dir).catch(() => system.dir);
   const allowed = (await Promise.all(allowedRoots.map((p) => realpath(p).catch(() => null)))).filter(Boolean);
   const paths = new Set();
   for (const file of files) {
     check(isLocalPath(file.path), '请提供本地文件的绝对路径。');
     const actual = await realpath(file.path);
     check(
-      allowed.some((root) => inside(root, actual)) && !inside(profile, actual),
-      '素材必须位于允许目录内，且不能位于隐藏目录。可复制到 ' + inbox,
+      allowed.some((root) => inside(root, actual)) && !inside(privateDir, actual),
+      '素材必须位于允许目录内，且不能位于隐藏目录或 MCP 私有数据目录。可复制到 ' + inbox,
     );
     const pathKey = system.windows ? actual.toLowerCase() : actual;
     check(!paths.has(pathKey), '素材路径重复，请在提示词中复用同一引用。');
@@ -152,7 +141,7 @@ export function publicPlan({ canonical, files, mentions, unused }) {
   };
 }
 
-// A confirmation belongs to exactly one draft in one browser and one client.
+// A confirmation belongs to exactly one draft on one client connection.
 export class Tickets {
   constructor(now = Date.now) {
     this.items = new Map();
@@ -179,6 +168,6 @@ export class Tickets {
     return item;
   }
   verify(item, snapshot) {
-    check(item.digest === hash(snapshot), '页面、参数、素材或提示词已变化，已停止提交。请重新核对草稿。');
+    check(item.digest === hash(snapshot), '项目、参数、素材或提示词已变化，已停止提交。请重新核对草稿。');
   }
 }

@@ -4,7 +4,7 @@ import { kinds } from './api-media.mjs';
 
 export function rows(value) {
   const records = Array.isArray(value) ? value : value?.records;
-  check(Array.isArray(records), '列表响应结构变化，请使用网页模式核对。');
+  check(Array.isArray(records), '列表接口返回格式发生变化，已停止。');
   return records;
 }
 const permissions = {
@@ -48,7 +48,7 @@ export async function models(api) {
         capability: ['全能参考'],
       });
   }
-  check(available.length, '当前空间没有可识别的视频模型，请检查权限或切换网页模式。');
+  check(available.length, '当前空间没有可识别的视频模型，请检查账号与空间权限。');
   return available;
 }
 export function modelChoices(list, model) {

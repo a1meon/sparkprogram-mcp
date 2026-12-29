@@ -19,7 +19,7 @@ export function objectKey(source, bucket, region) {
         !url.username &&
         !url.password &&
         url.host === bucket + '.' + region + '.aliyuncs.com',
-      '媒体地址不是当前 SparkAI 存储地址，请使用网页模式下载。',
+      '媒体地址与当前 SparkAI 存储地址不匹配，已停止。',
     );
     key = decodeURIComponent(url.pathname.slice(1));
   }
@@ -105,7 +105,7 @@ export async function saveMedia(api, source, label, kind = 'video') {
   try {
     key = objectKey(source, bucket, region);
   } catch {
-    throw new Error('未识别的媒体来源，未下载。可用网页模式核对。');
+    throw new Error('未识别的媒体来源，未下载。');
   }
   const ext = extname(key).toLowerCase();
   const suffix = /^\.(mp4|mov|webm|m4v|png|jpg|jpeg|gif|webp|wav|mp3)$/.test(ext)

@@ -61,7 +61,7 @@ async function setup() {
           {
             os: system.name,
             target,
-            chrome: system.chrome || null,
+            mode: 'api',
             desktop: system.desktop,
             entry,
             changed: false,

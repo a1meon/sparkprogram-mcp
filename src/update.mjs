@@ -124,7 +124,7 @@ export async function updateInstallation({ confirmUpdate }, root = projectDir, e
       restartRequired: changed || installed !== version,
       message:
         changed || installed !== version
-          ? '已更新并自检通过。待当前任务完成后，关闭专用浏览器并重启客户端以加载新版。'
+          ? '已更新并自检通过。待当前任务完成后，重新加载 MCP 或重启客户端以使用新版。'
           : '已是 GitHub main 最新版，自检通过。',
     };
   } finally {

@@ -13,7 +13,7 @@ try {
       command: process.execPath,
       args: [fileURLToPath(new URL('../src/server.mjs', import.meta.url))],
       env: Object.fromEntries(
-        Object.entries(process.env).filter(([k]) => /^SPARK_|^PROGRAMFILES|^PROGRAMW6432$/i.test(k)),
+        Object.entries(process.env).filter(([k]) => /^SPARK_(UPLOAD_ROOTS|DOWNLOAD_DIR)$/i.test(k)),
       ),
     }),
   );
@@ -23,9 +23,9 @@ try {
   assert.equal(status.structuredContent?.tools, found.length, 'spark_health 未能确认工具数量');
   console.log('MCP stdio 握手成功，已发现 ' + found.length + ' 个工具，spark_health 已通过。');
   assert.equal(status.structuredContent.platform, process.platform);
-  assert.equal(status.structuredContent.chromeInstalled, Boolean(system.chrome));
+  assert.deepEqual(status.structuredContent.supportedModes, ['api']);
   assert.equal(status.structuredContent.defaultMode, 'api');
-  console.log('检测到 ' + system.name + ' (' + process.arch + ')，默认直连接口，Chrome 可选。');
+  console.log('检测到 ' + system.name + ' (' + process.arch + ')，仅使用 SparkAI 接口。');
 } finally {
   await client.close();
 }

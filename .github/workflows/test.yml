@@ -31,5 +31,3 @@ jobs:
         if: runner.os == 'Windows'
         run: node scripts/check-login-window.mjs
       - run: npm test
-      - name: Check Chrome with a temporary offline page
-        run: node scripts/check-browser.mjs

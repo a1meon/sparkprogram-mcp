@@ -65,7 +65,7 @@ function refsFor(node, data) {
     if (kind === 'text') return { kind, text: source?.text || '' };
     check(
       !source?.arkAssetId && !source?.sourceKind && !ref.arkAssetId && !ref.sourceKind,
-      '特殊人像素材请在网页模式核对。',
+      '当前接口暂不支持该人像素材，未提交。',
     );
     const url = source ? media(source) : ref.url;
     check(url && !/^(blob|data|file):/i.test(url), '已连接素材尚未生成完成。');
@@ -160,14 +160,14 @@ function connect(c, args) {
     ['videoAI', 'imageAI'].includes(dst.type) &&
       ['text', 'image', 'video', 'audio'].includes(kind) &&
       (dst.type === 'videoAI' || ['text', 'image'].includes(kind)),
-    '不支持这组连线类型，请使用网页模式核对。',
+    '当前接口不支持这组连线类型。',
   );
   const refs = (dst.data.references ??= []);
   check(
     !refs.some((r) => r.sourceNodeId === source) && dst.data.status !== 'generating',
     '节点已连接或正在生成。',
   );
-  check(!src.data.arkAssetId && !src.data.sourceKind, '特殊素材连线请在网页模式操作。');
+  check(!src.data.arkAssetId && !src.data.sourceKind, '当前接口暂不支持该特殊素材连线。');
   if (dst.data.imageReferenceMode === 'first_last_frame')
     check(kind === 'image' && refs.length < 2, '首尾帧仅支持两张图片。');
   refs.push({
@@ -258,7 +258,7 @@ export async function prepareNode(api, args) {
       video_extend: '视频延长',
       video_edit: '视频编辑',
     }[mode];
-    check(capability, '该画布模式需要在网页中操作。');
+    check(capability, '当前接口暂不支持此画布模式。');
     const options = selectVideo(await models(api), { ...args, capability });
     if (options.pending) return { pending: options.pending };
     const { m } = options;

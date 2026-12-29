@@ -9,7 +9,7 @@ async function login() {
   requirePlatform();
   if (process.argv.length === 3 && process.argv[2] === '--logout') {
     await clearSession();
-    console.log('已移除本机 API 会话。不会更改 Chrome 的登录状态。');
+    console.log('已移除本机 API 会话。');
     return;
   }
   if (process.argv.length === 2) {

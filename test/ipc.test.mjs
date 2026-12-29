@@ -87,18 +87,17 @@ test(
         const ready = (await c.callTool({ name: 'spark_health', arguments: {} })).structuredContent;
         assert.equal(ready.mcpConnected, true);
         assert.equal(ready.workerConnected, true);
-        assert.equal(ready.chromeRunning, false);
-        assert.equal(ready.canvasReady, false);
-        assert.equal(ready.boardReady, false);
-        const noBrowser = await c.callTool({ name: 'spark_sessions', arguments: {} });
-        assert.ok(noBrowser.isError);
-        assert.match(noBrowser.content[0].text, /spark_open/);
+        assert.deepEqual(ready.supportedModes, ['api']);
+        assert.equal(ready.activeMode, null);
+        const noLogin = await c.callTool({ name: 'spark_sessions', arguments: {} });
+        assert.ok(noLogin.isError);
+        assert.match(noLogin.content[0].text, /spark_open/);
         const open = await c.callTool({ name: 'spark_open', arguments: { area: 'canvas' } });
         assert.equal(open.structuredContent.mode, 'api');
         assert.equal(open.structuredContent.ready, false);
         assert.equal(open.structuredContent.loginRequired, true);
         const after = await c.callTool({ name: 'spark_health', arguments: {} });
-        assert.equal(after.structuredContent.chromeRunning, false);
+        assert.equal(after.structuredContent.activeMode, null);
         const res = await c.callTool({
           name: 'spark_submit',
           arguments: { ticket: randomUUID(), tag: { primary: '已明确指定' }, confirmSpend: true },

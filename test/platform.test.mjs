@@ -12,48 +12,35 @@ const windowsHome = String.raw`C:\Users\王 小明`;
 const desktopScript = fileURLToPath(new URL('../scripts/desktop.mjs', import.meta.url));
 const setup = fileURLToPath(new URL('../scripts/setup.mjs', import.meta.url));
 const server = fileURLToPath(new URL('../src/server.mjs', import.meta.url));
-test('Windows maps LocalAppData, roaming settings, Chrome and media paths independently', () => {
+test('Windows maps LocalAppData, roaming settings and media paths independently', () => {
   const env = {
     LOCALAPPDATA: 'D:\\我的数据\\Local',
     APPDATA: 'D:\\我的数据\\Roaming',
     ProgramFiles: 'D:\\Program Files',
     'ProgramFiles(x86)': 'D:\\Program Files (x86)',
   };
-  const chrome = 'D:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe';
-  const sys = platformInfo('win32', env, windowsHome, (f) => f === chrome);
-  assert.equal(sys.chrome, chrome);
-  assert.equal(sys.profile, 'D:\\我的数据\\Local\\SparkProgram MCP\\Chrome');
+  const sys = platformInfo('win32', env, windowsHome);
+  assert.equal(sys.dir, 'D:\\我的数据\\Local\\SparkProgram MCP');
   assert.equal(sys.desktop, 'D:\\我的数据\\Roaming\\Claude\\claude_desktop_config.json');
   assert.equal(sys.download, windowsHome + '\\Downloads\\SparkProgram');
   assert.ok(sys.defaultRoots.includes(windowsHome + '\\Videos'));
   assert.ok(ipcAddress(sys).startsWith('\\\\.\\pipe\\sparkprogram-'));
-  assert.notEqual(ipcAddress(sys), ipcAddress({ ...sys, profile: 'D:\\Other' }));
+  assert.notEqual(ipcAddress(sys), ipcAddress({ ...sys, dir: 'D:\\Other' }));
   const custom = platformInfo(
     'win32',
     {
-      SPARK_CHROME_PATH: 'E:\\浏览器\\chrome.exe',
       SPARK_UPLOAD_ROOTS: 'C:\\参考图;D:\\脚本 素材',
       SPARK_DOWNLOAD_DIR: 'F:\\下载',
     },
     windowsHome,
-    () => true,
   );
-  assert.equal(custom.chrome, 'E:\\浏览器\\chrome.exe');
   assert.deepEqual(custom.uploadRoots, ['C:\\参考图', 'D:\\脚本 素材']);
   assert.equal(custom.download, 'F:\\下载');
-  const perUser = platformInfo('win32', {}, windowsHome, (p) => p.includes('AppData'));
-  assert.equal(perUser.chrome, windowsHome + '\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe');
 });
-test('macOS keeps old profile, socket, app search and colon separators', () => {
-  const mac = platformInfo(
-    'darwin',
-    { SPARK_UPLOAD_ROOTS: '/data/images:/data/audio' },
-    '/Users/test',
-    () => true,
-  );
-  assert.equal(mac.profile, '/Users/test/Library/Application Support/SparkProgram MCP/Chrome');
+test('macOS uses a private data directory, local socket and colon separators', () => {
+  const mac = platformInfo('darwin', { SPARK_UPLOAD_ROOTS: '/data/images:/data/audio' }, '/Users/test');
+  assert.equal(mac.dir, '/Users/test/Library/Application Support/SparkProgram MCP');
   assert.equal(mac.desktop, '/Users/test/Library/Application Support/Claude/claude_desktop_config.json');
-  assert.equal(mac.chrome, '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome');
   assert.deepEqual(mac.uploadRoots, ['/data/images', '/data/audio']);
   assert.match(ipcAddress(mac), /worker-[a-f0-9]{10}\.sock$/);
   assert.equal(platformInfo('linux', {}, '/home/wsl').supported, false);
@@ -78,7 +65,6 @@ test('worker gets native Windows environment without unrelated secrets', () => {
     LOCALAPPDATA: 'D:\\Local',
     ProgramFiles: 'C:\\Program Files',
     TEMP: 'C:\\Tmp',
-    SPARK_CHROME_PATH: 'D:\\chrome.exe',
   };
   assert.deepEqual(workerEnvironment({ ...env, OTHER_SECRET: 'test', NODE_OPTIONS: 'blocked' }), env);
 });

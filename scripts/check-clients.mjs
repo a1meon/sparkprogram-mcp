@@ -36,6 +36,7 @@ for (const [label, config] of Object.entries(clients)) {
     const call = async (name, args) => mcp.callTool({ name, arguments: args });
     const status = await call('spark_health', {});
     assert.equal(status.structuredContent.defaultMode, 'api');
+    assert.deepEqual(status.structuredContent.supportedModes, ['api']);
     const args = { prompt: '雨滴从窗玻璃上划过。' };
     if (process.argv[2])
       Object.assign(args, {
@@ -49,6 +50,7 @@ for (const [label, config] of Object.entries(clients)) {
     assert.ok(missing.isError && /tag/.test(missing.content[0].text));
     console.log(
       label,
+      status.structuredContent.version,
       '| 读取注册配置并启动成功 |',
       found.length,
       '项工具 | 诊断、离线素材计划、未打标签拦截通过',

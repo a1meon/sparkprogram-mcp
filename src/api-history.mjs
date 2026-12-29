@@ -24,7 +24,7 @@ export function selectTag(tags, tag) {
 }
 export function binding(tags, resource, expected) {
   const values = resource.ipId ? [{ id: resource.ipId }] : resource.tags || [];
-  check(Array.isArray(values) && values.length <= 1, '当前对象绑定多个标签，请在网页中核对。');
+  check(Array.isArray(values) && values.length <= 1, '当前对象绑定多个标签，无法唯一确定项目。');
   const tagId = values[0]?.id;
   const empty = { primary: null, secondary: null, needsSecondary: false };
   if (!tagId && !expected) return empty;

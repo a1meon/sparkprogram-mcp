@@ -69,7 +69,6 @@ test('a slow upload protects its own draft but does not hold up another API clie
   const order = [];
   for (const name of ['A', 'B'])
     runtime.clients.set(name, {
-      mode: 'api',
       call: async (tool) => {
         if (tool === 'spark_prepare') await gate.promise;
         order.push(name + ' ' + tool);
@@ -91,7 +90,6 @@ test('disconnected queued operations cannot reach a chargeable submission', asyn
   const runtime = new Runtime();
   let submitted = false;
   runtime.clients.set('A', {
-    mode: 'api',
     call: async () => {
       submitted = true;
       return {};
@@ -111,7 +109,6 @@ test('a running API video is observed within two seconds when the second poll su
   const jobs = new Deliveries((fn) => fn());
   let n = 0;
   const ticket = jobs.start('A', async () => ({ state: ++n === 1 ? 'running' : 'playable' }), undefined, {
-    api: true,
     independent: true,
   });
   for (let i = 0; i < 4; i++) {

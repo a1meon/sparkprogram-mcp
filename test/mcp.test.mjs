@@ -54,7 +54,11 @@ test('SDK client initializes over stdio and discovers declared tools', async (t)
   }
   const status = await client.callTool({ name: 'spark_health', arguments: {} });
   assert.equal(status.structuredContent.tools, Object.keys(tools).length);
-  assert.equal(status.structuredContent.videoDisplay, 'page');
+  assert.equal(status.structuredContent.videoDisplay, 'unavailable');
+  assert.deepEqual(status.structuredContent.supportedModes, ['api']);
+  const blocked = await client.callTool({ name: 'spark_open', arguments: { mode: 'browser' } });
+  assert.ok(blocked.isError);
+  assert.match(blocked.content[0].text, /api/);
   const draft = await client.callTool({ name: 'spark_plan', arguments: { prompt: '海浪轻轻拍打沙滩。' } });
   assert.equal(draft.structuredContent.uploaded, false);
   assert.equal(draft.structuredContent.submitted, false);

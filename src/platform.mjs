@@ -1,22 +1,9 @@
 import { homedir } from 'node:os';
 import { posix, win32 } from 'node:path';
-import { statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 
-export const version = '0.7.0';
-const isFile = (file) => {
-  try {
-    return statSync(file).isFile();
-  } catch {
-    return false;
-  }
-};
-export function platformInfo(
-  platform = process.platform,
-  env = process.env,
-  userHome = homedir(),
-  fileExists = isFile,
-) {
+export const version = '0.8.0';
+export function platformInfo(platform = process.platform, env = process.env, userHome = homedir()) {
   const windows = platform === 'win32';
   const paths = windows ? win32 : posix;
   const { join } = paths;
@@ -27,27 +14,6 @@ export function platformInfo(
     : join(userHome, 'Library', 'Application Support');
   const local = windows ? env.LOCALAPPDATA || join(userHome, 'AppData', 'Local') : roaming;
   const dir = join(local, 'SparkProgram MCP');
-  const profile = env.SPARK_PROFILE_DIR || join(dir, 'Chrome');
-  const drive = env.SYSTEMDRIVE || env.SystemDrive || 'C:';
-  const candidates = windows
-    ? [
-        env.ProgramW6432,
-        env.PROGRAMFILES || env.ProgramFiles,
-        env['ProgramFiles(x86)'],
-        local,
-        join(drive + '\\', 'Program Files'),
-        join(drive + '\\', 'Program Files (x86)'),
-      ]
-        .filter(Boolean)
-        .map((root) => join(root, 'Google', 'Chrome', 'Application', 'chrome.exe'))
-    : [
-        '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-        join(userHome, 'Applications', 'Google Chrome.app', 'Contents', 'MacOS', 'Google Chrome'),
-      ];
-  const chromeCandidates = env.SPARK_CHROME_PATH ? [env.SPARK_CHROME_PATH] : [...new Set(candidates)];
-  const chrome = supported
-    ? chromeCandidates.find((f) => isLocalPath(f, windows) && fileExists(f))
-    : undefined;
   const folders = ['Desktop', 'Documents', 'Downloads', windows ? 'Videos' : 'Movies', 'Pictures', 'Music'];
   const defaultRoots = folders.map((f) => join(userHome, f));
   const uploadRoots = env.SPARK_UPLOAD_ROOTS?.split(paths.delimiter)
@@ -61,9 +27,6 @@ export function platformInfo(
     supported,
     name,
     dir,
-    profile,
-    chrome,
-    chromeCandidates,
     desktop,
     code,
     download,
@@ -77,9 +40,9 @@ export function isLocalPath(file, windows = process.platform === 'win32') {
   return windows ? /^[A-Za-z]:[\\/][^:\0]*$/u.test(file) : posix.isAbsolute(file);
 }
 export function ipcAddress(os) {
-  // An active browser-only worker cannot handle API calls from a newer client.
+  // Never reuse the IPC channel of a different server version.
   const digest = createHash('sha256')
-    .update(JSON.stringify([version, os.dir, os.profile]))
+    .update(JSON.stringify([version, os.dir]))
     .digest('hex');
   return os.windows
     ? '\\\\.\\pipe\\sparkprogram-' + digest.slice(0, 32)
@@ -113,10 +76,8 @@ export function workerEnvironment(env = process.env) {
     'PROGRAMFILES(X86)',
     'PROGRAMW6432',
     'PROCESSOR_ARCHITECTURE',
-    'SPARK_PROFILE_DIR',
     'SPARK_UPLOAD_ROOTS',
     'SPARK_DOWNLOAD_DIR',
-    'SPARK_CHROME_PATH',
   ]);
   return Object.fromEntries(Object.entries(env).filter(([key]) => allowed.has(key.toUpperCase())));
 }
@@ -128,12 +89,4 @@ export function requirePlatform() {
         system.name +
         '，请使用 Windows 原生 Node.js 或 macOS，在 Windows 上请从 PowerShell 运行，不使用 WSL。',
     );
-}
-export function requireChrome() {
-  requirePlatform();
-  if (!system.chrome)
-    throw new Error(
-      '未找到 Google Chrome，请先安装，或设置 SPARK_CHROME_PATH 为 Chrome 可执行文件的绝对路径。',
-    );
-  return system.chrome;
 }

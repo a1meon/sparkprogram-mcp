@@ -9,7 +9,7 @@ const mime = { '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quickt
 const next =
   '立即用原 deliveryId 调用 spark_delivery 等待成片。done=false 时继续调用，不要结束本轮或要求用户再问。禁止再次提交。';
 
-// Browser work shares the worker's queue. Waiting for a receipt never holds that queue.
+// Canvas writes share a queue. Waiting for a receipt never holds that queue.
 export class Deliveries {
   #jobs = new Map();
   get pending() {
@@ -20,7 +20,7 @@ export class Deliveries {
     this.interval = interval;
     this.lifetime = lifetime;
   }
-  start(client, probe, key, { api = false, independent = false } = {}) {
+  start(client, probe, key, { independent = false } = {}) {
     const started = Date.now();
     const run = independent ? (fn) => fn() : this.enqueue;
     const deliveryId = randomUUID();
@@ -65,7 +65,7 @@ export class Deliveries {
           // Keep queues inexpensive. During active generation, shorten the
           // gap until the next status check. Never overlap two polls.
           const running = job.state === 'running' && Date.now() - started < 120000;
-          const interval = this.interval ?? (api ? (running ? 1000 : 2000) : 4000);
+          const interval = this.interval ?? (running ? 1000 : 2000);
           job.timer = setTimeout(tick, interval);
           job.timer.unref();
         }
@@ -74,7 +74,7 @@ export class Deliveries {
         this.finish(job, { state: 'stopped', message: safeError(err) });
       }
     };
-    job.timer = setTimeout(tick, Math.min(api ? 750 : 1500, this.interval ?? Infinity));
+    job.timer = setTimeout(tick, Math.min(750, this.interval ?? Infinity));
     job.timer.unref();
     return { deliveryId, done: false, next };
   }
@@ -85,7 +85,7 @@ export class Deliveries {
     job.done = true;
     job.result = result;
     job.resolve();
-    // Retain an idempotent receipt without keeping a page or timer alive indefinitely.
+    // Retain an idempotent receipt without keeping the process alive.
     const expiry = setTimeout(() => this.#jobs.delete(job.deliveryId), 24 * 3600000);
     expiry.unref();
   }
@@ -135,10 +135,10 @@ export async function firstDelivery(submission, read) {
 export function toolResponse({ _playback, ...result }, options) {
   const _meta = result.state === 'playable' ? renderPlayer(result, _playback, options) : undefined;
   const content = [{ type: 'text', text: JSON.stringify(result) }];
-  if ((result.display === 'page' || (result.state === 'saved' && result.deliveryId)) && result.uri) {
+  if (result.state === 'saved' && result.deliveryId && result.uri) {
     content.push({
       type: 'resource_link',
-      name: result.display === 'page' ? '在线播放' : basename(result.path),
+      name: basename(result.path),
       uri: result.uri,
       mimeType: result.mimeType,
       size: result.bytes,

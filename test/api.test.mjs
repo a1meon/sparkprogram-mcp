@@ -31,7 +31,7 @@ test('logged-in model query can start directly without first listing unrelated c
       : [];
     return Response.json({ status: 200, result });
   });
-  const runtime = new Runtime(undefined, undefined, async () => credentials);
+  const runtime = new Runtime({ read: async () => credentials });
   const data = await runtime.call('test', 'spark_controls', {});
   assert.deepEqual(data.choices.model, ['test']);
   assert.equal(requests.length, 2);
@@ -53,7 +53,7 @@ test('a new session can connect directly but still validates the exact label bef
     if (route === 'GET ' + conv + '/page') result = [{ id: '77', title: '样片', tags: [{ id: '12' }] }];
     return Response.json({ status: 200, result });
   });
-  const runtime = new Runtime(undefined, undefined, async () => credentials);
+  const runtime = new Runtime({ read: async () => credentials });
   const res = await runtime.call('test', 'spark_new_session', { title: '样片', tag });
   assert.equal(res.tag.secondary, tag.secondary);
   assert.deepEqual(calls, ['GET ' + conv + '-tag/enabled-list', 'POST ' + conv, 'GET ' + conv + '/page']);
@@ -112,23 +112,23 @@ test('login uses fixed HTTPS origin, dedicated JSON fields and no prior token', 
   assert.equal(parseJSON('{"taskId":"00009"}').taskId, '00009');
 });
 
-test('no login starts no browser, browser fallback needs an explicit mode', async () => {
-  let opened = 0;
-  const r = new Runtime(
-    {
-      open: async (area) => {
-        opened++;
-        return { ready: true, area };
-      },
+test('no login returns the native sign-in instructions, and unsupported modes fail before lookup', async () => {
+  let reads = 0;
+  const runtime = new Runtime({
+    read: async () => {
+      reads++;
+      return null;
     },
-    undefined,
-    async () => null,
-  );
-  const answer = await r.call('a', 'spark_open', { area: 'canvas' });
-  assert.equal(answer.loginRequired, true);
-  assert.equal(opened, 0);
-  assert.equal((await r.call('a', 'spark_open', { mode: 'browser' })).mode, 'browser');
-  assert.equal(opened, 1);
+  });
+  await assert.rejects(runtime.call('a', 'spark_open', { mode: 'browser' }), /api/);
+  assert.equal(reads, 0);
+  for (const input of [{ area: 'canvas' }, { mode: 'api' }]) {
+    const answer = await runtime.call('a', 'spark_open', input);
+    assert.equal(answer.loginRequired, true);
+    assert.equal(answer.mode, 'api');
+    assert.match(answer.message, /scripts\/login.mjs/);
+    assert.doesNotMatch(answer.message, /browser|Chrome|网页模式/);
+  }
 });
 
 function offline() {
@@ -284,6 +284,21 @@ test('API conversation, binding and asset pagination preserve labels, IDs and pr
   assert.equal((await run('spark_asset_download', { assetKey })).bytes, 12);
   assert.doesNotMatch(JSON.stringify([assets, detail, task]), /private|test-only/);
 });
+test('a changed resolution or a different project invalidates approval before submission', async () => {
+  const { run, state } = offline();
+  const { ticket } = await run('spark_prepare', { tag, ...video, prompt: '海岸' });
+  await assert.rejects(run('spark_review', { tag, session: '样片', resolution: '480p' }), /参数/);
+  await assert.rejects(run('spark_submit', { ticket, tag, confirmSpend: true }), /无效/);
+  const review = await run('spark_review', { tag, session: '样片' });
+  const submit = { ticket: review.ticket, tag, confirmSpend: true };
+  await assert.rejects(run('spark_submit', { ...submit, tag: { primary: '其他项目' } }), /标签/);
+  await assert.rejects(run('spark_submit', submit), /无效/);
+  assert.equal(
+    state.calls.some((c) => c.method === 'POST'),
+    false,
+  );
+});
+
 test('missing parameters gate, tag recheck and single-use submission prevent duplicate fees', async () => {
   const { run, state, q } = offline();
   const args = { tag, prompt: '海岸' };
@@ -316,7 +331,7 @@ test('missing parameters gate, tag recheck and single-use submission prevent dup
 });
 const signed = (key) => mediaOrigin + '/' + key + '?Expires=4102444800&OSSAccessKeyId=example&Signature=mock';
 
-test('online by default, bypasses a blocked browser queue and refreshes without download or resubmit', async () => {
+test('online by default, bypasses a blocked shared queue and refreshes without download or resubmit', async () => {
   const { run, state, q } = offline();
   q.enqueue = () => assert.fail('must not wait for uploads');
   state.live = { videoPlayUrl: signed(receipt.ossVideoObjectKey) };

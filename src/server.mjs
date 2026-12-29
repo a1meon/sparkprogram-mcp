@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { instructions, tools } from './tools.mjs';
-import { callWorker, safeError, browserStatus } from './ipc.mjs';
+import { callWorker, safeError, workerStatus } from './ipc.mjs';
 import { plan, publicPlan, validateFiles } from './domain.mjs';
 import { health } from './doctor.mjs';
 import { withSelections } from './parameters.mjs';
@@ -36,8 +36,8 @@ for (const [tool, { description, schema, mode }] of Object.entries(tools)) {
           result = {
             ...health(),
             mcpConnected: true,
-            videoDisplay: supportsPlayer(capabilities) ? 'inline' : 'page',
-            ...(await browserStatus(client)),
+            videoDisplay: supportsPlayer(capabilities) ? 'inline' : 'unavailable',
+            ...(await workerStatus(client)),
           };
         else if (tool === 'spark_update') result = await updateInstallation(input);
         else if (tool === 'spark_plan') {
@@ -56,10 +56,7 @@ for (const [tool, { description, schema, mode }] of Object.entries(tools)) {
           result = await firstDelivery(result, (args) =>
             callWorker({ client, tool: 'spark_delivery', input: args }),
           );
-        return toolResponse(result, {
-          capabilities,
-          page: input.preview === 'page',
-        });
+        return toolResponse(result, { capabilities });
       } catch (e) {
         return { isError: true, content: [{ type: 'text', text: safeError(e) }] };
       }
