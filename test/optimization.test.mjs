@@ -375,10 +375,13 @@ test('opening a folder passes one plain argument and refuses anything that is no
     calls.push([exe, args, options.shell]);
     return { once: (event, fn) => event === 'spawn' && queueMicrotask(fn), unref() {} };
   };
-  await openFolder(dir, { platform: 'darwin', spawn });
-  assert.deepEqual(calls, [['/usr/bin/open', [dir], undefined]]);
-  await assert.rejects(openFolder(join(dir, 'missing'), { platform: 'darwin', spawn }), /已移动或删除/);
-  await assert.rejects(openFolder('https://example.com', { platform: 'darwin', spawn }), /已移动或删除/);
+  // Paths belong to the system that runs the test, so check its own launcher.
+  await openFolder(dir, { spawn });
+  const [[exe, args, shell]] = calls;
+  assert.match(exe, process.platform === 'win32' ? /\\explorer\.exe$/i : /^\/usr\/bin\/open$/);
+  assert.deepEqual([args, shell], [[dir], undefined]);
+  await assert.rejects(openFolder(join(dir, 'missing'), { spawn }), /已移动或删除/);
+  await assert.rejects(openFolder('https://example.com', { spawn }), /已移动或删除/);
   assert.equal(calls.length, 1);
 });
 test('fullscreen neither waits for nor blocks other requests from the same card', async () => {
