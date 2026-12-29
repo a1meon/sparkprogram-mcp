@@ -97,6 +97,25 @@ export async function upload(api, files, connect = storage) {
   return result;
 }
 
+export async function verifyMedia(file, kind) {
+  const info = await stat(file);
+  check(info.size > 0, '文件为空。');
+  if (kind === 'video') {
+    const handle = await open(file, 'r');
+    try {
+      const buf = Buffer.alloc(16);
+      await handle.read(buf, 0, 16, 0);
+      check(
+        /^(....ftyp|....moov|....mdat|\x1aE\xdf\xa3)/s.test(buf.toString('latin1')),
+        '视频文件头不正确。',
+      );
+    } finally {
+      await handle.close();
+    }
+  }
+  return info;
+}
+
 export async function saveMedia(api, source, label, kind = 'video') {
   check(isLocalPath(downloadDir), '下载目录必须为本机绝对路径。');
   check(source, '没有可下载的成片。');
@@ -118,21 +137,7 @@ export async function saveMedia(api, source, label, kind = 'video') {
   try {
     const { stream } = await store.getStream(key);
     await pipeline(stream, createWriteStream(temp, { flags: 'wx', mode: 0o600 }));
-    const info = await stat(temp);
-    check(info.size > 0, '文件为空。');
-    if (kind === 'video') {
-      const handle = await open(temp, 'r');
-      try {
-        const buf = Buffer.alloc(16);
-        await handle.read(buf, 0, 16, 0);
-        check(
-          /^(....ftyp|....moov|....mdat|\x1aE\xdf\xa3)/s.test(buf.toString('latin1')),
-          '视频文件头不正确。',
-        );
-      } finally {
-        await handle.close();
-      }
-    }
+    const info = await verifyMedia(temp, kind);
     try {
       await link(temp, dest);
     } catch (e) {

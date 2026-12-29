@@ -133,19 +133,24 @@
         opacity: 0;
         pointer-events: none;
       }
-      /* The dock shares the film's row. Only its list scrolls. */
-      body:has(#deck[data-panel]) {
+      /* The same track holds the whole frame, with or without a tray. */
+      body:has(#deck:not([hidden])) {
+        --stage-height: clamp(270px, calc(100vw * var(--film-scale, 0.5625)), 540px);
         display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: var(--stage-height) auto;
+      }
+      body:has(#deck[data-panel]) {
         grid-template-columns: minmax(0, 1fr) clamp(245px, 36%, 310px);
         column-gap: 10px;
-        align-items: stretch;
       }
-      body:has(#deck[data-panel]) video {
+      body:has(#deck:not([hidden])) video {
         grid-column: 1;
         grid-row: 1;
         min-width: 0;
-        min-height: 235px;
-        max-height: 420px;
+        min-height: 0;
+        max-height: none;
+        height: 100%;
       }
       #deck {
         display: contents;
@@ -217,15 +222,9 @@
       }
       video {
         object-fit: contain;
+        object-position: center;
         cursor: pointer;
         border-radius: 12px;
-      }
-      :fullscreen {
-        background: Canvas;
-        overflow-y: auto;
-      }
-      :fullscreen video {
-        max-height: calc(100vh - 190px);
       }
       #deck {
         font-size: 12px;
@@ -373,10 +372,34 @@
         unicode-bidi: plaintext;
       }
       #deck .edit {
+        position: relative;
         gap: 7px;
         margin-top: 1px;
       }
+      #deck #versions {
+        position: absolute;
+        z-index: 2;
+        bottom: calc(100% + 4px);
+        left: 0;
+        width: min(238px, 100%);
+        max-height: min(228px, var(--stage-height));
+        grid-area: auto;
+        contain: none;
+        background: Canvas;
+        border: 1px solid color-mix(in srgb, var(--ink) 10%, transparent);
+        box-shadow: 0 6px 22px #0002;
+      }
+      #deck #versions #options {
+        flex: 0 1 auto;
+      }
+      #deck #menuTitle,
+      #deck #idLabel {
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
       #deck #version {
+        max-width: min(38%, 168px);
         font-size: 11px;
         gap: 6px;
         font-weight: 550;
@@ -572,15 +595,10 @@
       #deck .find:focus-within {
         box-shadow: inset 0 0 0 1px var(--muted);
       }
-      #deck #mix,
       #deck #saveName {
         min-height: 22px;
         padding: 0 5px;
         font-size: 11px;
-      }
-      #deck #mix[aria-pressed='true'] {
-        background: var(--ink);
-        color: Canvas;
       }
       #deck #nameLine {
         color: var(--ink);
@@ -751,22 +769,54 @@
         text-overflow: ellipsis;
         white-space: nowrap;
       }
-      #deck #feedback,
-      #deck #output {
-        margin: 6px 0 2px;
+      /* Leave the host's raw-tool-output affordance its own bottom edge. */
+      #deck #feedback {
+        height: 30px;
+        border-top: 1px solid color-mix(in srgb, var(--ink) 11%, transparent);
+        margin-top: 8px;
+        padding: 4px 48px 0 1px;
         color: var(--muted);
-        font-size: 12px;
-        line-height: 17px;
-        overflow-wrap: anywhere;
+        font-size: 11px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
         user-select: text;
       }
       #deck #output {
-        color: var(--ink);
+        margin-top: 4px;
+        max-height: 34px;
+        overflow: auto;
+        overflow-wrap: anywhere;
         user-select: all;
+        font-size: 11px;
+        line-height: 16px;
       }
-      #deck #feedback:empty,
       #deck #output:empty {
         display: none;
+      }
+      #deck #exportScope {
+        background: Canvas;
+        min-height: 27px;
+        margin-bottom: 6px;
+        font-size: 12px;
+      }
+      #deck #actions:has(#sequence[hidden]) {
+        justify-content: flex-end;
+      }
+      #deck #tabs button[aria-pressed] {
+        flex: 0 1 44px;
+        min-width: 0;
+        gap: 3px;
+        padding: 0 2px;
+        font-variant-numeric: tabular-nums;
+      }
+      #deck #tabs button[aria-pressed='true'] {
+        color: var(--mark, var(--ink));
+      }
+      #deck #tabs button[aria-pressed] svg {
+        flex: 0 0 15px;
+        width: 15px;
+        height: 15px;
       }
       #deck #alert {
         padding: 10px 0;
@@ -776,31 +826,18 @@
       #deck #alert p {
         margin: 0 0 7px;
       }
-      @media (min-width: 600px) {
-        body:has(#deck[data-panel]) video {
-          align-self: start;
-        }
-      }
       @media (max-width: 599px) {
         body:has(#deck[data-panel]) {
           grid-template-columns: minmax(0, 1fr);
-          gap: 5px;
-        }
-        body:has(#deck[data-panel]) video {
-          min-height: 0;
-          max-height: 230px;
+          grid-template-rows: calc(var(--stage-height) - 158px) 158px auto;
         }
         body:has(#deck[data-panel]) #controls {
-          grid-row: 2;
-          padding-top: 0;
-        }
-        #deck .dock {
           grid-row: 3;
-          grid-column: 1;
-          height: 182px;
         }
-        #deck #versions {
-          height: 138px;
+        #deck #tray {
+          grid-column: 1;
+          grid-row: 2;
+          margin-top: 4px;
         }
         #deck #volume {
           display: none;
@@ -859,6 +896,48 @@
         }
         #deck #version {
           font-size: 10px;
+        }
+      }
+      /* Let the transport use its natural height. Give the rest to the film. */
+      body:has(#deck[data-fullscreen]:not([hidden])) {
+        height: 100vh;
+        height: 100dvh;
+        grid-template-rows: minmax(0, 1fr) auto;
+        color-scheme: dark;
+        --surface: rgba(255, 255, 255, 0.09);
+        --ink: #f4f4f5;
+        --muted: #b6b6ba;
+        --green: #74d4ad;
+        --amber: #ebba70;
+        --drop: #ed9b91;
+        color: var(--ink);
+        background: #000;
+        overflow: hidden;
+      }
+      #deck[data-fullscreen] #controls {
+        padding: 6px 12px max(8px, env(safe-area-inset-bottom));
+      }
+      #deck[data-fullscreen] #feedback {
+        height: 20px;
+        margin: 0;
+        padding: 0;
+        border: 0;
+      }
+      #deck[data-fullscreen] #feedback:empty {
+        display: none;
+      }
+      #deck[data-fullscreen] #versions {
+        max-height: min(228px, 55dvh);
+      }
+      #deck[data-fullscreen] #tray {
+        overflow-y: auto;
+      }
+      body:has(#deck[data-fullscreen]) video {
+        border-radius: 0;
+      }
+      @media (max-width: 599px) {
+        body:has(#deck[data-fullscreen][data-panel]:not([hidden])) {
+          grid-template-rows: minmax(0, 1fr) min(158px, 42dvh) auto;
         }
       }
       #quick {
@@ -934,6 +1013,24 @@
           <button id="version" aria-controls="versions" aria-expanded="false" hidden>
             <span id="vLabel"></span><span id="idLabel"></span><span class="caret" aria-hidden="true"></span>
           </button>
+          <div id="versions" class="dock" hidden>
+            <div class="line strip">
+              <span id="menuTitle">切换版本</span>
+              <button id="editName" title="编辑片段名称" aria-label="编辑片段名称"></button>
+              <button class="end" id="closeVersions" aria-label="关闭版本列表"></button>
+            </div>
+            <div class="find line" id="nameLine" hidden>
+              <input
+                id="segmentName"
+                type="text"
+                maxlength="64"
+                placeholder="项目简称＋集-场-段"
+                aria-label="项目简称和集场段编号"
+              />
+              <button id="saveName">保存</button>
+            </div>
+            <div id="options" role="group" aria-label="选择视频版本"></div>
+          </div>
           <div id="shots" role="group" aria-label="镜头播放范围" hidden>
             <button id="whole" type="button" title="从头播放整片">整片</button>
             <div id="numbers" role="group" aria-label="选择单个镜头"></div>
@@ -1000,32 +1097,13 @@
           <button id="saveNote">保存</button>
         </div>
         <div id="feedback" role="status"></div>
-        <div id="output" aria-label="保存位置"></div>
-      </div>
-      <div id="versions" class="dock" hidden>
-        <div class="line strip">
-          <span id="menuTitle">切换版本</span>
-          <button id="editName" title="编辑片段名称" aria-label="编辑片段名称"></button>
-          <button class="end" id="closeVersions" aria-label="关闭版本列表"></button>
-        </div>
-        <div class="find line" id="nameLine" hidden>
-          <input
-            id="segmentName"
-            type="text"
-            maxlength="64"
-            placeholder="项目简称＋集-场-段"
-            aria-label="项目简称和集场段编号"
-          />
-          <button id="saveName">保存</button>
-        </div>
-        <div id="options" role="group" aria-label="选择视频版本"></div>
       </div>
       <div id="tray" class="dock" hidden>
         <div id="tabs" class="line">
-          <button id="all">全部</button>
-          <button id="kept">采用</button>
-          <button id="backup">备选</button>
-          <button id="rejected">不用</button>
+          <button id="all"></button>
+          <button id="kept" data-mark="keep"></button>
+          <button id="backup" data-mark="maybe"></button>
+          <button id="rejected" data-mark="drop"></button>
           <button id="sync" class="end" aria-label="刷新版本和选片"></button>
           <button id="closeTray" aria-label="收起选片夹"></button>
         </div>
@@ -1042,21 +1120,27 @@
             autocomplete="off"
             maxlength="120"
           />
-          <button id="mix" title="选择跨段拼接来源">跨段</button>
         </div>
         <div id="rows"></div>
         <div id="actions" class="line">
           <span class="muted" id="total"></span>
           <button id="sequence" class="end">连播</button>
-          <button id="render" class="primary">导出 MP4</button>
+          <button id="render" class="primary" title="保存原片和选片索引">导出…</button>
         </div>
         <div id="alert" hidden>
+          <select id="exportScope" aria-label="选择导出范围">
+            <option value="keep">仅采用</option>
+            <option value="usable">采用和备选</option>
+            <option value="all">全部标记（含不用）</option>
+          </select>
           <p id="summary"></p>
+          <p>保存完整原片和选片索引。</p>
           <div class="line">
             <button id="cancel" class="end">取消</button>
-            <button id="confirm" class="primary">确认导出</button>
+            <button id="confirm" class="primary">选择文件夹</button>
           </div>
         </div>
+        <div id="output" aria-label="保存位置"></div>
       </div>
     </section>
     <script>
@@ -1110,7 +1194,22 @@
         });
       }
       const deck = document.querySelector('#deck');
-      const desk = deck && mountDesk(video, deck, shots, request, replaceVideo);
+      function requestMode(mode) {
+        const id = ++sequence;
+        return new Promise((resolve, reject) => {
+          const timer = setTimeout(() => {
+            requests.delete(id);
+            reject();
+          }, 4000);
+          requests.set(id, (response) => {
+            clearTimeout(timer);
+            requests.delete(id);
+            resolve(response);
+          });
+          send({ id, method: 'ui/request-display-mode', params: { mode } });
+        });
+      }
+      const desk = deck && mountDesk(video, deck, shots, request, replaceVideo, requestMode);
       const quick = document.querySelector('#quick');
       const select = document.querySelector('#chooseTake');
       const openTake = document.querySelector('#openTake');
@@ -1273,6 +1372,10 @@
       };
       const reveal = () => {
         if (!ready || !video.hasAttribute('src')) return;
+        if (video.style && !video.style.aspectRatio && video.videoWidth && video.videoHeight) {
+          video.style.aspectRatio = video.videoWidth + ' / ' + video.videoHeight;
+          document.body.style?.setProperty('--film-scale', String(video.videoHeight / video.videoWidth));
+        }
         video.tabIndex = 0;
         card.hidden = true;
         shots.open(plan?.shotStarts, plan?.shotCount, review);
@@ -1289,9 +1392,13 @@
         });
       }
       listen(video);
+      let lastHeight;
       const resize = () => {
-        if (ready)
-          send({ method: 'ui/notifications/size-changed', params: { height: document.body.offsetHeight } });
+        if (!ready || document.fullscreenElement || deck?.dataset?.fullscreen) return;
+        const height = document.body.offsetHeight;
+        if (!height || height === lastHeight) return;
+        lastHeight = height;
+        send({ method: 'ui/notifications/size-changed', params: { height } });
       };
       new ResizeObserver(resize).observe(document.body);
       window.addEventListener('message', ({ source, data }) => {
@@ -1299,11 +1406,16 @@
         if (!ready && data.id === 1 && data.result?.protocolVersion === '2026-01-26') {
           ready = true;
           canFollow = !!data.result.hostCapabilities?.serverTools;
+          desk?.screen(data.result.hostContext);
           send({ method: 'ui/notifications/initialized', params: {} });
           resize();
           return;
         }
         if (!ready) return;
+        if (data.method === 'ui/notifications/host-context-changed') {
+          desk?.screen(data.params);
+          return;
+        }
         if (!data.method && requests.has(data.id)) return requests.get(data.id)(data.result);
         if (data.method === 'ping' || data.method === 'ui/resource-teardown') {
           if (data.method === 'ui/resource-teardown') {
@@ -1455,7 +1567,7 @@
         method: 'ui/initialize',
         params: {
           protocolVersion: '2026-01-26',
-          appInfo: { name: 'sparkprogram-player', version: '4.0.0' },
+          appInfo: { name: 'sparkprogram-player', version: '5.0.0' },
           appCapabilities: {},
         },
       });

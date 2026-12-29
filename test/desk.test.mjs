@@ -42,14 +42,16 @@ function fixture(
     recent = [],
     start = takes[0],
     catalog = [],
-    outside = [],
+    nativeFull = false,
+    hostContext,
   } = {},
 ) {
   const html = playerDocument(),
     nodes = {},
     events = {},
     requests = [];
-  const videos = [];
+  const videos = [],
+    messages = [];
   function videoElement(el) {
     return Object.assign(el, {
       videoWidth: 1280,
@@ -76,6 +78,20 @@ function fixture(
     });
   }
   const doc = {
+    fullscreenEnabled: nativeFull,
+    addEventListener: (k, fn) => {
+      events[k] = fn;
+    },
+    documentElement: {
+      async requestFullscreen() {
+        doc.fullscreenElement = this;
+        events.fullscreenchange();
+      },
+    },
+    async exitFullscreen() {
+      doc.fullscreenElement = null;
+      events.fullscreenchange();
+    },
     createElement(tag) {
       const handlers = {};
       const el = {
@@ -127,7 +143,14 @@ function fixture(
       return this.createElement(tag);
     },
     querySelector: (s) => nodes[s.replace(/^#/, '')],
-    body: { offsetHeight: 200 },
+    body: {
+      offsetHeight: 200,
+      style: {
+        setProperty(name, value) {
+          this[name] = value;
+        },
+      },
+    },
   };
   for (const [, tag, id, rest] of html.matchAll(/<(\w+)\b[^>]*?\sid="(\w+)"([^>]*)>/g)) {
     assert.ok(!nodes[id]);
@@ -140,6 +163,9 @@ function fixture(
   const receive = (data) => events.message({ source: parent, data: { jsonrpc: '2.0', ...data } });
   const parent = {
     postMessage: (m) => {
+      messages.push(m);
+      if (m.method === 'ui/request-display-mode')
+        return queueMicrotask(() => receive({ id: m.id, result: { mode: m.params.mode } }));
       if (m.method !== 'tools/call') return;
       const { name, arguments: args } = m.params;
       const a = tools[name].schema.parse(args);
@@ -148,20 +174,7 @@ function fixture(
       let data;
       if (name === 'spark_cut_list')
         data = {
-          items: a.includeTasks?.includes('80') ? [...items, ...outside] : items,
-          ...(a.includeTasks?.includes('80') ? { includeTasks: ['10', '80'] } : {}),
-          ...(a.listGroups
-            ? {
-                groups: [
-                  {
-                    taskId: '80',
-                    count: outside.length,
-                    paragraphId: 'SD-D40000',
-                    selected: !!a.includeTasks?.includes('80'),
-                  },
-                ],
-              }
-            : {}),
+          items,
           takes: linked ? takes : [],
           catalog,
           recent,
@@ -186,7 +199,7 @@ function fixture(
       } else if (name === 'spark_cut_export') {
         assert.equal(a.revision, token());
         assert.equal(a.confirmExport, true);
-        data = { message: '已保存', path: '/fake/movie.mp4', done: true };
+        data = { message: '已保存原片和索引', path: '/fake/SparkAI-test', done: true };
       } else assert.fail(name);
       queueMicrotask(() => receive({ id: m.id, result: { structuredContent: data } }));
     },
@@ -196,6 +209,9 @@ function fixture(
     window: { parent, addEventListener: (k, v) => (events[k] = v) },
     URL,
     ResizeObserver: class {
+      constructor(fn) {
+        events.resize = fn;
+      }
       observe() {}
     },
     setTimeout,
@@ -205,13 +221,159 @@ function fixture(
   });
   receive({
     id: 1,
-    result: { protocolVersion: '2026-01-26', hostCapabilities: bridge ? { serverTools: {} } : {} },
+    result: {
+      protocolVersion: '2026-01-26',
+      hostContext,
+      hostCapabilities: bridge ? { serverTools: {} } : {},
+    },
   });
   receive({ method: 'ui/notifications/tool-result', params: result(start) });
   video.emit('loadeddata');
   video.emit('canplay');
-  return { n: nodes, video, newest: () => videos.at(-1), requests, items: () => items, receive };
+  return {
+    n: nodes,
+    video,
+    messages,
+    events,
+    newest: () => videos.at(-1),
+    requests,
+    items: () => items,
+    receive,
+  };
 }
+test('native and client fullscreen use the available space and never send fullscreen height back to the conversation', async () => {
+  const html = playerDocument();
+  assert.doesNotMatch(html, /100vh - 190px/);
+  assert.match(html, /grid-template-rows:\s*minmax\(0,\s*1fr\) auto/);
+  assert.match(html, /object-position:\s*center/);
+  for (const nativeFull of [true, false]) {
+    const hostContext = nativeFull
+      ? {}
+      : { availableDisplayModes: ['inline', 'fullscreen'], displayMode: 'inline' };
+    const { n, video, events, messages, receive } = fixture(true, { nativeFull, hostContext });
+    await flush();
+    n.library.click();
+    await flush();
+    n.numbers.children[1].click();
+    assert.equal(n.full.hidden, false);
+    const body = n.deck.ownerDocument.body;
+    const sizes = () =>
+      messages.filter((m) => m.method === 'ui/notifications/size-changed').map((m) => m.params.height);
+    n.full.click();
+    await flush();
+    assert.equal(n.deck.dataset.fullscreen, 'true');
+    assert.equal(n.full.title, '退出全屏');
+    body.offsetHeight = 1080;
+    events.resize();
+    assert.ok(!sizes().includes(1080));
+    body.offsetHeight = 200;
+    n.full.click();
+    await flush();
+    events.resize();
+    assert.equal(n.deck.dataset.fullscreen, undefined);
+    assert.equal(n.full.title, '全屏');
+    assert.equal(n.tray.hidden, false);
+    assert.equal(n.numbers.children[1]['aria-pressed'], 'true');
+    assert.equal(n.video, video);
+    assert.equal(sizes().at(-1), 200);
+    if (!nativeFull) {
+      assert.deepEqual(
+        messages.filter((m) => m.method === 'ui/request-display-mode').map((m) => m.params.mode),
+        ['fullscreen', 'inline'],
+      );
+      for (const displayMode of ['fullscreen', 'inline']) {
+        receive({ method: 'ui/notifications/host-context-changed', params: { displayMode } });
+        assert.equal(n.deck.dataset.fullscreen, displayMode === 'fullscreen' ? 'true' : undefined);
+      }
+    }
+  }
+});
+test('unlabelled clips and model endpoints never expose internal IDs in the controls', async () => {
+  const start = { taskId: '9573928743', model: 'ep-123-xyz', source: 'session', resolution: '480p' };
+  const { n } = fixture(true, { linked: false, start });
+  await flush();
+  n.keep.click();
+  await flush();
+  n.library.click();
+  await flush();
+  n.version.click();
+  const fields = [n.spec, n.version, n.idLabel, n.options.children[0], n.rows.children[0].children[1]];
+  for (const el of fields)
+    assert.doesNotMatch(
+      [el.textContent, el.title, el['aria-label'], ...el.children.map((c) => c.textContent)].join(' '),
+      /任务|928743|ep-123/,
+    );
+  assert.match(n.spec.textContent, /480p/);
+});
+test('the version menu never opens the tray, changes its state or resizes the film for a new aspect ratio', async () => {
+  const { n, newest } = fixture();
+  await flush();
+  const body = n.deck.ownerDocument.body;
+  n.version.click();
+  assert.equal(n.deck.dataset.panel, undefined);
+  assert.equal(n.tray.hidden, true);
+  assert.equal(n.versions.hidden, false);
+  assert.equal(n.library['aria-expanded'], 'false');
+  n.closeVersions.click();
+  assert.equal(n.tray.hidden, true);
+  n.library.click();
+  await flush();
+  n.backup.click();
+  n.version.click();
+  assert.equal(n.tray.hidden, false);
+  assert.equal(n.deck.dataset.panel, 'tray');
+  assert.equal(n.version['aria-expanded'], 'true');
+  chooseVersion(n, '11');
+  await flush();
+  newest().videoWidth = 720;
+  newest().videoHeight = 1280;
+  newest().emit('loadeddata');
+  await flush();
+  assert.equal(n.versions.hidden, true);
+  assert.equal(n.tray.hidden, false);
+  assert.equal(n.backup['aria-pressed'], 'true');
+  n.library.click();
+  assert.equal(n.deck.dataset.panel, undefined);
+  assert.equal(Number(body.style['--film-scale']), 720 / 1280);
+  const html = playerDocument();
+  assert.match(html, /grid-template-rows:\s*var\(--stage-height\) auto/);
+  assert.match(html, /#deck #feedback\s*\{[^}]*height:\s*3\dpx;[^}]*border-top:/);
+  assert.doesNotMatch(html, /#deck #feedback:empty|导出 MP4/);
+});
+test('export panel counts marks independently from playback and requires a deliberate choice', async () => {
+  const initial = ['keep', 'keep', 'maybe', 'drop'].map((decision, i) => ({
+    taskId: i < 2 ? '10' : '11',
+    source: 'session',
+    shot: i || 'whole',
+    decision,
+    start: 0,
+    end: i ? 2 : 6,
+    note: '',
+  }));
+  const { n, requests } = fixture(true, { initial });
+  await flush();
+  n.library.click();
+  await flush();
+  n.render.click();
+  assert.equal(n.exportScope.value, 'keep');
+  assert.match(n.summary.textContent, /1 条原片.*2 条标记/);
+  n.cancel.click();
+  n.backup.click();
+  assert.equal(n.actions.hidden, false);
+  n.render.click();
+  assert.equal(n.exportScope.value, 'usable');
+  assert.match(n.summary.textContent, /2 条原片.*3 条标记/);
+  n.exportScope.value = 'all';
+  n.exportScope.onchange();
+  assert.match(n.summary.textContent, /2 条原片.*4 条标记/);
+  assert.ok(!requests.some((q) => q.name === 'spark_cut_export'));
+  n.confirm.click();
+  await flush();
+  assert.deepEqual(
+    requests.filter((q) => q.name === 'spark_cut_export').map((q) => q.a.selection),
+    ['all'],
+  );
+});
 test('automatic detection saves once and a new card restores every number with no second video stream', async () => {
   const config = { timelines: new Map(), start: { ...takes[0], scan: true } };
   const first = fixture(true, config);
@@ -304,47 +466,29 @@ test('tray switches only the video after the next frame loads and preserves rows
   n.toggle.click();
   assert.equal(target.paused, true);
 });
-test('only an explicit mix adds another selection to the player and export scope, then local restores the original', async () => {
-  const outside = [
-    {
-      taskId: '80',
-      source: 'session',
-      paragraphId: 'SD-D40000',
-      shot: 'whole',
-      start: 0,
-      end: 6,
-      decision: 'keep',
-      note: '',
-    },
-  ];
-  const { n, requests } = fixture(true, { outside });
+test('tray has just segment-local icon filters, with counts, titles and screen reader names', async () => {
+  const { n, requests } = fixture();
+  await flush();
+  n.keep.click();
   await flush();
   n.library.click();
   await flush();
-  assert.equal(n.trayCount.textContent, '');
-  assert.equal(n.actions.hidden, true);
+  assert.equal(n.mix, undefined);
   assert.ok(requests.every((q) => !q.a.includeTasks && !q.a.listGroups));
-  n.mix.click();
-  await flush();
-  assert.equal(n.deck.dataset.panel, 'mix');
-  assert.equal(n.options.children.length, 2);
-  n.options.children[1].click();
-  await flush();
-  assert.equal(n.deck.dataset.panel, 'tray');
-  assert.equal(n.trayCount.textContent, '1');
-  assert.equal(n.mix.textContent, '跨段 2');
-  n.render.click();
-  n.confirm.click();
-  await flush();
-  const exp = requests.find((r) => r.name === 'spark_cut_export');
-  assert.deepEqual(exp.a.includeTasks, ['10', '80']);
-  n.mix.click();
-  await flush();
-  n.options.children[0].click();
-  await flush();
-  assert.equal(n.actions.hidden, true);
-  assert.equal(n.trayCount.textContent, '');
-  assert.equal(requests.at(-1).a.includeTasks, undefined);
+  for (const [id, label, count] of [
+    ['all', '全部', 1],
+    ['kept', '采用', 1],
+    ['backup', '备选', 0],
+    ['rejected', '不用', 0],
+  ]) {
+    const button = n[id];
+    assert.equal(button.children[0].tag, 'svg');
+    assert.equal(button.children[1].textContent, String(count));
+    assert.equal(button.title, label);
+    assert.equal(button['aria-label'], label + '，' + count + ' 条');
+    button.click();
+    assert.equal(button['aria-pressed'], 'true');
+  }
 });
 test('compact controls search all decisions by recovered ID or version without changing the active video', async () => {
   const initial = takes.map(({ taskId, source }, i) => ({
@@ -523,7 +667,7 @@ test('the default whole take has its own decision, note, search result and playb
   n.version.click();
   assert.match(n.total.textContent, /1 条整片.*6\.0 秒/);
   n.render.click();
-  assert.match(n.summary.textContent, /1 条整片.*6\.0 秒/);
+  assert.match(n.summary.textContent, /1 条原片.*2 条标记/);
   n.sequence.click();
   assert.equal(video.loop, false);
   video.currentTime = 6;
@@ -651,11 +795,11 @@ test('the actual embedded player compares a shot, saves three decisions, reorder
   assert.equal(video.paused, true);
   assert.ok(!requests.some((q) => q.name === 'spark_cut_export'));
   n.render.click();
-  assert.match(n.summary.textContent, /2 镜/);
+  assert.match(n.summary.textContent, /2 条原片.*2 条标记/);
   assert.ok(!requests.some((q) => q.name === 'spark_cut_export'));
   n.confirm.click();
   await flush();
-  assert.equal(n.output.textContent, '/fake/movie.mp4');
+  assert.equal(n.output.textContent, '/fake/SparkAI-test');
   assert.equal(requests.filter((q) => q.name === 'spark_cut_export').length, 1);
   assert.ok(requests.every((q) => q.name.startsWith('spark_cut_')));
   receive({ method: 'ui/resource-teardown', id: 100 });

@@ -1,6 +1,6 @@
 # SparkAI 网站请求与返回字段
 
-**SparkProgram MCP 0.12.0 仅通过接口访问 SparkAI。** 登录使用本机独立窗口，生成、进度查询和画布读写直接请求服务端，不启动浏览器。工具列表及参数示例见 [README](https://github.com/a1meon/sparkprogram-mcp#readme)。
+**SparkProgram MCP 0.13.0 仅通过接口访问 SparkAI。** 登录使用本机独立窗口，生成、进度查询和画布读写直接请求服务端，不启动浏览器。工具列表及参数示例见 [README](https://github.com/a1meon/sparkprogram-mcp#readme)。
 
 ## MCP 常用操作与接口
 
@@ -18,7 +18,9 @@
 
 生成时只有 `spark_submit` 绑定状态卡。`spark_delivery` 不绑定界面。卡片与智能体共用后台任务。支持工具回调的卡片以 `watchState` 订阅状态变化，未完成时返回 `state`、`updatedAt` 和可选的 `paragraphId`。智能体等待时不传 `watchState`。回执为 `display: "original_card"` 时由原卡播放。未检测到原卡连接时，智能体收到 `replay_required`，可用同一回执调用一次 `spark_replay`。这只读取本机回执，无需重新提交。
 
-播放器专用的七个工具声明 `visibility: ["app"]`，均不绑定新视图。默认按当前任务所属段落和修订关系隔离。点「跨段」才通过 `listGroups` 读取可选段落摘要，点选的额外来源用 `includeTasks` 传递。读取、编辑和导出都由服务端核对任务范围，清单版本号也按范围计算。
+播放器专用的七个工具声明 `visibility: ["app"]`，均不绑定新视图。每个选片夹只收纳同一段落及其修订版。读取、编辑和导出都由服务端核对任务范围，清单版本号也按范围计算。
+
+客户端声明支持全屏时，播放器按 [MCP Apps 显示模式协议](https://apps.extensions.modelcontextprotocol.io/api/classes/app.App.html#requestdisplaymode) 请求切换并监听客户端的模式变化。未声明时使用可用的原生全屏。全屏期间暂停向对话发送卡片高度。
 
 | 本机工具 | 作用 |
 | --- | --- |
@@ -27,10 +29,10 @@
 | `spark_cut_timeline` | 按 `key` 核对账号、空间及任务，单独保存 `timeline` 的任务 ID、时长、镜头起点、估算切点与手动校准标志，不改变选片版本。 |
 | `spark_cut_name` | 按任务与 `key` 验证当前账号和空间后保存本段 `segmentName`。使用项目简称加集、场、段编号。播放器按生成版次和镜头号补齐名称。准备视频草稿时也可传此字段，只有提交成功后才在本机记录，不进入 SparkAI 请求。 |
 | `spark_cut_edit` | 按 `revision` 保存顺序、起止秒、备注和 `keep`、`maybe`、`drop` 三档。整片使用 `shot: "whole"`，单镜用从 1 开始的序号。旧卡片可带 `baseItems` 合并无冲突的单项变更。 |
-| `spark_cut_export` | 需 `confirmExport: true` 和匹配的清单版本。整片采用时跳过同一任务下另行采用的单镜。核对任务并从站点签发的地址暂存视频，返回 `jobId`。 |
-| `spark_cut_status` | 读取本机导出进度。成功返回本机文件路径、字节数、时长与镜头数量。 |
+| `spark_cut_export` | 需本段 `taskId`、`confirmExport: true` 和匹配的 `revision`。`selection` 为 `keep`（默认，仅采用）、`usable`（采用和备选）或 `all`（含不用）。返回 `jobId`。目录只由本机选择框提供。按版本保存完整视频，按标记生成 CSV / JSON 索引，整片与单镜分别记录。 |
+| `spark_cut_status` | 按 `jobId` 读取进度。成功返回 `path`（目录）、`bytes`（原片总字节数）、`files`（原片数）与 `entries`（标记数）。取消选择返回 `cancelled: true`。 |
 
-切换时，播放器并行读取该任务的本机切点和新视频，指定单镜时先定位到保存的起点。新画面就绪后只替换视频元素，保留选片夹和播放设置，失败时保留原片。选片和导出不会触发生成、画布写入或素材上传。操作通过播放器按钮完成，支持范围和编码器要求见 [README](../README.md)。
+切换时，播放器并行读取该任务的本机切点和新视频，指定单镜时先定位到保存的起点。新画面就绪后只替换视频元素，保留选片夹和播放设置，失败时保留原片。选片和导出不会触发生成、画布写入或素材上传。操作通过播放器按钮完成，导出范围和索引字段见 [README](../README.md)。
 
 ## 导演 Skill 与 MCP 参数
 

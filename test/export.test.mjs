@@ -1,138 +1,159 @@
 import { test } from 'node:test';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
-import { mkdtemp, rm, readdir, stat } from 'node:fs/promises';
+import { join, dirname } from 'node:path';
+import { mkdtemp, rm, readdir, readFile, writeFile, realpath } from 'node:fs/promises';
 import assert from 'node:assert/strict';
-import { exportCuts, approved, encoder, probe, stageVideo } from '../src/export.mjs';
+import { exportOriginals, chooseDirectory } from '../src/export.mjs';
+import { selectedClips, exportMarks } from '../src/shot-controls.mjs';
 import { mediaOrigin } from '../src/playback.mjs';
 
-test('staging accepts only scoped URLs, follows no redirects, and uses no session credentials', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'spark-stage-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  const read = async (url, options) => {
-    assert.equal(options.redirect, 'error');
-    assert.equal(options.credentials, 'omit');
-    assert.equal(options.headers, undefined);
-    return new Response('fixture');
-  };
-  const path = await stageVideo(
-    mediaOrigin + '/a.mp4?Expires=4102444800&Signature=fake&OSSAccessKeyId=test',
-    dir,
-    read,
-  );
-  assert.equal((await stat(path)).size, 7);
-  await assert.rejects(stageVideo('https://example.com', dir, read), /链接/);
-});
-const choices = [
-  { taskId: '1', decision: 'keep', start: 0.2, end: 0.8 },
-  { taskId: '2', decision: 'drop', start: 0, end: 1 },
-  { taskId: '3', decision: 'maybe', start: 0, end: 1 },
-  { taskId: '4', decision: 'keep', start: 0, end: 0.5 },
-  { taskId: '1', decision: 'keep', start: 0.1, end: 0.5 },
+const base = {
+  taskId: '1',
+  source: 'session',
+  start: 0,
+  end: 6,
+  decision: 'keep',
+  shot: 'whole',
+  note: '整片',
+};
+const marks = [
+  { ...base, shot: 1, start: 0.185, end: 2.548, note: '=SUM(2,3)' },
+  { ...base, taskId: '2', source: 'canvas', shot: 3, start: 3.004, note: '保留"表情", 注意动作' },
+  base,
+  { ...base, taskId: '2', source: 'canvas', shot: 2, decision: 'maybe', note: '备选' },
+  { ...base, taskId: '3', decision: 'drop' },
 ];
-test('only an approved whole take covers individual shots of the same task', () => {
-  const whole = { taskId: '1', decision: 'keep', shot: 'whole', start: 0, end: 1 };
-  assert.deepEqual(approved([...choices, whole]), [choices[3], whole]);
-  assert.deepEqual(approved([{ ...whole, decision: 'maybe' }, ...choices]), approved(choices));
+const catalog = ['1', '2'].map((taskId, i) => ({
+  taskId,
+  paragraphId: 'SD-A0000' + i,
+  version: i + 1,
+  segmentName: '示例8-5-1',
+  private: 'never include',
+}));
+const url = (id) => mediaOrigin + '/' + id + '.mp4?Expires=4102444800&Signature=fake&OSSAccessKeyId=test';
+const bytes = Buffer.from('0000ftypisom0000whole-original-unchanged');
+async function folder(t) {
+  const dir = await mkdtemp(join(tmpdir(), 'spark-index-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  return realpath(dir);
+}
+test('sequence deduplication does not remove any marked shot from the index', () => {
+  assert.deepEqual(selectedClips(marks), [marks[1], base]);
+  assert.deepEqual(exportMarks(marks, 'keep'), marks.slice(0, 3));
+  assert.deepEqual(exportMarks(marks, 'usable'), marks.slice(0, 4));
+  assert.deepEqual(exportMarks(marks, 'all'), marks);
 });
-test('only approved ranges are eligible, in exact edit order', () => {
-  assert.deepEqual(
-    approved(choices).map((i) => i.taskId),
-    ['1', '4', '1'],
-  );
-  assert.throws(() => approved([]), /采用/);
-});
-test(
-  'offline MP4 edit preserves color order and audio, pads silent portrait clips, and cleans staging',
-  { timeout: 100000 },
-  async (t) => {
-    const enc = await encoder().catch(() => null);
-    if (!enc) return t.skip('needs FFmpeg with an H.264 encoder');
-    const dir = await mkdtemp(join(tmpdir(), 'spark-video-'));
-    t.after(() => rm(dir, { recursive: true, force: true }));
-    const exec = (args) =>
-      execFileSync(enc.exe, ['-loglevel', 'error', '-nostdin', ...args], { windowsHide: true });
-    const loaded = [];
-    const source = async (item, work) => {
-      loaded.push(item.taskId);
-      const file = join(work, item.taskId + '.mp4');
-      const red = item.taskId === '1';
-      exec([
-        '-f',
-        'lavfi',
-        '-i',
-        'color=c=' + (red ? 'red:s=320x240' : 'blue:s=240x320') + ':r=30',
-        ...(red ? ['-f', 'lavfi', '-i', 'sine=f=360'] : []),
-        '-t',
-        '1',
-        ...enc.codec,
-        '-pix_fmt',
-        'yuv420p',
-        '-c:a',
-        'aac',
-        file,
-      ]);
-      return file;
-    };
-    const output = await exportCuts(choices, { dir, source, enc });
-    assert.equal(output.count, 3);
-    assert.deepEqual(loaded, ['1', '4']);
-    assert.equal((await readdir(dir)).length, 1);
-    assert.ok((await stat(output.path)).size > 100);
-    const meta = await probe(enc.exe, output.path);
-    assert.equal(meta.audio, true);
-    assert.equal(meta.width, 320);
-    assert.equal(meta.height, 240);
-    assert.ok(Math.abs(meta.duration - 1.5) < 0.1);
-    const { spawnSync } = await import('node:child_process');
-    for (const [at, red] of [
-      [0.3, true],
-      [0.8, false],
-      [1.3, true],
-    ]) {
-      const { stderr } = spawnSync(
-        enc.exe,
-        [
-          '-hide_banner',
-          '-ss',
-          String(at),
-          '-i',
-          output.path,
-          '-frames:v',
-          '1',
-          '-vf',
-          'crop=16:16,showinfo',
-          '-f',
-          'null',
-          '-',
-        ],
-        { encoding: 'utf8', windowsHide: true },
-      );
-      const mean = stderr.match(/mean:\[\d+\s+(\d+)\s+(\d+)\]/);
-      assert.ok(mean);
-      assert.equal(Number(mean[2]) > Number(mean[1]), red);
-    }
-    await assert.rejects(
-      exportCuts(choices, {
-        dir,
-        source: async () => {
-          throw Error('missing');
-        },
-        enc,
-      }),
-      /missing/,
-    );
-    assert.equal((await readdir(dir)).length, 1);
-    const seven = await exportCuts([...choices, ...choices, choices[0]], { dir, source, enc });
-    assert.equal(seven.count, 7);
-    assert.ok(Math.abs(seven.duration - 3.6) < 0.16);
-    const mixed = await exportCuts([{ ...choices[0], shot: 'whole', start: 0, end: 1 }, ...choices], {
-      dir,
-      source,
-      enc,
+test('one complete source per version, relative index entries for each mark, no credentials', async (t) => {
+  const dir = await folder(t);
+  const calls = [],
+    reads = [];
+  const run = () =>
+    exportOriginals(exportMarks(marks, 'usable'), {
+      catalog,
+      pick: async () => dir,
+      source: async (v) => {
+        calls.push([v.taskId, v.paragraphId, v.source]);
+        return url(v.taskId);
+      },
+      read: async (link, options) => {
+        assert.equal(options.redirect, 'error');
+        assert.equal(options.credentials, 'omit');
+        assert.equal(options.headers, undefined);
+        reads.push(link);
+        return new Response(bytes);
+      },
     });
-    assert.equal(mixed.count, 2);
-    assert.ok(Math.abs(mixed.duration - 1.5) < 0.1);
-  },
-);
+  const { path, files, entries } = await run();
+  assert.equal(dirname(path), dir);
+  assert.equal(files, 2);
+  assert.equal(entries, 4);
+  assert.deepEqual(calls, [
+    ['1', 'SD-A00000', 'session'],
+    ['2', 'SD-A00001', 'canvas'],
+  ]);
+  assert.deepEqual(reads, [url('1'), url('2')]);
+  const names = ['示例8-5-1-1-整片.mp4', '示例8-5-1-2-整片.mp4'];
+  assert.deepEqual((await readdir(path)).sort(), [...names, '选片索引.json', '选片索引.csv'].sort());
+  for (const file of names) assert.deepEqual(await readFile(join(path, file)), bytes);
+  const json = await readFile(join(path, '选片索引.json'), 'utf8');
+  const csv = await readFile(join(path, '选片索引.csv'), 'utf8');
+  assert.doesNotMatch(json + csv, /http|Signature|OSSAccessKeyId|never include|spark-index-/);
+  const rows = JSON.parse(json).clips;
+  assert.deepEqual(
+    rows.map((v) => v.name),
+    ['示例8-5-1-1-01', '示例8-5-1-2-03', '示例8-5-1-1-整片', '示例8-5-1-2-02'],
+  );
+  assert.deepEqual(
+    rows.map((v) => v.file),
+    [names[0], names[1], names[0], names[1]],
+  );
+  assert.equal(rows[0].startSeconds, 0.185);
+  assert.equal(rows[0].endSeconds, 2.548);
+  assert.equal(rows[1].paragraphId, 'SD-A00001');
+  assert.equal(rows[1].version, 2);
+  assert.equal(rows[1].source, 'canvas');
+  assert.equal(rows[3].decision, 'maybe');
+  assert.equal(rows[0].note, marks[0].note);
+  assert.ok(csv.startsWith('\uFEFF'));
+  assert.match(csv, /00:00:02\.548/);
+  assert.match(csv, /"'=SUM\(2,3\)"/);
+  assert.match(csv, /保留""表情""/);
+  assert.match(csv, /备选/);
+  assert.notEqual((await run()).path, path);
+});
+test('cancel, invalid path or no selection never read a source', async () => {
+  const source = () => assert.fail('unexpected source request');
+  assert.equal((await exportOriginals([base], { source, pick: async () => null })).cancelled, true);
+  await assert.rejects(exportOriginals([base], { source, pick: async () => './relative' }), /文件夹/);
+  await assert.rejects(exportOriginals([], { source, pick: () => assert.fail('unexpected picker') }), /采用/);
+});
+test('failed or incomplete sources leave no partial export or change to existing files', async (t) => {
+  const dir = await folder(t);
+  await writeFile(join(dir, '保留.txt'), 'existing');
+  for (const bad of [
+    () => new Response(bytes, { status: 206 }),
+    () => new Response('wrong'),
+    () => new Response(bytes, { headers: { 'Content-Length': '9999' } }),
+  ]) {
+    await assert.rejects(
+      exportOriginals(marks, {
+        pick: async () => dir,
+        source: (v) => url(v.taskId),
+        read: async (link) => (link === url('1') ? new Response(bytes) : bad()),
+      }),
+    );
+    assert.deepEqual(await readdir(dir), ['保留.txt']);
+  }
+  await assert.rejects(
+    exportOriginals([base], {
+      pick: async () => dir,
+      source: () => 'https://example.com/video.mp4',
+      read: () => assert.fail('foreign link'),
+    }),
+    /链接/,
+  );
+  assert.deepEqual(await readdir(dir), ['保留.txt']);
+});
+test('native pickers use static commands and cancellation does not fall back to Downloads', async () => {
+  for (const platform of ['darwin', 'win32']) {
+    const expected = platform === 'win32' ? 'C:\\样片 目录' : '/tmp/样片 目录/';
+    const execute = async (exe, args, opts) => {
+      assert.equal(opts.windowsHide, true);
+      if (platform === 'win32') {
+        assert.match(exe, /powershell\.exe$/i);
+        assert.ok(args.includes('-STA'));
+        assert.match(args.at(-1), /FolderBrowserDialog/);
+      } else {
+        assert.equal(exe, '/usr/bin/osascript');
+        assert.match(args.at(-1), /choose folder/);
+      }
+      assert.ok(!args.join(' ').includes(expected));
+      return { stdout: expected + '\r\n' };
+    };
+    assert.equal(await chooseDirectory({ platform, execute, systemRoot: 'C:\\Windows' }), expected);
+    assert.equal(
+      await chooseDirectory({ platform, execute: async () => ({ stdout: '\n' }), systemRoot: 'C:\\Windows' }),
+      null,
+    );
+  }
+});

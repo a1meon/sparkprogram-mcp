@@ -6,6 +6,7 @@ import { check, hash } from './domain.mjs';
 import { system } from './platform.mjs';
 import { lookupParagraph } from './paragraphs.mjs';
 import { pollTask, taskState } from './api-history.mjs';
+import { exportMarks } from './shot-controls.mjs';
 import { previewTask, recentPreviews } from './playback.mjs';
 
 const pid = z.string().regex(/^SD-[A-Z0-9]{6}$/);
@@ -136,17 +137,12 @@ async function versions(store, session, { links, items }, a, recent) {
     }
   }
   const idOf = (v) => byTask.get(v.taskId) ?? v.paragraphId;
-  const sources = [a, ...(a.includeTasks ?? []).map((taskId) => ({ taskId }))];
-  if (a.listGroups) sources.push(...items);
-  const wanted = new Set(sources.map(idOf).filter(Boolean));
+  const wanted = idOf(a);
   const order = new Map(links.map((v, i) => [v.taskId, i]));
-  const records = new Map(),
-    seen = new Set();
-  for (const key of wanted) {
-    if (seen.has(key)) continue;
-    const family = new Set([key]);
+  const records = new Map();
+  if (wanted) {
+    const family = new Set([wanted]);
     for (const p of family) {
-      seen.add(p);
       for (const next of tags.get(p) ?? []) family.add(next);
     }
     const scopes = new Map();
@@ -182,31 +178,10 @@ async function versions(store, session, { links, items }, a, recent) {
     (!a.taskId && [...records.values()].reverse().find((r) => r.take.paragraphId === a.paragraphId));
   const root = (id) => records.get(id)?.group[0].taskId ?? id;
   const anchor = a.taskId || active?.take.taskId;
-  const scope = [...new Set([anchor, ...(a.includeTasks ?? [])].filter(Boolean).map(root))].sort();
-  const membership = new Set(scope);
-  const accepts = (v) => membership.has(root(v.taskId));
-  const groups = new Map();
-  if (a.listGroups) {
-    for (const v of items) {
-      const id = root(v.taskId);
-      if (!groups.has(id))
-        groups.set(id, {
-          taskId: id,
-          paragraphId: records.get(id)?.take.paragraphId ?? byTask.get(id),
-          count: 0,
-          current: id === root(anchor),
-          selected: membership.has(id),
-        });
-      groups.get(id).count++;
-    }
-  }
-  const names = new Map();
-  for (const id of new Set([...scope, ...groups.keys()])) {
-    const code = await readPrivate(nameFile(store, session, id), segmentName);
-    if (code) names.set(id, code);
-  }
-  for (const group of groups.values()) group.segmentName = names.get(group.taskId);
-  for (const take of active?.group ?? []) take.segmentName = names.get(root(take.taskId));
+  const scope = anchor ? [root(anchor)] : [];
+  const accepts = (v) => !!anchor && root(v.taskId) === scope[0];
+  const code = anchor ? await readPrivate(nameFile(store, session, scope[0]), segmentName) : undefined;
+  for (const take of active?.group ?? []) take.segmentName = code;
   const catalog = [];
   for (const id of new Set([...items, ...recent].map((v) => v.taskId))) {
     const take = records.get(id)?.take;
@@ -216,16 +191,15 @@ async function versions(store, session, { links, items }, a, recent) {
         source: take.source,
         paragraphId: take.paragraphId,
         version: take.version,
-        segmentName: names.get(root(id)),
+        segmentName: code,
         shotCount: take.shotCount,
       });
   }
-  const sourcesById = new Map([...items, ...recent].map((v) => [v.taskId, v.source]));
-  for (const [id, code] of names) {
-    if (membership.has(id) && !records.has(id))
-      catalog.push({ taskId: id, segmentName: code, version: 1, source: sourcesById.get(id) });
+  if (code && !active) {
+    const source = [...items, ...recent].find((v) => v.taskId === anchor)?.source;
+    catalog.push({ taskId: anchor, segmentName: code, version: 1, source });
   }
-  return { takes: active?.group ?? [], catalog, scope, accepts, groups: [...groups.values()] };
+  return { takes: active?.group ?? [], catalog, scope, accepts };
 }
 export async function saveSegmentName(store, session, id, code, replace = false) {
   const { data } = await read(store, session);
@@ -257,7 +231,7 @@ export async function loadTake(api, store, a) {
   return result;
 }
 const jobs = new WeakMap();
-export async function cutAction(api, store, tool, a) {
+export async function cutAction(api, store, tool, a, { pick, read: fetchSource } = {}) {
   const current = jobs.get(api);
   if (tool === 'spark_cut_status') {
     check(current && current.jobId === a.jobId, '请在原连接检查导出结果。');
@@ -288,9 +262,9 @@ export async function cutAction(api, store, tool, a) {
   check(a.taskId || (tool === 'spark_cut_list' && a.paragraphId), '请指定选片所属的视频。');
   const { data, save } = await read(store, api.session);
   const previews = tool === 'spark_cut_list' ? recentPreviews(api) : [];
-  const { takes, catalog, scope, accepts, groups } = await versions(store, api.session, data, a, previews);
+  const { takes, catalog, scope, accepts } = await versions(store, api.session, data, a, previews);
   const visible = data.items.filter(accepts);
-  check(visible.length <= 300, '所选段落合计超过 300 条，请减少拼接来源。');
+  check(visible.length <= 300, '所选段落合计超过 300 条，请先减少标记。');
   const snapshot = (items) => ({ items, revision: listRevision(api.session, scope, items) });
   const currentRevision = listRevision(api.session, scope, visible);
   if (tool === 'spark_cut_list') {
@@ -306,8 +280,6 @@ export async function cutAction(api, store, tool, a) {
     }));
     return {
       ...snapshot(visible),
-      ...(a.listGroups ? { groups } : {}),
-      ...(scope.length > 1 ? { includeTasks: scope } : {}),
       takes,
       catalog,
       recent,
@@ -321,7 +293,7 @@ export async function cutAction(api, store, tool, a) {
   }
   if (tool === 'spark_cut_edit') {
     const next = a.revision === currentRevision ? a.items : mergeMark(api.session, scope, visible, a);
-    check(next.every(accepts), '选片不在本段范围内，请先选择跨段来源。');
+    check(next.every(accepts), '选片不在本段范围内，请切回对应段落。');
     cutItems.parse(next);
     // Preserve hidden segments and their order, even on an old card.
     let i = 0;
@@ -334,29 +306,36 @@ export async function cutAction(api, store, tool, a) {
   check(a.revision === currentRevision, '选片清单已更新，请刷新后再操作。');
   check(tool === 'spark_cut_export' && a.confirmExport === true, '请在播放器里确认导出。');
   check(!current || current.done, '已有视频正在导出。');
-  const { exportCuts, approved, stageVideo } = await import('./export.mjs');
-  approved(visible);
-  const job = { jobId: randomUUID(), done: false, message: '准备导出' };
+  const marks = exportMarks(visible, a.selection);
+  check(marks.length > 0, '请先采用整片或镜头。');
+  const { exportOriginals } = await import('./export.mjs');
+  const job = { jobId: randomUUID(), done: false, message: '请选择保存文件夹' };
   jobs.set(api, job);
-  exportCuts(visible, {
-    source: async (item, dir) => {
-      const take = await loadTake(api, store, item);
-      return stageVideo(take._playback, dir);
+  exportOriginals(marks, {
+    catalog,
+    pick,
+    read: fetchSource,
+    source: async (item) => {
+      check(currentRevision === listRevision(api.session, scope, visible), '账号或空间已切换。');
+      return (await loadTake(api, store, item))._playback;
     },
     progress: (message) => {
       job.message = message;
     },
   }).then(
-    (output) => Object.assign(job, output, { done: true, message: '已保存 MP4' }),
-    (err) => {
+    (output) =>
+      Object.assign(job, output, {
+        done: true,
+        message: output.cancelled
+          ? '已取消导出'
+          : '已保存 ' + output.files + ' 条原片和 ' + output.entries + ' 条标记的索引',
+      }),
+    () =>
       Object.assign(job, {
         done: true,
         failed: true,
-        message: err.message.startsWith('导出需要')
-          ? err.message
-          : '导出失败，请检查源视频、可用空间和 FFmpeg。清单已保留。',
-      });
-    },
+        message: '导出未完成，请检查文件夹权限、空间和原片。标记已保留。',
+      }),
   );
   return { ...job };
 }

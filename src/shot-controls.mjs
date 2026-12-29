@@ -1,5 +1,15 @@
-// The embedded player and MP4 exporter must use the same sequence. A whole
-// take covers its own shots without removing their marks or changing order.
+// These helpers are shared by the player and the local selection index.
+export function clipLabel({ segmentName, paragraphId, version, shot }) {
+  const prefix = segmentName || paragraphId || '未命名片段';
+  return prefix + '-' + (version ?? 1) + '-' + (shot === 'whole' ? '整片' : String(shot).padStart(2, '0'));
+}
+export function exportMarks(items, selection) {
+  return items.filter(
+    (v) => selection === 'all' || v.decision === 'keep' || (selection === 'usable' && v.decision === 'maybe'),
+  );
+}
+
+// Only continuous playback skips individual shots already covered by the whole take.
 export function selectedClips(items) {
   const kept = items.filter((item) => item.decision === 'keep');
   const entire = new Set(kept.filter((item) => item.shot === 'whole').map((item) => item.taskId));
