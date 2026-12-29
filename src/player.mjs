@@ -6,19 +6,20 @@ import { mountOpinions } from './opinions.mjs';
 import { mountDesk } from './desk.mjs';
 
 // Use a fresh URI so clients don't reuse a cached, non-interactive receipt.
-const uri = 'ui://sparkprogram/player-v7.html';
+const uri = 'ui://sparkprogram/player-v8.html';
 const mimeType = 'text/html;profile=mcp-app';
 const _meta = { ui: { csp: { resourceDomains: [mediaOrigin] } } };
 export const playerTools = [
   'spark_submit',
   'spark_replay',
   'spark_task',
+  'spark_asset',
   'spark_canvas_node',
   'spark_paragraph',
 ];
 export const playerMeta = { ui: { resourceUri: uri } };
 export const showFirst =
-  '只在原对话立即展示。不要先下载、抽帧、转码或分析画面，等用户提出修改意见后再看画面。禁止转发。';
+  '仅用 SparkProgram 专属播放器在原对话立即展示。禁止使用普通播放器、文件链接或下载来代替。等用户提出修改意见后再分析画面。禁止转发。';
 
 export function supportsPlayer(capabilities) {
   const formats = capabilities?.extensions?.['io.modelcontextprotocol/ui']?.mimeTypes;
@@ -38,6 +39,7 @@ export function registerPlayer(server) {
   // Historical chat cards can request the URI that was advertised at creation.
   const resources = [
     uri,
+    'ui://sparkprogram/player-v7.html',
     'ui://sparkprogram/player-v6.html',
     'ui://sparkprogram/player-v5.html',
     'ui://sparkprogram/player-v4.html',
@@ -70,5 +72,5 @@ export function renderPlayer(result, source, { capabilities } = {}) {
   }
   result.display = 'unavailable';
   result.next =
-    '视频已生成，当前客户端不支持内嵌播放。告知用户可在支持的客户端中播放，或按需保存视频。不要自动下载或转发。';
+    '视频已生成，当前客户端未声明支持 SparkProgram 专属播放器。请保留原任务，在支持 MCP Apps 的客户端重播。禁止改用普通播放器、下载、发送文件链接或重新生成。';
 }

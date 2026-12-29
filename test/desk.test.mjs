@@ -391,6 +391,11 @@ test('version switch shows the target immediately, keeps playback live and clear
   await flush();
   assert.equal(n.video, video);
   assert.equal(n.switchLabel.hidden, false);
+  const firstAttempt = newest();
+  firstAttempt.emit('error');
+  await flush();
+  assert.notEqual(newest(), firstAttempt);
+  assert.equal(n.switchLabel.hidden, false);
   newest().emit('error');
   await flush();
   assert.equal(n.switchLabel.hidden, true);
@@ -1095,10 +1100,69 @@ test('the actual embedded player compares a shot, saves three decisions, reorder
   receive({ method: 'ui/resource-teardown', id: 100 });
   assert.equal(n.deck.hidden, true);
 });
+test('a missing or timed-out video refreshes once, never downloads and cannot reopen after teardown', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { n, receive, requests, video } = fixture();
+  await flush();
+  const playCalls = () => requests.filter((r) => r.name === 'spark_cut_play');
+  const show = (structuredContent) =>
+    receive({ method: 'ui/notifications/tool-result', params: { structuredContent } });
+  show({ state: 'no_preview', id: '10', paragraphId: A, source: 'session' });
+  await flush();
+  assert.equal(playCalls().length, 1);
+  assert.ok(video.src.includes('/10.mp4'));
+  t.mock.timers.tick(15000);
+  await flush();
+  assert.equal(n.quick.hidden, false);
+  assert.equal(playCalls().length, 1);
+  receive({ method: 'ui/notifications/tool-result', params: result(takes[1]) });
+  t.mock.timers.tick(15000);
+  await flush();
+  assert.equal(playCalls().length, 2);
+  assert.equal(playCalls().at(-1).a.taskId, '11');
+  video.emit('loadeddata');
+  t.mock.timers.tick(20000);
+  await flush();
+  assert.equal(n.deck.hidden, false);
+  show({ state: 'no_preview', id: '10', paragraphId: A, source: 'session' });
+  receive({ method: 'ui/resource-teardown', id: 50 });
+  await flush();
+  assert.equal(n.deck.hidden, true);
+  assert.equal(video.src, undefined);
+  assert.ok(
+    requests.every((r) => ['spark_cut_list', 'spark_cut_play', 'spark_cut_timeline'].includes(r.name)),
+  );
+});
+test('a host without callback support retries the same valid inline stream once and never attaches a file', async () => {
+  const { n, video, requests, receive } = fixture(false);
+  const src = video.src;
+  video.emit('error');
+  await flush();
+  assert.ok(src);
+  assert.equal(video.src, src);
+  video.emit('error');
+  await flush();
+  assert.equal(video.src, undefined);
+  assert.match(n.status.textContent, /无法播放/);
+  receive({
+    method: 'ui/notifications/tool-result',
+    params: { structuredContent: { id: '10', state: 'playable', display: 'unavailable' } },
+  });
+  assert.match(n.detail.textContent, /专属播放器/);
+  assert.equal(requests.length, 0);
+});
 test('an expired link or a multiple-version receipt can be opened from the same card', async () => {
   const { n, video, receive, requests } = fixture();
   await flush();
   video.emit('error');
+  await flush();
+  const calls = () => requests.filter((r) => r.name === 'spark_cut_play');
+  assert.equal(calls().length, 1);
+  assert.equal(calls()[0].a.taskId, '10');
+  assert.equal(n.quick.hidden, true);
+  video.emit('error');
+  await flush();
+  assert.equal(calls().length, 1);
   assert.equal(n.quick.hidden, false);
   n.openTake.click();
   await flush();

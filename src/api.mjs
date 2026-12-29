@@ -20,7 +20,7 @@ import {
 } from './api-history.mjs';
 import { models, selectVideo, modelChoices, validateMedia, videoRequest } from './api-models.mjs';
 import { kinds, upload, saveMedia } from './api-media.mjs';
-import { previewTask, taskPlayback, shotPlan } from './playback.mjs';
+import { previewTask, taskPlayback, shotPlan, noPlayback } from './playback.mjs';
 import { ParagraphStore, lookupParagraph } from './paragraphs.mjs';
 import { directorInput } from './parameters.mjs';
 import { TagMemory, requireTag, scriptTag } from './tags.mjs';
@@ -190,6 +190,7 @@ export class ApiRuntime {
     return this.issue(this.draft, 'generate', a.tag);
   }
   async submit(a) {
+    check(a.deliveryMode === undefined || a.deliveryMode === 'online', '仅支持专属播放器回传，未提交。');
     const item = this.tickets.take(this.client, a.ticket),
       { draft } = item;
     check(a.confirmSpend === true && hash(item.tag) === hash(a.tag), '项目标签或额度确认不一致，未提交。');
@@ -283,7 +284,7 @@ export class ApiRuntime {
         result.warning = (result.warning ?? '') + '任务已创建，但画布写回未确认，请核对原节点，不要重提。';
       }
     } else this.draft = null;
-    const deliver = draft.isVideo && a.autoDeliver;
+    const deliver = draft.isVideo && a.autoDeliver !== false;
     if (!sync && !deliver) return result;
     let missingUrl = 0;
     const poll = async () => {
@@ -296,14 +297,13 @@ export class ApiRuntime {
         !onCanvas &&
         state === 'ready' &&
         deliver &&
-        a.deliveryMode !== 'download' &&
         !task.videoPlayUrl &&
         !task.result?.url &&
         missingUrl++ < 2
       )
         return { state: 'preparing_preview' };
       const preview =
-        state === 'ready' && deliver && a.deliveryMode !== 'download'
+        state === 'ready' && deliver
           ? previewTask(api, task, onCanvas ? task.result?.url : undefined, {
               prompt: draft.result.prompt,
               ...playbackOptions,
@@ -320,9 +320,7 @@ export class ApiRuntime {
       }
       if (state !== 'ready') return { state, warning };
       if (!deliver) return { state: 'synced', warning };
-      if (preview) return { ...(await preview), warning };
-      const file = await this.media.save(api, videoSource(task), 'task-' + taskId);
-      return { state: 'saved', ...file, warning };
+      return { ...(await preview), warning };
     };
     const receipt = this.deliveries.start(this.client, poll, key, {
       independent: !onCanvas,
@@ -331,6 +329,7 @@ export class ApiRuntime {
     return deliver ? { ...result, ...receipt } : result;
   }
   async call(tool, a) {
+    if (tool.endsWith('_download')) check(a.confirmDownload === true, '请先取得用户对本次下载的明确授权。');
     const api = this.api;
     if (tool === 'spark_prepare' || tool === 'spark_canvas_prepare') {
       a = directorInput(a);
@@ -388,8 +387,26 @@ export class ApiRuntime {
       return this.media.save(api, videoSource(raw), 'task-' + a.id);
     }
     if (tool === 'spark_assets') return listAssets(api, this.keys, a);
-    if (tool === 'spark_asset' || tool === 'spark_asset_download')
-      return getAsset(api, this.keys, a.assetKey, tool.endsWith('download') ? this.media.save : null);
+    if (tool === 'spark_asset' || tool === 'spark_asset_download') {
+      const { assetKey } = a;
+      const { asset, task } = await getAsset(api, this.keys, assetKey);
+      if (tool === 'spark_asset_download')
+        return this.media.save(api, asset.ossObjectKey || videoSource(task || {}), 'asset-' + assetKey);
+      if (a.preview) {
+        if (!task?.taskId || taskState(task.status) !== 'ready') return noPlayback();
+        const expected = asset.ossObjectKey || task.ossVideoObjectKey || task.videoOssObjectKey;
+        const result = await previewTask(api, { ...task, taskId: id(task.taskId) }, expected, {
+          shotStarts: a.shotStarts,
+        });
+        // An unmatched asset must not be retried as an unrelated task.
+        return result.state === 'playable' ? result : noPlayback();
+      }
+      return {
+        assetKey,
+        prompt: task?.promptText ?? '',
+        parameters: task ? taskRow(task) : { duration: asset.duration },
+      };
+    }
     if (tool.startsWith('spark_canvas_')) return canvasAction(api, tool, a, this.media.save);
     throw new Error('未知的 SparkAI 操作。');
   }

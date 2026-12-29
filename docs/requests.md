@@ -1,6 +1,6 @@
 # SparkAI 网站请求与返回字段
 
-**SparkProgram MCP 0.15.0 仅通过接口访问 SparkAI。** 登录使用本机独立窗口，生成、进度查询和画布读写直接请求服务端，不启动浏览器。工具列表及参数示例见 [README](https://github.com/a1meon/sparkprogram-mcp#readme)。
+**SparkProgram MCP 0.16.0 仅通过接口访问 SparkAI。** 登录使用本机独立窗口，生成、进度查询和画布读写直接请求服务端，不启动浏览器。工具列表及参数示例见 [README](https://github.com/a1meon/sparkprogram-mcp#readme)。
 
 ## MCP 常用操作与接口
 
@@ -14,7 +14,11 @@
 | 按段落 ID 查视频 | 本机按账号、空间和段落 ID 找到任务，再调用对应的进度接口 | `spark_paragraph` 可独立查找普通视频与画布视频。每次播放重新核对站点返回的临时地址。 |
 | 画布读写 | 对 `/sys/v1/canvases/{id}` 使用 `GET` 读取画布，使用 `PUT` 提交 `data` 与 `version` | 只操作已同步的画布，版本冲突时停止写入，提示重新读取 |
 
-任务完成后，MCP 将与原结果匹配的有效临时地址交给对话播放器。`display: "unavailable"` 表示客户端未声明支持内嵌播放，`state: "no_preview"` 表示未获取有效播放地址。两种情况都不会打开外部网页、自动下载或重新生成。
+任务完成后，MCP 只把与原结果匹配的有效临时地址交给 SparkProgram 专属播放器，地址仅位于视图的 `_meta`。生成回执不附带文件链接或本地视频路径。`spark_submit` 仅接受 `deliveryMode: "online"`，其他值在提交前被拒绝。`display: "unavailable"` 表示客户端未声明支持内嵌播放，`state: "no_preview"` 表示未获取有效播放地址。两种情况都不会打开外部网页、自动下载或重新生成。
+
+普通任务、段落、画布节点和作品库分别用 `spark_task`、`spark_paragraph`、`spark_canvas_node` 和 `spark_asset` 传 `preview: "online"` 重播。在原卡加载出错或等待首帧超过 12 秒时，播放器自动重试一次。可回调时通过 `spark_cut_play` 刷新同一任务的地址，重试不会提交新任务。
+
+用户明确要求保存指定文件后，单独调用 `spark_download`、`spark_canvas_download` 或 `spark_asset_download`，必须传 `confirmDownload: true`。这是客户端对用户授权的声明。选片导出仍由用户在播放器确认并选择目录。
 
 生成时只有 `spark_submit` 绑定状态卡。`spark_delivery` 不绑定界面。卡片与智能体共用后台任务。支持工具回调的卡片以 `watchState` 订阅状态变化，未完成时返回 `state`、`updatedAt` 和可选的 `paragraphId`。智能体等待时不传 `watchState`。回执为 `display: "original_card"` 时由原卡播放。未检测到原卡连接时，智能体收到 `replay_required`，可用同一回执调用一次 `spark_replay`。这只读取本机回执，无需重新提交。
 

@@ -61,6 +61,8 @@ test('a host without an embedded player receives no link, page, download or sign
   t.after(() => rm(dir, { recursive: true, force: true }));
   const result = toolResponse(ready, { dir });
   assert.equal(result.structuredContent.display, 'unavailable');
+  assert.match(result.structuredContent.next, /专属播放器/);
+  assert.doesNotMatch(result.structuredContent.next, /按需保存|可下载/);
   assert.equal(result.content.length, 1);
   assert.equal(result.content[0].type, 'text');
   assert.ok(!result._meta);
@@ -68,7 +70,7 @@ test('a host without an embedded player receives no link, page, download or sign
   assert.deepEqual(await readdir(dir), []);
 });
 
-async function playerFixture(hostCapabilities = {}) {
+async function playerFixture(hostCapabilities = {}, autoInit = true) {
   const html = playerDocument();
   assert.match(html, /role="status"/);
   assert.match(html, /正在获取任务状态/);
@@ -146,13 +148,32 @@ async function playerFixture(hostCapabilities = {}) {
   const receive = (data, source = parent) => onMessage({ source, data: { jsonrpc: '2.0', ...data } });
   const init = messages[0];
   assert.equal(init.method, 'ui/initialize');
-  receive({ id: init.id, result: { protocolVersion: init.params.protocolVersion, hostCapabilities } });
-  assert.equal(messages[1].method, 'ui/notifications/initialized');
+  if (autoInit) {
+    receive({ id: init.id, result: { protocolVersion: init.params.protocolVersion, hostCapabilities } });
+    assert.equal(messages[1].method, 'ui/notifications/initialized');
+  }
   return { receive, video, status, detail, card, badge, messages, listeners, nodes };
 }
 
 const deliveryId = '00000000-0000-4000-a000-000000000001';
 const start = { done: false, submission: 'observed', deliveryId, state: 'waiting', paragraphId: 'SD-K7M2QX' };
+test('missing or incompatible app initialization gives a player notice without replacing it with a link', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const response of [
+    null,
+    { error: { message: 'unsupported' } },
+    { result: { protocolVersion: 'unsupported' } },
+  ]) {
+    const { receive, messages, status, video } = await playerFixture({}, false);
+    if (response) receive({ id: 1, ...response });
+    else t.mock.timers.tick(10000);
+    assert.match(status.textContent, /专属播放器/);
+    assert.equal(video.src, undefined);
+    assert.equal(messages.length, 1);
+    receive({ id: 1, result: { protocolVersion: messages[0].params.protocolVersion } });
+    assert.equal(messages[1].method, 'ui/notifications/initialized');
+  }
+});
 test('one submit view follows only its own delivery and becomes the shot player', async () => {
   const { receive, video, status, card, badge, messages, listeners, nodes } = await playerFixture({
     serverTools: {},
@@ -315,6 +336,8 @@ test('the inline view never leaves a blank receipt, including while awaiting too
   assert.match(status.textContent, /未完成/);
   receive({ method: 'ui/notifications/tool-result', params: toolResponse(ready, { capabilities }) });
   listeners.loadeddata();
+  listeners.error();
+  assert.equal(video.src, src);
   listeners.error();
   assert.equal(card.hidden, false);
   assert.equal(video.src, undefined);

@@ -258,6 +258,34 @@ function offline(paragraphs) {
   return { api, http, q, state, run };
 }
 
+test('downloads require an explicit per-call confirmation before any API or media access', async () => {
+  const { api, run, state } = offline();
+  for (const [tool, args] of [
+    ['spark_download', { id: taskId }],
+    ['spark_asset_download', { assetKey: '1'.repeat(24) }],
+    ['spark_canvas_download', { ...board, nodeId: 'n2' }],
+  ]) {
+    for (const value of [undefined, false, 'true', 1]) {
+      const input = { ...args, confirmDownload: value };
+      await assert.rejects(run(tool, input), /confirmDownload/);
+      await assert.rejects(api.call(tool, input), /明确|confirmDownload/);
+    }
+  }
+  assert.equal(state.calls.length, 0);
+  assert.equal(state.downloads, 0);
+});
+test('legacy file delivery is rejected before a ticket can be consumed or a paid request sent', async () => {
+  const { run, api, q, state } = offline();
+  const { ticket } = await run('spark_prepare', { tag, ...video, prompt: '海岸' });
+  const input = { ticket, tag, confirmSpend: true, deliveryMode: 'download', autoDeliver: true };
+  await assert.rejects(run('spark_submit', input), /deliveryMode/);
+  await assert.rejects(api.submit(input), /专属|online/);
+  assert.ok(!state.calls.some((c) => c.method === 'POST'));
+  const ok = await run('spark_submit', { ticket, tag, confirmSpend: true });
+  await q.read('A', { deliveryId: ok.deliveryId, waitSeconds: 1 });
+  assert.equal(state.downloads, 0);
+  assert.equal(state.calls.filter((c) => c.method === 'POST').length, 1);
+});
 test('API conversation, binding and asset pagination preserve labels, IDs and private media', async () => {
   const { api, run } = offline();
   assert.equal((await api.open('generate')).session, '样片');
@@ -278,13 +306,28 @@ test('API conversation, binding and asset pagination preserve labels, IDs and pr
   const task = await run('spark_task', { id: taskId });
   assert.equal(task.state, 'ready');
   assert.equal(task.duration, 6);
-  assert.equal((await run('spark_download', { id: taskId })).bytes, 12);
+  assert.equal((await run('spark_download', { id: taskId, confirmDownload: true })).bytes, 12);
   const assets = await run('spark_assets');
   const { assetKey } = assets.assets[0];
   const detail = await run('spark_asset', { assetKey });
   assert.equal(detail.prompt, '浪花');
-  assert.equal((await run('spark_asset_download', { assetKey })).bytes, 12);
+  assert.equal((await run('spark_asset_download', { assetKey, confirmDownload: true })).bytes, 12);
   assert.doesNotMatch(JSON.stringify([assets, detail, task]), /private|test-only/);
+});
+test('asset playback opens a verified original only with the dedicated player and never calls save', async () => {
+  const { run, state } = offline();
+  const [{ assetKey }] = (await run('spark_assets')).assets;
+  state.live = { videoPlayUrl: signed(receipt.ossVideoObjectKey) };
+  const result = await run('spark_asset', { assetKey, preview: 'online' });
+  assert.equal(result.state, 'playable');
+  assert.equal(result.id, taskId);
+  assert.equal(result._playback, state.live.videoPlayUrl);
+  assert.equal(result.prompt, undefined);
+  state.live = { videoPlayUrl: signed('private/other.mp4'), ossVideoObjectKey: 'private/other.mp4' };
+  const missing = await run('spark_asset', { assetKey, preview: 'online' });
+  assert.equal(missing.state, 'no_preview');
+  assert.ok(!missing._playback && !missing.path);
+  assert.equal(state.downloads, 0);
 });
 test('a changed resolution or a different project invalidates approval before submission', async () => {
   const { run, state } = offline();
@@ -311,7 +354,8 @@ test('missing parameters gate, tag recheck and single-use submission prevent dup
   await assert.rejects(run('spark_prepare', { ...args, ...video, resolution: '4k' }), /分辨率/);
   await run('spark_prepare', { ...args, ...video });
   const review = await run('spark_review', { tag, session: '样片' });
-  const submit = { ticket: review.ticket, confirmSpend: true, tag, deliveryMode: 'download' };
+  state.live = { videoPlayUrl: signed(receipt.ossVideoObjectKey) };
+  const submit = { ticket: review.ticket, confirmSpend: true, tag, deliveryMode: 'online' };
   state.sessions[0].tags = [{ id: '13' }];
   await assert.rejects(run('spark_submit', submit), /标签/);
   assert.equal(
@@ -324,8 +368,8 @@ test('missing parameters gate, tag recheck and single-use submission prevent dup
   assert.equal(result.id, taskId);
   await assert.rejects(run('spark_submit', submit), /无效/);
   const done = await q.read('A', { deliveryId: result.deliveryId, waitSeconds: 1 });
-  assert.equal(done.state, 'saved');
-  assert.equal(state.downloads, 1);
+  assert.equal(done.state, 'playable');
+  assert.equal(state.downloads, 0);
   const writes = state.calls.filter((c) => c.method === 'POST');
   assert.equal(writes.length, 1);
   assert.equal(writes[0].body.conversationId, '1');
@@ -710,13 +754,17 @@ test('canvas lookup, changes and task write-back are scoped to the selected vers
     ticket: draft.ticket,
     tag,
     confirmSpend: true,
-    deliveryMode: 'download',
+    deliveryMode: 'online',
   });
   const done = await q.read('A', { deliveryId: result.deliveryId, waitSeconds: 1 });
-  assert.equal(done.state, 'saved');
+  assert.equal(done.state, 'no_preview');
+  assert.equal(state.downloads, 0);
   assert.equal(state.page.data.nodes[1].data.result, 'private/new.mp4');
   assert.deepEqual(state.page.data.metadata, { preserved: true });
-  assert.equal((await run('spark_canvas_download', { ...board, nodeId: 'n2' })).bytes, 12);
+  assert.equal(
+    (await run('spark_canvas_download', { ...board, nodeId: 'n2', confirmDownload: true })).bytes,
+    12,
+  );
   const posted = state.calls.find((c) => c.method === 'POST').body;
   assert.equal(posted.canvasId, '3');
   assert.equal(posted.content[1].image_url.url, 'private/asset.png');

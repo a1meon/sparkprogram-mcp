@@ -1,11 +1,17 @@
 import { randomUUID } from 'node:crypto';
-import { basename, extname } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { check } from './domain.mjs';
 import { safeError } from './ipc.mjs';
-import { renderPlayer, showFirst } from './player.mjs';
+import { renderPlayer } from './player.mjs';
+import { noPlayback } from './playback.mjs';
 
-const mime = { '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.m4v': 'video/x-m4v' };
+// Old processes may still have a file receipt. Never forward its path, URI
+// or instructions to embed a local file as a substitute for the app.
+function playerOnly(result) {
+  if (result.state !== 'saved' || !result.deliveryId) return result;
+  const receipt = { deliveryId: result.deliveryId, done: true, retry: false, ...noPlayback() };
+  for (const key of ['id', 'paragraphId', 'source']) if (result[key] != null) receipt[key] = result[key];
+  return receipt;
+}
 const next =
   '立即用原 deliveryId 调用 spark_delivery 等待成片。done=false 时继续调用，不要结束本轮或要求用户再问。禁止再次提交。';
 
@@ -46,14 +52,7 @@ export class Deliveries {
         });
         if (job.done) return;
         if (result.state === 'saved') {
-          const mimeType = mime[extname(result.path).toLowerCase()];
-          check(mimeType, '已保存文件，但未识别为可预览的视频。请检查本机下载目录。');
-          this.finish(job, {
-            ...result,
-            mimeType,
-            uri: pathToFileURL(result.path).href,
-            next: '本地视频请用 ![生成视频](本地绝对路径) 内嵌，不支持时给文件链接。' + showFirst,
-          });
+          this.finish(job, noPlayback());
         } else if (
           ['playable', 'no_preview', 'failed', 'cancelled', 'expired', 'timeout', 'synced'].includes(
             result.state,
@@ -73,7 +72,7 @@ export class Deliveries {
           job.timer.unref();
         }
       } catch (err) {
-        // Never repeat an uncertain download or a generation request.
+        // Never repeat a generation request.
         this.finish(job, { state: 'stopped', message: safeError(err) });
       }
     };
@@ -140,14 +139,15 @@ export async function firstDelivery(submission, read) {
   // Only inspect an already available result. The background observer is
   // running; waiting for rendering belongs to spark_delivery, not submit.
   try {
-    const status = await read({ deliveryId: submission.deliveryId, waitSeconds: 0 });
+    const status = playerOnly(await read({ deliveryId: submission.deliveryId, waitSeconds: 0 }));
     return { ...submission, ...status, next: status.next ?? '回传已停止，请核对原任务，禁止重新提交。' };
   } catch {
     return submission;
   }
 }
 
-export function toolResponse({ _playback, cardActive, ...result }, options) {
+export function toolResponse(input, options) {
+  const { _playback, cardActive, ...result } = playerOnly(input);
   let _meta = result.state === 'playable' ? renderPlayer(result, _playback, options) : undefined;
   if (_meta && options?.tool === 'spark_delivery' && !options.watchState) {
     _meta = undefined;
@@ -157,14 +157,5 @@ export function toolResponse({ _playback, cardActive, ...result }, options) {
       : '原状态卡未连接。立即用本次 deliveryId 调用一次 spark_replay 展示成片，不重新生成。';
   }
   const content = [{ type: 'text', text: JSON.stringify(result) }];
-  if (result.state === 'saved' && result.deliveryId && result.uri) {
-    content.push({
-      type: 'resource_link',
-      name: basename(result.path),
-      uri: result.uri,
-      mimeType: result.mimeType,
-      size: result.bytes,
-    });
-  }
   return { content, structuredContent: result, ...(_meta ? { _meta } : {}) };
 }

@@ -1706,7 +1706,21 @@
       const quick = document.querySelector('#quick');
       const select = document.querySelector('#chooseTake');
       const openTake = document.querySelector('#openTake');
-      let view = 0;
+      let view = 0,
+        firstFrameTimer,
+        retried = false;
+      // Always resolve exactly the original task. A refreshed URL is confined
+      // to the existing app view, and never becomes a chat attachment.
+      async function refreshTake(result, target) {
+        const payload = await request('spark_cut_play', {
+          taskId: target.taskId,
+          source: target.source || 'session',
+          ...(result.paragraphId && result.match !== 'prompt' ? { paragraphId: result.paragraphId } : {}),
+        });
+        if (payload.structuredContent.id !== target.taskId || payload.structuredContent.display !== 'inline')
+          throw Error();
+        return payload;
+      }
       function offerPlayback(result) {
         if (!quick || !canFollow || !result) return;
         const versions =
@@ -1736,13 +1750,9 @@
           if (!target || origin !== view) return;
           openTake.disabled = true;
           try {
-            const payload = await request('spark_cut_play', {
-              taskId: target.taskId,
-              source: target.source,
-              ...(result.paragraphId && result.match !== 'prompt' ? { paragraphId: result.paragraphId } : {}),
-            });
+            const payload = await refreshTake(result, target);
             if (origin !== view) return;
-            if (payload.structuredContent.id !== target.taskId) throw Error();
+            retried = false;
             replaceVideo(payload);
           } catch {
             if (origin === view) {
@@ -1767,7 +1777,11 @@
         const { state, submission, display, updatedAt } = result;
         if (submission === 'unknown')
           return show('提交结果未确认', '请先查询原任务，避免重复生成。', 'notice');
-        if (display === 'unavailable') return show('视频已生成', '当前客户端无法内嵌播放，可按需保存视频。');
+        if (display === 'unavailable')
+          return show(
+            '视频已生成',
+            '当前客户端无法显示 SparkProgram 专属播放器。请在支持 MCP Apps 的客户端重播原任务。',
+          );
         const notices = {
           failed: ['视频生成失败', '请查看原任务的失败原因。'],
           cancelled: ['任务已取消', '本次任务已结束。'],
@@ -1778,7 +1792,7 @@
           not_found: ['未找到段落记录', '请核对段落 ID 或原会话。'],
         };
         if (Object.hasOwn(notices, state)) return show(...notices[state], 'notice');
-        if (state === 'saved') return show('视频已保存', '成片已保存到本机。');
+        if (state === 'saved') return show('视频已保存', '请用原任务在专属播放器重播。');
         if (state === 'multiple') return show('找到多个版本', '选择要播放的版本，或说“播放最新版”。');
         if (state === 'ready') return show('视频已生成', '说“播放这条视频”即可预览。');
         const phases = {
@@ -1840,6 +1854,8 @@
       };
       const clear = () => {
         view++;
+        clearTimeout(firstFrameTimer);
+        retried = false;
         cancelSwitch?.();
         if (video.style) video.style.aspectRatio = '';
         if (quick) quick.hidden = true;
@@ -1854,17 +1870,36 @@
         video.removeAttribute('src');
         video.load();
       };
-      const error = (result = plan) => {
+      const error = async (result = plan) => {
+        const original = video.hasAttribute('src') ? video.src : null;
+        const retry = !retried;
         clear();
+        retried = true;
+        const origin = view;
+        if (retry && ((canFollow && result?.id) || original)) {
+          show('正在重新加载视频', '刷新专属播放器中的原视频', 'busy');
+          try {
+            const payload =
+              canFollow && result?.id
+                ? await refreshTake(result, { taskId: result.id, source: result.source })
+                : { structuredContent: result, _meta: { 'sparkprogram/video': original } };
+            if (origin !== view || !ready) return;
+            replaceVideo(payload);
+            return;
+          } catch {
+            if (origin !== view || !ready) return;
+          }
+        }
         show(
           '暂时无法播放',
-          canFollow && result?.id ? '请刷新原视频的播放链接。' : '可刷新播放链接，或按需保存视频。',
+          canFollow && result?.id ? '请点「刷新播放」重试原视频。' : '请在支持专属播放器的客户端重播原任务。',
           'notice',
         );
         offerPlayback(result);
       };
       const reveal = () => {
         if (!ready || !video.hasAttribute('src')) return;
+        clearTimeout(firstFrameTimer);
         if (video.style && !video.style.aspectRatio && video.videoWidth && video.videoHeight) {
           video.style.aspectRatio = video.videoWidth + ' / ' + video.videoHeight;
           document.body.style?.setProperty('--film-scale', String(video.videoHeight / video.videoWidth));
@@ -1894,9 +1929,14 @@
         send({ method: 'ui/notifications/size-changed', params: { height } });
       };
       new ResizeObserver(resize).observe(document.body);
+      const initFailed = () =>
+        show('专属播放器未连接', '请重新加载 MCP，或在支持 MCP Apps 的客户端重播原任务。', 'notice');
+      const initTimer = setTimeout(initFailed, 8000);
       window.addEventListener('message', ({ source, data }) => {
         if (source !== window.parent || data?.jsonrpc !== '2.0') return;
-        if (!ready && data.id === 1 && data.result?.protocolVersion === '2026-01-26') {
+        if (!ready && data.id === 1 && !data.method) {
+          clearTimeout(initTimer);
+          if (data.error || data.result?.protocolVersion !== '2026-01-26') return initFailed();
           ready = true;
           canFollow = !!data.result.hostCapabilities?.serverTools;
           desk?.screen(data.result.hostContext);
@@ -1955,7 +1995,9 @@
         if (!result || payload?.isError) return show('本次操作未完成', '请核对对话中的提示。', 'notice');
         if (result.display !== 'inline') {
           receipt(result);
-          if (['multiple', 'ready', 'no_preview'].includes(result.state)) offerPlayback(result);
+          if (result.state === 'no_preview' && canFollow && result.id && result.display !== 'unavailable')
+            return error(result);
+          if (['multiple', 'ready'].includes(result.state)) offerPlayback(result);
           if (result.done === false && (update || result.submission === 'observed')) follow(result);
           return;
         }
@@ -2007,6 +2049,7 @@
             previous.replaceWith(incoming);
             video = incoming;
             plan = result;
+            retried = false;
             review = snapshot;
             shots.bind(video);
             desk.bind(video);
@@ -2031,6 +2074,7 @@
       }
       function replaceVideo(payload, clip) {
         const result = payload.structuredContent;
+        if (result.display !== 'inline') throw Error('需要专属播放器');
         const url = new URL(payload._meta['sparkprogram/video']);
         if (
           url.origin !== 'https://xh-sparkprogram.oss-cn-hangzhou.aliyuncs.com' ||
@@ -2053,6 +2097,12 @@
         plan = result;
         review = desk?.preload(plan, canFollow);
         shots.prepare(plan.shotCount);
+        clearTimeout(firstFrameTimer);
+        const origin = view;
+        firstFrameTimer = setTimeout(() => {
+          if (ready && view === origin && plan === result && video.hasAttribute('src')) error(result);
+        }, 12000);
+        firstFrameTimer.unref?.();
         video.src = url.href;
       }
       send({
@@ -2060,7 +2110,7 @@
         method: 'ui/initialize',
         params: {
           protocolVersion: '2026-01-26',
-          appInfo: { name: 'sparkprogram-player', version: '7.0.0' },
+          appInfo: { name: 'sparkprogram-player', version: '8.0.0' },
           appCapabilities: {},
         },
       });

@@ -39,7 +39,7 @@ export function playback(source, ...expected) {
 export function noPlayback() {
   return {
     state: 'no_preview',
-    next: '未取得与原视频匹配的有效播放地址。请稍后刷新原任务的播放链接，不要重新生成或自动下载。',
+    next: '未取得与原视频匹配的有效播放地址。仅在专属播放器中重试原任务，禁止下载、发文件链接或重新生成。',
   };
 }
 

@@ -39,7 +39,15 @@ test('SDK client initializes over stdio and discovers declared tools', async (t)
   }
   assert.deepEqual(list.tools.find((t) => t.name === 'spark_replay')._meta.ui, app);
   assert.deepEqual(list.tools.find((t) => t.name === 'spark_paragraph')._meta.ui, app);
-  assert.equal(app.resourceUri, 'ui://sparkprogram/player-v7.html');
+  assert.equal(app.resourceUri, 'ui://sparkprogram/player-v8.html');
+  for (const name of ['spark_download', 'spark_canvas_download', 'spark_asset_download']) {
+    const item = list.tools.find((t) => t.name === name);
+    assert.ok(item.inputSchema.required.includes('confirmDownload'));
+    assert.equal(item._meta?.ui, undefined);
+  }
+  assert.match(client.getInstructions(), /专属播放器/);
+  assert.match(client.getInstructions(), /confirmDownload/);
+  assert.deepEqual(list.tools.find((t) => t.name === 'spark_asset')._meta.ui, app);
   const [view] = (await client.readResource({ uri: app.resourceUri })).contents;
   assert.equal(view.mimeType, 'text/html;profile=mcp-app');
   assert.deepEqual(view._meta.ui.csp.resourceDomains, [
@@ -53,6 +61,7 @@ test('SDK client initializes over stdio and discovers declared tools', async (t)
     'ui://sparkprogram/player-v4.html',
     'ui://sparkprogram/player-v5.html',
     'ui://sparkprogram/player-v6.html',
+    'ui://sparkprogram/player-v7.html',
   ]) {
     const [older] = (await client.readResource({ uri })).contents;
     assert.equal(older.uri, uri);

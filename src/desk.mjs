@@ -675,27 +675,29 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     switching(item);
     if (continuous) video.pause();
     render();
-    try {
-      const payload = await request('spark_cut_play', {
-        taskId,
-        source,
-        ...(paragraphId ? { paragraphId } : {}),
-      });
-      if (seq !== playId) return;
-      if (payload.structuredContent.id !== taskId || payload.structuredContent.display !== 'inline')
-        throw Error();
-      const related = index() >= 0 && takes.some((t) => t.taskId === taskId);
-      const known = takes.find((t) => t.taskId === taskId) ?? recent.find((t) => t.taskId === taskId);
-      payload.structuredContent.shotCount ??= known?.shotCount;
-      waiting = { item, continuous, compare: item.shot || !related ? 0 : shots.range()?.shot };
-      await replaceVideo(payload, item);
-    } catch {
-      if (seq !== playId) return;
-      switching(null);
-      queue = waiting = null;
-      report('该版本暂时无法播放。可刷新选片夹或切换版本。');
-      render();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const payload = await request('spark_cut_play', {
+          taskId,
+          source,
+          ...(paragraphId ? { paragraphId } : {}),
+        });
+        if (seq !== playId) return;
+        if (payload.structuredContent.id !== taskId || payload.structuredContent.display !== 'inline') break;
+        const related = index() >= 0 && takes.some((t) => t.taskId === taskId);
+        const known = takes.find((t) => t.taskId === taskId) ?? recent.find((t) => t.taskId === taskId);
+        payload.structuredContent.shotCount ??= known?.shotCount;
+        waiting = { item, continuous, compare: item.shot || !related ? 0 : shots.range()?.shot };
+        await replaceVideo(payload, item);
+        return;
+      } catch {
+        if (seq !== playId) return;
+      }
     }
+    switching(null);
+    queue = waiting = null;
+    report('该版本暂时无法播放。可刷新选片夹或切换版本。');
+    render();
   }
   const scopes = { keep: 'scopeKeep', usable: 'scopeUsable', all: 'scopeAll' };
   function exportSummary() {

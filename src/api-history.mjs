@@ -174,16 +174,10 @@ export async function listAssets(api, keys, { offset, limit }) {
   }
   return { loaded: list.length, assets: list.slice(offset, offset + limit) };
 }
-export async function getAsset(api, keys, key, save) {
+export async function getAsset(api, keys, key) {
   const value = keys.get(key);
   check(value, '请先用 spark_assets 列出作品，勿跨客户端使用标识。');
   const item = await api.get(assets + '/' + id(value) + '/detail');
   check(id(item.asset?.id) === value, '作品标识不匹配。');
-  const task = item.generationTask;
-  if (save) return save(api, item.asset.ossObjectKey || videoSource(task || {}), 'asset-' + key);
-  return {
-    assetKey: key,
-    prompt: task?.promptText ?? '',
-    parameters: task ? taskRow(task) : { duration: item.asset.duration },
-  };
+  return { asset: item.asset, task: item.generationTask };
 }

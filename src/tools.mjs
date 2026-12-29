@@ -90,7 +90,14 @@ const taskId = z
   .regex(/^\d{1,30}$/)
   .describe('任务 ID，保持字符串，不能转换成数字');
 const scrolls = z.number().int().min(0).max(50).default(8);
-const preview = z.literal('online').optional().describe('要求在对话内播放或刷新时传 online。');
+const preview = z
+  .literal('online')
+  .optional()
+  .describe('播放、重播或刷新原片必须传 online，仅通过 SparkProgram 专属播放器展示。');
+const confirmDownload = z
+  .literal(true, { error: '仅在用户明确要求下载本次文件时才能传 confirmDownload=true。' })
+  .describe('仅当用户明确要求保存这条作品到本机时填 true。观看、发给我或重播均不授权下载。');
+const downloadRule = '仅当用户明确要求下载或保存本条作品到本机时使用。禁止用来预览、回传或处理播放失败。';
 const shotStarts = z
   .array(z.number().nonnegative())
   .min(2)
@@ -118,7 +125,9 @@ export const instructions =
   '多段分别传本段秒数和段落 ID，不要借用承接 ID、总时长或镜头时间。其余未明确参数留空。收到 needs_parameters 时只展示 questions 中的点选问题，保留段落 ID、建议秒数和已选参数，合并答案后再准备。不支持点选时用编号询问。取消后停止。' +
   '按段落 ID 查视频用 spark_paragraph，要求播放时传 preview=online。多版先列出供选择，指定最新时传 latest=true。无本机关联时由智能体从当前项目导演 Skill 账本按 ID 找到本段 prompt，传 ledgerPrompt 核对历史候选，不猜测、不重新生成。' +
   '准备完成后必须展示标签与参数，取得用户对本次额度消耗的明确确认后才能调用 spark_submit，结果不明时禁止重试。取得 deliveryId 且 done=false 时立即连续调用 spark_delivery 直到 done，使用默认等待，不额外 sleep、不反复查询历史、不结束当前轮次。' +
-  '视频默认在原提交卡片播放。等待时只用 spark_delivery，不传 watchState，不再调用带播放器的任务、段落或画布查询。display=original_card 或 inline 时无需再打开播放器。仅当 display=replay_required 时立即用原 deliveryId 调用一次 spark_replay。display=unavailable 时告知用户成片已就绪，可按需保存。不要先下载、抽帧、转码或分析。等用户提出修改意见后再看画面，重新生成复用同段标签，只需重新确认本次额度。禁止转发临时地址，不发送桌面通知。重播用原工具传 preview=online，不重新生成。镜头按钮按提示词镜头数量逐个开放，有完整明确的镜头起点可传 shotStarts，不能猜时间。';
+  '视频只允许用 SparkProgram 专属播放器在原对话展示。看视频、发给我、回传、重播均不授权下载。禁止用文件链接、Markdown、普通播放器、本地 MP4、外部网页或其他工具替代。禁止转发临时地址，不发送桌面通知。' +
+  '等待时只用 spark_delivery，不传 watchState。display=original_card 或 inline 时不再打开新卡。display=replay_required 时立即用原 deliveryId 调用一次 spark_replay。display=unavailable 时说明客户端无法显示专属播放器，保留原任务。播放失败时只允许原卡自动刷新一次，仍失败则提示重试。重播按来源用 spark_task、spark_paragraph、spark_asset 或 spark_canvas_node 传 preview=online，不重新生成。' +
+  '提交工具仅支持 online。只有用户明确要求下载或本地保存指定作品时，才可单独调用对应下载工具并传 confirmDownload=true。导出只通过播放器中的确认和目录选择。播放失败绝不下载。不要先抽帧、转码或分析，等用户提出修改意见后再看画面。重新生成复用同段标签，只需重新确认本次额度。镜头按钮按提示词镜头数量逐个开放，有完整明确的镜头起点可传 shotStarts，不能猜时间。';
 export const tools = {
   spark_cut_list: tool('仅列出当前段落和同段修订版本的选片。', {
     paragraphId: paragraphId.optional(),
@@ -243,16 +252,18 @@ export const tools = {
     'session',
   ),
   spark_submit: tool(
-    '唯一会消耗站点额度的操作。仅在用户明确确认本次生成消耗后调用一次，传准备结果中的 tag，勿重复询问标签。结果不明严禁重试。done=false 时必须立即用 deliveryId 调用 spark_delivery 到完成，在原对话展示视频。',
+    '唯一会消耗站点额度的操作。仅在用户明确确认本次生成消耗后调用一次，传准备结果中的 tag，勿重复询问标签。结果不明严禁重试。done=false 时必须立即用 deliveryId 调用 spark_delivery 到完成，仅在原对话的 SparkProgram 专属播放器展示视频。不能借提交下载文件。',
     {
       ticket: z.string().uuid(),
       tag,
       confirmSpend: z.literal(true),
       autoDeliver: z.boolean().default(true).describe('默认在原对话自动回传。仅当用户明确关闭跟踪时传 false'),
       deliveryMode: z
-        .enum(['online', 'download'])
+        .literal('online', {
+          error: '仅支持专属播放器回传，deliveryMode 必须为 online。下载请在用户明确要求时单独执行。',
+        })
         .default('online')
-        .describe('默认直接用对话播放器在线播放。仅当用户明确要求保存视频时传 download'),
+        .describe('仅允许专属播放器，禁止下载或文件回传。'),
     },
     'sensitive',
   ),
@@ -304,13 +315,25 @@ export const tools = {
       refresh: z.boolean().default(false),
     },
   ),
-  spark_download: tool('按当前会话任务 ID 下载视频并保存到本机。', { id: taskId, scrolls }, 'write'),
+  spark_download: tool(
+    '按当前会话任务 ID 下载视频。' + downloadRule,
+    { id: taskId, scrolls, confirmDownload },
+    'sensitive',
+  ),
   spark_assets: tool('读取作品列表和临时标识，不返回素材签名链接。', {
     limit,
     offset: z.number().int().min(0).max(500).default(0),
   }),
-  spark_asset: tool('按作品临时标识读取详情及提示词。', { assetKey }),
-  spark_asset_download: tool('按作品临时标识核对作品并下载视频。', { assetKey }, 'write'),
+  spark_asset: tool('按作品临时标识读取详情及提示词。播放时传 preview=online，由专属播放器展示。', {
+    assetKey,
+    preview,
+    shotStarts,
+  }),
+  spark_asset_download: tool(
+    '按作品临时标识下载视频。' + downloadRule,
+    { assetKey, confirmDownload },
+    'sensitive',
+  ),
   spark_canvas_projects: tool('列出画布项目名称和绑定的标签。'),
   spark_canvas_open: tool(
     '按完整名称打开已有画布项目，可指定分画布，返回项目绑定、节点和连线。',
@@ -353,5 +376,9 @@ export const tools = {
     },
     'write',
   ),
-  spark_canvas_download: tool('保存指定画布节点的作品到本机。', node, 'write'),
+  spark_canvas_download: tool(
+    '保存指定画布节点的作品。' + downloadRule,
+    { ...node, confirmDownload },
+    'sensitive',
+  ),
 };

@@ -6,8 +6,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { withSelections, askParameters } from '../src/parameters.mjs';
 import { Deliveries, toolResponse, firstDelivery } from '../src/delivery.mjs';
-import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { mediaOrigin } from '../src/playback.mjs';
 
 test('a card wakes on phase changes while the agent waits for completion of the same single probe', async () => {
   const q = new Deliveries((fn) => fn(), { interval: 2 });
@@ -56,6 +55,7 @@ test('real SDK form selections expose no default, preserve inputs, and re-query 
     toolResponse({
       state: 'saved',
       deliveryId: 'x',
+      next: '![local](file:///a.mp4)',
       uri: 'file:///a.mp4',
       mimeType: 'video/mp4',
       bytes: 123,
@@ -78,7 +78,9 @@ test('real SDK form selections expose no default, preserve inputs, and re-query 
   assert.deepEqual(rounds[1].properties.duration.enum, ['4', '6', '8']);
   assert.deepEqual(rounds[1].required, ['duration', 'ratio']);
   const result = await client.callTool({ name: 'finished', arguments: {} });
-  assert.equal(result.content[1].type, 'resource_link');
+  assert.equal(result.content.length, 1);
+  assert.equal(result.structuredContent.state, 'no_preview');
+  assert.doesNotMatch(JSON.stringify(result), /a\.mp4|file:\/\/|resource_link/);
 });
 
 test('decline, unsupported clients and missing options cannot trigger an upload or submission', async () => {
@@ -161,19 +163,39 @@ test('the submission receipt is available while the first poll is still pending'
   }
 });
 
+test('a stale local delivery cannot replace the original task or leak a file path', async () => {
+  const submission = { submission: 'observed', id: '17', deliveryId: 'test', paragraphId: 'SD-EXAMPLE' };
+  const result = await firstDelivery(submission, async () => ({
+    state: 'saved',
+    deliveryId: 'test',
+    path: '/old/file.mp4',
+    next: 'show file',
+  }));
+  assert.equal(result.id, submission.id);
+  assert.equal(result.paragraphId, submission.paragraphId);
+  assert.equal(result.state, 'no_preview');
+  assert.doesNotMatch(JSON.stringify(result), /file\.mp4|show file/);
+});
 test('an already completed video can still return in the submission response', async () => {
   const q = new Deliveries((fn) => fn(), { interval: 3 });
   const receipt = q.start('A', async () => ({
-    state: 'saved',
-    path: join(tmpdir(), '临时 视频.mp4'),
-    bytes: 123,
+    state: 'playable',
+    _playback: mediaOrigin + '/demo.mp4?Expires=4102444800&OSSAccessKeyId=fixture&Signature=test',
   }));
   await q.read('A', { deliveryId: receipt.deliveryId, waitSeconds: 1 });
   const ready = await firstDelivery({ submission: 'observed', id: '1', ...receipt }, (input) =>
     q.read('A', input),
   );
   assert.equal(ready.done, true);
-  assert.equal(ready.state, 'saved');
+  assert.equal(ready.state, 'playable');
   assert.equal(ready.id, '1');
-  assert.equal(toolResponse(ready).content[1].type, 'resource_link');
+  const result = toolResponse(ready, {
+    tool: 'spark_submit',
+    capabilities: {
+      extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: ['text/html;profile=mcp-app'] } },
+    },
+  });
+  assert.equal(result.structuredContent.display, 'inline');
+  assert.ok(result._meta['sparkprogram/video']);
+  assert.doesNotMatch(JSON.stringify(result.content), /file:|resource_link|Signature/);
 });
