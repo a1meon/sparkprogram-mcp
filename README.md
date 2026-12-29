@@ -2,7 +2,9 @@
 
 [![Windows 和 macOS 测试](https://github.com/a1meon/sparkprogram-mcp/actions/workflows/test.yml/badge.svg)](https://github.com/a1meon/sparkprogram-mcp/actions/workflows/test.yml)
 
-[SparkAI](https://ai.sparkprogram.cn/) 的非官方 MCP 服务，支持准备视频、绑定参考素材、查询作品和管理画布。**从 0.8.0 起只调用 SparkAI 接口**，无需安装浏览器，也不会在失败时启动或操作浏览器。支持 Windows 和 macOS，可接入 Codex、Claude Code 和 Claude Desktop。
+SparkProgram MCP 让智能体直接调用 [SparkAI](https://ai.sparkprogram.cn/) 接口，上传素材、绑定提示词中的引用、生成视频和编辑画布。**从 0.8.0 起仅支持接口模式**，省去启动浏览器、加载网页和定位控件的等待。平台排队和模型生成时间由 SparkAI 决定。
+
+这是非官方项目，支持 Windows 和 macOS，可接入 Codex、Claude Code 和 Claude Desktop。
 
 **首次注册成功后，macOS 和 Windows 会自动弹出独立的登录窗口。** 在窗口中输入 SparkAI 账号和密码，验证并保存会话后窗口自动关闭。无需把密码发给智能体。
 
@@ -22,7 +24,7 @@
 
 ## 一句话使用
 
-> 用 SparkProgram MCP 上传素材、填写提示词并绑定素材，缺少的参数让我点选，确认后生成视频，完成后直接在本对话播放。
+> 用 SparkProgram MCP 自动上传素材、填写提示词并绑定素材，请我选择未指定的项目标签和参数，等我确认后生成视频，完成后直接在本对话播放。
 
 ## 一句话更新
 
@@ -31,6 +33,8 @@
 收到用户明确的更新请求时，智能体直接调用 `spark_update`，传入 `confirmUpdate: true`。没有用户请求时不自动更新。新版从 [GitHub 的 main 分支](https://github.com/a1meon/sparkprogram-mcp/tree/main) 获取代码，只允许快进合并，依赖变更时才运行 `npm ci --ignore-scripts`，随后启动新进程自检。不会改写客户端配置。来源不匹配、本地有修改或分支分叉时停止，保留本地文件。
 
 若旧版没有此工具，请智能体按下文“开发、更新与卸载”完成首次升级。已有任务请先等视频回传，升级后重新加载 MCP 或重启客户端。
+
+**从旧版升级到 0.8.0** 时可继续使用有效的本机 API 会话。以前只在网页登录过的用户，请通过独立登录窗口登录一次。旧流程请移除 `mode: "browser"` 和 `preview: "page"`，需要在线播放时传 `preview: "online"`。遇到接口报错或功能不支持，智能体应说明原因，不要打开浏览器或改用网页操作。
 
 ## 安装步骤
 
@@ -184,7 +188,7 @@ Windows 路径在 JSON 中可用正斜杠，例如 `D:/创作素材/参考图 01
 | 画布项目、打开、节点图、节点详情 | `spark_canvas_projects` · `spark_canvas_open` · `spark_canvas_graph` · `spark_canvas_node` |
 | 画布新增节点、连接、准备、下载 | `spark_canvas_add_node` · `spark_canvas_connect` · `spark_canvas_prepare` · `spark_canvas_download` |
 
-会话和任务通过接口分页读取。查找较早任务时可增大 `scrolls`。作品的 `assetKey` 仅用于当前连接，重新连接后请再次列出作品。
+`spark_sessions` 返回接口提供的会话列表。任务记录按游标分页，查找较早任务时可增大 `scrolls`。作品的 `assetKey` 仅用于当前连接，重新连接后请再次列出作品。
 
 ## 本机文件与运行方式
 
