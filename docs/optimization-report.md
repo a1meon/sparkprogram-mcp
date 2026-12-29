@@ -114,43 +114,27 @@
 - `spark_sessions` 默认返回 20 条，可传 `limit` 或 `keyword`。
 - `spark_delivery` 默认等待从 30 秒改为 50 秒，减少模型反复调用。
 
-## 安装测试版
+## 安装与更新
 
-已注册过旧版时，先等生成中的任务回传，并移除旧条目 `codex mcp remove sparkprogram`。
-
-下载测试分支：
+已安装旧版时，先等生成中的任务回传。之后让智能体更新 SparkProgram MCP，或在 `main` 分支的项目目录运行：
 
 ```bash
-git clone -b perf/token-latency-player https://github.com/a1meon/sparkprogram-mcp.git
+git pull --ff-only
 ```
 
-进入目录后依次运行：
+然后运行 `npm ci --ignore-scripts` 和 `npm run verify`，再重启客户端。
 
-```bash
-npm ci --ignore-scripts
-```
-
-```bash
-npm run verify
-```
-
-```bash
-node scripts/setup.mjs codex
-```
-
-注册后重启 Codex。Windows PowerShell 请将 `npm` 换为 `npm.cmd`。
-
-`spark_update` 只在 `main` 分支且没有本地修改时工作。测试分支请用 `git pull --ff-only` 更新。
+装过测试分支的，先运行 `git switch main`，再按上面的步骤更新。首次安装见 [README](../README.md#安装步骤)。
 
 ## 回滚
 
-合并之前，`main` 分支仍是原版 0.16.2。在项目目录切回：
+原版 0.16.2 对应提交 `7afc190`。在项目目录运行：
 
 ```bash
-git switch main
+git switch --detach 7afc190
 ```
 
-然后运行 `npm ci --ignore-scripts` 并重启 Codex。两版共用登录状态、段落和选片记录，原版会忽略新增的 `receipt-*.json`。
+然后运行 `npm ci --ignore-scripts` 并重启客户端。用 `git switch main` 回到新版。两版共用登录状态、段落和选片记录，原版会忽略新增的 `receipt-*.json`。
 
 ## 重新测量
 
