@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { check, hash, plan, publicPlan, unique } from './domain.mjs';
 import { id } from './http.mjs';
-import { binding, findProject, projects, taskState, tree } from './api-history.mjs';
+import { binding, findProject, projectList, projects, taskState, tree } from './api-history.mjs';
+import { cached, withFresh } from './cache.mjs';
 import { models, rows, selectVideo, mediaLabels, validateMedia, videoRequest } from './api-models.mjs';
 import { askParameters } from './parameters.mjs';
 import { previewTask } from './playback.mjs';
@@ -26,14 +27,31 @@ const nodeSummary = (n) => ({
       ? 'media'
       : 'unknown',
 });
-export async function canvas(api, args) {
-  const [project, tags] = await Promise.all([findProject(api, args.project), tree(api)]);
-  const tag = binding(tags, project, args.tag);
-  const boards = rows(await api.get(projects + '/' + id(project.id) + '/canvases'));
-  const selection = args.board
-    ? unique(boards, (x) => x.name === args.board, '分画布')
-    : boards.find((b) => b.recentlyUsed) || boards[0];
-  check(selection, '项目没有分画布。');
+// Names and board lists may be a few seconds old. The board itself is always
+// read again, every write is guarded by its version, and a call that relies on
+// the project label (live) reads the current binding.
+export async function canvas(api, args, { fresh = false, live = false } = {}) {
+  const locate = async (reload) => {
+    const options = { fresh: reload };
+    const [project, tags] = await Promise.all([
+      findProject(api, args.project, { fresh: reload || live }),
+      tree(api, options),
+    ]);
+    const tag = binding(tags, project, args.tag);
+    const boards = await cached(
+      api,
+      'boards:' + id(project.id),
+      15000,
+      async () => rows(await api.get(projects + '/' + id(project.id) + '/canvases')),
+      options,
+    );
+    const selection = args.board
+      ? unique(boards, (x) => x.name === args.board, '分画布')
+      : boards.find((b) => b.recentlyUsed) || boards[0];
+    check(selection, '项目没有分画布。');
+    return { project, tag, boards, selection };
+  };
+  const { project, tag, boards, selection } = await (fresh ? locate(true) : withFresh(api, locate));
   const path = canvases + id(selection.id);
   const record = await api.get(path);
   check(
@@ -201,7 +219,7 @@ function connect(c, args) {
 
 export async function canvasAction(api, tool, args, saveMedia) {
   if (tool === 'spark_canvas_projects') {
-    const items = rows(await api.get(projects));
+    const items = await projectList(api);
     return {
       projects: items.map((p, index) => ({
         index,
@@ -210,7 +228,7 @@ export async function canvasAction(api, tool, args, saveMedia) {
       })),
     };
   }
-  const c = await canvas(api, args);
+  const c = await canvas(api, args, { live: !!args.tag });
   if (tool === 'spark_canvas_open' || tool === 'spark_canvas_graph')
     return {
       ...c.summary,
@@ -253,7 +271,7 @@ export async function canvasAction(api, tool, args, saveMedia) {
 }
 
 export async function prepareNode(api, args) {
-  const c = await canvas(api, args),
+  const c = await canvas(api, args, { live: true }),
     node = getNode(c.data, args.nodeId),
     d = node.data;
   check(

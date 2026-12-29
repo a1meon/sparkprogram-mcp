@@ -1,6 +1,7 @@
 import { check, compact, unique } from './domain.mjs';
 import { askParameters } from './parameters.mjs';
 import { kinds } from './api-media.mjs';
+import { cached } from './cache.mjs';
 
 export function rows(value) {
   const records = Array.isArray(value) ? value : value?.records;
@@ -13,7 +14,8 @@ const permissions = {
   5: ['seedance_2.6_fast', 'seedance_26_fast'],
 };
 const ratios = ['21:9', '16:9', '4:3', '1:1', '3:4', '9:16'];
-export async function models(api) {
+export const models = (api, options) => cached(api, 'models', 300000, () => readModels(api), options);
+async function readModels(api) {
   const [configs, permissionsList] = await Promise.all([
     api.get('/sys/v1/space/config/seedance-model-list'),
     api.get('/sys/v1/module/user/list'),

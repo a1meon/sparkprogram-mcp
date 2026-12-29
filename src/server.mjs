@@ -1,39 +1,65 @@
 import { version } from './platform.mjs';
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { z } from 'zod';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { instructions, tools } from './tools.mjs';
+import { inputSchema, parseInput } from './listing.mjs';
+import { present } from './present.mjs';
 import { callWorker, safeError, workerStatus } from './ipc.mjs';
 import { plan, publicPlan, validateFiles } from './domain.mjs';
 import { health } from './doctor.mjs';
 import { withSelections } from './parameters.mjs';
 import { toolResponse, firstDelivery } from './delivery.mjs';
 import { registerPlayer, playerMeta, playerTools, supportsPlayer } from './player.mjs';
-import { updateInstallation } from './update.mjs';
 
 const client = randomUUID();
 const server = new McpServer({ name: 'sparkprogram', version }, { instructions });
 registerPlayer(server);
+server.registerResource(
+  'SparkProgram 使用细则',
+  'sparkprogram://guide',
+  { mimeType: 'text/markdown', description: '低频场景：登录、段落账本、画布、播放失败、恢复。' },
+  async (uri) => ({
+    contents: [
+      {
+        uri: uri.href,
+        mimeType: 'text/markdown',
+        text: await readFile(new URL('../docs/agent-guide.md', import.meta.url), 'utf8'),
+      },
+    ],
+  }),
+);
+const listing = [];
 for (const [tool, { description, schema, mode }] of Object.entries(tools)) {
+  const appOnly = tool.startsWith('spark_cut_');
+  const reads = ['local', 'read'].includes(mode);
+  const annotations = {
+    readOnlyHint: reads,
+    destructiveHint: mode === 'sensitive' || tool.endsWith('prepare'),
+    idempotentHint: reads,
+    openWorldHint: mode !== 'local',
+  };
+  const _meta = playerTools.includes(tool)
+    ? playerMeta
+    : appOnly
+      ? { ui: { visibility: ['app'] } }
+      : undefined;
+  listing.push({
+    name: tool,
+    description,
+    inputSchema: inputSchema(schema, appOnly),
+    annotations,
+    ...(_meta ? { _meta } : {}),
+  });
   server.registerTool(
     tool,
-    {
-      description,
-      _meta: playerTools.includes(tool)
-        ? playerMeta
-        : tool.startsWith('spark_cut_')
-          ? { ui: { visibility: ['app'] } }
-          : undefined,
-      inputSchema: schema,
-      annotations: {
-        readOnlyHint: ['local', 'read'].includes(mode),
-        destructiveHint: mode === 'sensitive' || tool.endsWith('prepare'),
-        idempotentHint: ['local', 'read'].includes(mode),
-        openWorldHint: mode !== 'local',
-      },
-    },
-    async (input, extra) => {
+    { description, _meta, inputSchema: z.looseObject({}), annotations },
+    async (raw, extra) => {
       try {
+        const input = parseInput(schema, raw);
         let result;
         const capabilities = server.server.getClientCapabilities();
         if (tool === 'spark_health')
@@ -43,12 +69,14 @@ for (const [tool, { description, schema, mode }] of Object.entries(tools)) {
             videoDisplay: supportsPlayer(capabilities) ? 'inline' : 'unavailable',
             ...(await workerStatus(client)),
           };
-        else if (tool === 'spark_update') result = await updateInstallation(input);
+        else if (tool === 'spark_update')
+          result = await (await import('./update.mjs')).updateInstallation(input);
         else if (tool === 'spark_replay') {
           result = await callWorker({
             client,
             tool: 'spark_delivery',
-            input: { deliveryId: input.deliveryId, waitSeconds: 0 },
+            // A task found again after a restart needs one status read first.
+            input: { deliveryId: input.deliveryId, waitSeconds: 5 },
           });
           if (!result.done || result.state !== 'playable')
             throw new Error('此回执尚无可在线播放的视频，请核对原任务，勿重复提交。');
@@ -68,11 +96,13 @@ for (const [tool, { description, schema, mode }] of Object.entries(tools)) {
           result = await firstDelivery(result, (args) =>
             callWorker({ client, tool: 'spark_delivery', input: args }),
           );
-        return toolResponse(result, { capabilities, tool, watchState: input.watchState });
+        return toolResponse(present(tool, input, result), { capabilities, tool, watchState: input.watchState });
       } catch (e) {
         return { isError: true, content: [{ type: 'text', text: safeError(e) }] };
       }
     },
   );
 }
+// Publish the compact schemas. Validation above still uses the full ones.
+server.server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: listing }));
 await server.connect(new StdioServerTransport());

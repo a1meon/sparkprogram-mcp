@@ -145,18 +145,52 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
   };
   const length = (clips) => clips.reduce((s, c) => s + c.end - c.start, 0);
   const fill = (el, v) => el.style.setProperty('--fill', Math.max(0, Math.min(1, v)) * 100 + '%');
-  function progress() {
+  const write = (el, text) => {
+    if (el.textContent !== text) el.textContent = text;
+  };
+  // The media clock only reports four times a second. Follow it on every
+  // frame while playing, and leave labels for assistive tools to the event.
+  let frame, live;
+  const smooth = typeof requestAnimationFrame === 'function';
+  function follow() {
+    frame = undefined;
+    if (video.paused || video.ended) return;
+    progress(true);
+    frame = requestAnimationFrame(follow);
+  }
+  const glide = () => {
+    if (smooth && frame === undefined) frame = requestAnimationFrame(follow);
+  };
+  // Motion explains a change. Skip it when the system asks for less.
+  const calm = () => !!doc.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  const ease = 'cubic-bezier(0.22, 1, 0.36, 1)';
+  const motion = (el, frames, duration = 240) => {
+    if (el?.animate && !calm()) el.animate(frames, { duration, easing: ease });
+  };
+  function nowPlaying() {
+    const shot = shots.range() ? 0 : (shots.at?.(video.currentTime) ?? 0);
+    const buttons = get('numbers').children;
+    if (shot === live && (!shot || buttons[shot - 1]?.dataset.live)) return;
+    live = shot;
+    for (const [i, b] of Array.from(buttons).entries()) {
+      if (i + 1 === shot) b.dataset.live = 'true';
+      else delete b.dataset.live;
+    }
+  }
+  function progress(frameOnly = false) {
     const focus = shots.range(),
       start = focus?.start ?? 0,
       end = focus?.end ?? video.duration;
     if (!Number.isFinite(end) || end <= start) return;
     const elapsed = Math.max(0, Math.min(video.currentTime - start, end - start));
-    get('time').textContent = time(elapsed);
-    get('duration').textContent = time(end - start);
+    write(get('time'), time(elapsed));
+    write(get('duration'), time(end - start));
     const rail = get('seek');
-    rail.value = String(elapsed / (end - start));
-    rail.setAttribute('aria-valuetext', stamp(video.currentTime) + ' 秒');
-    fill(rail, Number(rail.value));
+    const ratio = elapsed / (end - start);
+    rail.value = String(ratio);
+    if (frameOnly !== true) rail.setAttribute('aria-valuetext', stamp(video.currentTime) + ' 秒');
+    fill(rail, ratio);
+    nowPlaying();
   }
   function volume() {
     const silent = video.muted || video.volume === 0;
@@ -165,10 +199,29 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     rail.value = String(silent ? 0 : video.volume);
     fill(rail, Number(rail.value));
   }
-  const transport = () =>
-    icon(get('toggle'), video.paused ? 'play' : 'pause', video.paused ? '播放' : '暂停');
-  function toggle() {
+  let shown;
+  function transport() {
+    if (!video.paused) glide();
+    if (shown === video.paused) return;
+    shown = video.paused;
+    icon(get('toggle'), shown ? 'play' : 'pause', shown ? '播放' : '暂停');
+  }
+  function toggle(event) {
     if (!get('trim').hidden) return;
+    // Confirm a click on the picture where the eyes are.
+    if (event?.currentTarget === video) {
+      const pulse = get('pulse');
+      icon(pulse, video.paused ? 'play' : 'pause', '');
+      motion(
+        pulse,
+        [
+          { opacity: 0, transform: 'translate(-50%, -50%) scale(0.7)' },
+          { opacity: 1, transform: 'translate(-50%, -50%) scale(1)', offset: 0.3 },
+          { opacity: 0, transform: 'translate(-50%, -50%) scale(1.18)' },
+        ],
+        520,
+      );
+    }
     if (video.paused) video.play()?.catch(() => report('无法起播，请再点一次播放。'));
     else video.pause();
   }
@@ -189,7 +242,8 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     on('play', transport);
     on('pause', transport);
     on('volumechange', volume);
-    on('timeupdate', progress);
+    on('timeupdate', () => progress());
+    on('seeked', () => progress());
   }
   bind(video);
   get('seek').oninput = (e) => {
@@ -199,6 +253,22 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     if (Number.isFinite(b)) video.currentTime = Math.min(b - 0.02, a + Number(e.target.value) * (b - a));
     progress();
   };
+  // Preview the time and shot under the pointer before seeking.
+  get('seekRuler').addEventListener('pointermove', (e) => {
+    const box = get('seek').getBoundingClientRect();
+    const r = shots.range(),
+      a = r?.start ?? 0,
+      b = r?.end ?? video.duration;
+    if (!Number.isFinite(b) || !(box.width > 10)) return;
+    const x = Math.max(0, Math.min(1, (e.clientX - box.left - 5) / (box.width - 10)));
+    const at = a + x * (b - a);
+    const shot = r ? 0 : (shots.at?.(at) ?? 0);
+    const peek = get('peek');
+    write(peek, stamp(at - a) + (shot ? '  镜头 ' + pad(shot) : ''));
+    const half = peek.offsetWidth / 2;
+    const left = Math.max(half, Math.min(box.width - half, 5 + x * (box.width - 10)));
+    peek.style.setProperty('--x', left + 'px');
+  });
   get('volume').oninput = (e) => {
     video.volume = Number(e.target.value);
     video.muted = !video.volume;
@@ -369,7 +439,11 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     get('shots').inert = loading;
     get('memo').disabled = !range || writing;
     get('memo').title = chosen?.note || (range ? '给' + clipName(range.shot) + '写备注' : '正在读取视频时长');
-    get('trayCount').textContent = items.length ? String(items.length) : '';
+    const total = items.length ? String(items.length) : '';
+    if (get('trayCount').textContent !== total) {
+      get('trayCount').textContent = total;
+      motion(get('trayCount'), [{ transform: 'translateY(-5px)', opacity: 0 }, { transform: 'none', opacity: 1 }]);
+    }
     get('library').setAttribute('aria-label', '选片夹，' + items.length + ' 条');
     if (!range || get('note').dataset.key !== meta.id + ':' + range.shot) get('noteLine').hidden = true;
     progress();
@@ -541,8 +615,16 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
       );
     if (rows.children.length !== children.length || children.some((row, i) => row !== rows.children[i])) {
       const top = rows.scrollTop;
+      // Let a reordered row travel to its new place, and new rows settle in.
+      const before = new Map(Array.from(rows.children).map((row) => [row, row.offsetTop]));
       rows.replaceChildren(...children);
       rows.scrollTop = top;
+      for (const row of children) {
+        const moved = before.get(row) - row.offsetTop;
+        if (moved) motion(row, [{ transform: `translateY(${moved}px)` }, { transform: 'none' }], 280);
+        else if (!before.has(row))
+          motion(row, [{ opacity: 0, transform: 'translateY(5px)' }, { opacity: 1, transform: 'none' }], 200);
+      }
       const visible = new Set(children);
       for (const [key, row] of rowNodes) if (!visible.has(row)) rowNodes.delete(key);
     }
@@ -996,6 +1078,7 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     compare = target?.compare ?? 0;
     if (takes.length && index() < 0) takes = [];
     if (!job) report(meta.id && !connected ? '此客户端仅支持本卡临时选片，无法跨版本或导出。' : '');
+    shown = live = undefined;
     transport();
     volume();
     render();

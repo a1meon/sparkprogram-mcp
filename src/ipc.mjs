@@ -92,7 +92,12 @@ export async function callWorker(data) {
     if (!unavailable(e)) throw e;
   }
   // A stopped worker cannot hold a previously verified tag.
-  if ((data.tool === 'spark_prepare' || data.tool === 'spark_canvas_prepare') && !data.input?.tag)
+  // With a saved login the worker can still resolve it from its own records.
+  if (
+    (data.tool === 'spark_prepare' || data.tool === 'spark_canvas_prepare') &&
+    !data.input?.tag &&
+    !(await lstat(join(dir, 'api-session.json')).catch(() => null))
+  )
     requireTag();
   check(
     data.tool === 'spark_open' || directTools.has(data.tool),
@@ -110,8 +115,9 @@ export async function callWorker(data) {
     startError = err;
   });
   worker.unref();
-  for (let i = 0; i < 45; i++) {
-    await sleep(Math.min(25 * (i + 1), 130));
+  for (let i = 0; i < 80; i++) {
+    // A warm start takes well under 200 ms. Check often, then back off.
+    await sleep(i < 20 ? 15 : 100);
     if (startError) throw new Error('启动本机进程失败 ' + startError.code);
     try {
       return await request(data);

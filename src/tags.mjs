@@ -1,7 +1,8 @@
 import { check, compact } from './domain.mjs';
+import { remember } from './cache.mjs';
 
 export const askTag =
-  '必须落实项目标签 tag。用户指定优先，同一项目或同段修改沿用已确定标签，不重复询问。首次按剧本与 spark_tags 的可用标签识别，只有不确定时才问用户“这次选哪个项目标签？”。不能套用无关历史或默认创作。';
+  '缺少已确定的项目标签 tag。用户指定优先，同段或同项目沿用。不能唯一确定时问用户“这次选哪个项目标签？”，不猜测，不套用默认创作。';
 
 // Only explicit project names and distinctive suffixes can resolve a label
 // locally. The agent can also compare script context with the returned options.
@@ -48,6 +49,9 @@ export function scriptTag(tags, script) {
 // Owned by one API connection. Never use the last unrelated selection.
 export class TagMemory {
   entries = new Map();
+  #set(key, entry) {
+    remember(this.entries, key, entry, 500);
+  }
   scope({ project, session }) {
     return project ? 'canvas:' + project : session ? 'session:' + session : null;
   }
@@ -61,8 +65,8 @@ export class TagMemory {
   }
   remember(a, tag) {
     const scope = this.scope(a);
-    if (scope) this.entries.set(scope, { scope, tag });
-    if (a.paragraphId) this.entries.set('paragraph:' + a.paragraphId, { scope, tag });
+    if (scope) this.#set(scope, { scope, tag });
+    if (a.paragraphId) this.#set('paragraph:' + a.paragraphId, { scope, tag });
   }
   rebind(a, tag) {
     const scope = this.scope(a);

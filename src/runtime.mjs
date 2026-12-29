@@ -6,7 +6,8 @@ import { ApiRuntime } from './api.mjs';
 import { loadSession, SparkHTTP, signIn } from './http.mjs';
 
 export class Runtime {
-  constructor({ enqueue = (fn) => fn(), read = loadSession } = {}) {
+  constructor({ enqueue = (fn) => fn(), read = loadSession, receipts = null } = {}) {
+    this.receipts = receipts;
     this.read = read;
     this.clients = new Map();
     this.pending = new Map();
@@ -38,11 +39,45 @@ export class Runtime {
       if (this.pending.get(client) === tail) this.pending.delete(client);
     }
   }
+  #connect(client, credentials) {
+    let active = this.clients.get(client);
+    if (!active || hash(credentials) !== hash(active.api.session))
+      active = new ApiRuntime(
+        client,
+        new SparkHTTP(credentials, fetch, this.read),
+        this.deliveries,
+        undefined,
+        undefined,
+        this.receipts,
+      );
+    // Keep the most recently used connections. Never drop one with a draft.
+    this.clients.delete(client);
+    this.clients.set(client, active);
+    if (this.clients.size > 40)
+      for (const [key, item] of this.clients)
+        if (key !== client && !item.draft && !this.pending.has(key)) {
+          this.clients.delete(key);
+          break;
+        }
+    return active;
+  }
+  // A reloaded client has a new identity, and a restarted worker has no jobs.
+  // The private receipt proves the account and space before anything is read.
+  async #recover(client, deliveryId) {
+    const credentials = this.receipts && (await this.read().catch(() => null));
+    const record = credentials && (await this.receipts.load(credentials, deliveryId));
+    if (!record) return;
+    check(record.taskId, '该次提交结果未知，可能已扣费。请用 spark_tasks 核对原会话，禁止重新提交。');
+    const active = this.#connect(client, credentials);
+    if (this.deliveries.has(deliveryId)) this.deliveries.adopt(deliveryId, client);
+    else active.follow(record);
+  }
   async #execute(client, tool, input) {
     check(Object.hasOwn(tools, tool), '未知操作。');
     if (
       (tool === 'spark_prepare' || tool === 'spark_canvas_prepare') &&
       !input?.tag &&
+      !input?.prompt &&
       !this.clients.has(client)
     )
       requireTag(input?.tag);
@@ -50,23 +85,25 @@ export class Runtime {
     if (a.tag) requireTag(a.tag);
     let active = this.clients.get(client);
     if (tool === 'spark_health') return { mode: active ? 'api' : null };
-    if (tool === 'spark_delivery') return this.deliveries.read(client, a);
+    if (tool === 'spark_delivery') {
+      if (!this.deliveries.has(a.deliveryId, client)) await this.#recover(client, a.deliveryId);
+      return this.deliveries.read(client, a);
+    }
     if (
       tool === 'spark_open' ||
       tool === 'spark_paragraph' ||
+      tool === 'spark_resume' ||
       tool.startsWith('spark_cut_') ||
       (!active && directTools.has(tool))
     ) {
       const credentials = await this.read();
       if (!credentials) {
         this.clients.delete(client);
+        if (tool === 'spark_prepare' || tool === 'spark_canvas_prepare') requireTag(a.tag);
         check(tool === 'spark_open', '请先调用 spark_open 连接 SparkAI。' + signIn);
         return { area: a.area, mode: 'api', ready: false, loginRequired: true, message: signIn };
       }
-      if (!active || hash(credentials) !== hash(active.api.session)) {
-        active = new ApiRuntime(client, new SparkHTTP(credentials, fetch, this.read), this.deliveries);
-        this.clients.set(client, active);
-      }
+      active = this.#connect(client, credentials);
       if (tool === 'spark_open') return active.open(a.area);
     }
     check(

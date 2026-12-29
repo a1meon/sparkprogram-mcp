@@ -3,6 +3,7 @@ import { check } from './domain.mjs';
 import { safeError } from './ipc.mjs';
 import { renderPlayer } from './player.mjs';
 import { noPlayback } from './playback.mjs';
+import { transientRead } from './http.mjs';
 
 // Old processes may still have a file receipt. Never forward its path, URI
 // or instructions to embed a local file as a substitute for the app.
@@ -12,8 +13,14 @@ function playerOnly(result) {
   for (const key of ['id', 'paragraphId', 'source']) if (result[key] != null) receipt[key] = result[key];
   return receipt;
 }
-const next =
-  '立即用原 deliveryId 调用 spark_delivery 等待成片。done=false 时继续调用，不要结束本轮或要求用户再问。禁止再次提交。';
+const next = '立即用原 deliveryId 调用 spark_delivery，直到 done。禁止再次提交。';
+const finished = 200;
+// Poll quickly while a result is likely and slow down on long renders. A
+// status change still wakes the card and the agent at once.
+function pollGap(state, elapsed) {
+  if (state === 'running') return elapsed < 120000 ? 1000 : elapsed < 600000 ? 2000 : 4000;
+  return elapsed < 60000 ? 2000 : elapsed < 600000 ? 3000 : 5000;
+}
 
 // Canvas writes share a queue. Waiting for a receipt never holds that queue.
 export class Deliveries {
@@ -26,12 +33,13 @@ export class Deliveries {
     this.interval = interval;
     this.lifetime = lifetime;
   }
-  start(client, probe, key, { independent = false, paragraphId } = {}) {
+  start(client, probe, key, { independent = false, paragraphId, deliveryId = randomUUID(), changed: notify } = {}) {
     const started = Date.now();
     const run = independent ? (fn) => fn() : this.enqueue;
-    const deliveryId = randomUUID();
     const job = {
-      client,
+      clients: new Set([client]),
+      notify,
+      misses: 0,
       key,
       deliveryId,
       state: 'waiting',
@@ -51,6 +59,7 @@ export class Deliveries {
           return probe();
         });
         if (job.done) return;
+        job.misses = 0;
         if (result.state === 'saved') {
           this.finish(job, noPlayback());
         } else if (
@@ -63,16 +72,24 @@ export class Deliveries {
           const changed = job.state !== result.state;
           job.state = result.state;
           job.updatedAt = new Date().toISOString();
-          if (changed) for (const wake of job.waiters) wake();
-          // Keep queues inexpensive. During active generation, shorten the
-          // gap until the next status check. Never overlap two polls.
-          const running = job.state === 'running' && Date.now() - started < 120000;
-          const interval = this.interval ?? (running ? 1000 : 2000);
+          if (changed) {
+            for (const wake of job.waiters) wake();
+            notify?.(job.state);
+          }
+          // Never overlap two polls.
+          const interval = this.interval ?? pollGap(job.state, Date.now() - started);
           job.timer = setTimeout(tick, interval);
           job.timer.unref();
         }
       } catch (err) {
-        // Never repeat a generation request.
+        if (job.done) return;
+        // A dropped connection says nothing about the render. Repeat the same
+        // status read with a growing gap. Never repeat a generation request.
+        if (transientRead(err) && ++job.misses <= 30) {
+          job.timer = setTimeout(tick, this.interval ?? Math.min(2000 * 2 ** (job.misses - 1), 30000));
+          job.timer.unref();
+          return;
+        }
         this.finish(job, { state: 'stopped', message: safeError(err) });
       }
     };
@@ -87,6 +104,9 @@ export class Deliveries {
     job.done = true;
     job.result = result;
     for (const wake of job.waiters) wake();
+    job.notify?.(result.state);
+    const done = [...this.#jobs.values()].filter((j) => j.done);
+    for (const old of done.slice(0, Math.max(0, done.length - finished))) this.#jobs.delete(old.deliveryId);
     // Retain an idempotent receipt without keeping the process alive.
     const expiry = setTimeout(() => this.#jobs.delete(job.deliveryId), 24 * 3600000);
     expiry.unref();
@@ -97,10 +117,22 @@ export class Deliveries {
         this.finish(job, { state: 'stopped', message: '该节点已开始新的提交，停止回传旧结果。' });
     }
   }
+  has(deliveryId, client) {
+    const job = this.#jobs.get(deliveryId);
+    return !!job && (client === undefined || job.clients.has(client));
+  }
+  // Call only after the receipt proved the same account and space.
+  adopt(deliveryId, client) {
+    this.#jobs.get(deliveryId)?.clients.add(client);
+  }
+  stateOf(deliveryId) {
+    const job = this.#jobs.get(deliveryId);
+    return job && (job.done ? job.result.state : job.state);
+  }
   async read(client, { deliveryId, waitSeconds, watchState }) {
     const job = this.#jobs.get(deliveryId);
     check(
-      job && job.client === client,
+      job && job.clients.has(client),
       '回传凭据无效、已过期或不属于当前客户端。请核对原任务，不要重新提交。',
     );
     // The card and the agent share one worker probe. Only the card wakes on a
@@ -153,8 +185,8 @@ export function toolResponse(input, options) {
     _meta = undefined;
     result.display = cardActive ? 'original_card' : 'replay_required';
     result.next = cardActive
-      ? '原状态卡正在接收成片。不要重复打开播放器或再次提交。'
-      : '原状态卡未连接。立即用本次 deliveryId 调用一次 spark_replay 展示成片，不重新生成。';
+      ? '原卡正在接收成片，不要重复打开或再次提交。'
+      : '原卡未连接。立即用本次 deliveryId 调用一次 spark_replay，不重新生成。';
   }
   const content = [{ type: 'text', text: JSON.stringify(result) }];
   return { content, structuredContent: result, ...(_meta ? { _meta } : {}) };

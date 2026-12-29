@@ -1,6 +1,6 @@
 # SparkAI 网站请求与返回字段
 
-**SparkProgram MCP 0.16.2 仅通过接口访问 SparkAI。** 登录使用本机独立窗口，生成、进度查询和画布读写直接请求服务端，不启动浏览器。工具列表及参数示例见 [README](https://github.com/a1meon/sparkprogram-mcp#readme)。
+**SparkProgram MCP 0.17.0 仅通过接口访问 SparkAI。** 登录使用本机独立窗口，生成、进度查询和画布读写直接请求服务端，不启动浏览器。工具列表及参数示例见 [README](https://github.com/a1meon/sparkprogram-mcp#readme)。
 
 ## MCP 常用操作与接口
 
@@ -10,6 +10,7 @@
 | 查询模型 | `GET /sys/v1/module/user/list` 与 `GET /sys/v1/space/config/seedance-model-list` | `spark_controls` 直接返回可选模型和参数，无需先加载会话 |
 | 选择标签 | `GET /sys/v1/ai/conversation-tag/enabled-list` 返回项目树 | `spark_tags` 按剧本与当前连接的项目、段落记录确定标签，不确定再询问 |
 | 提交视频 | `POST /sys/v1/ai/video-generation/task` 返回 `taskId` | `spark_submit` 仅在标签一致且用户确认消耗额度后提交一次 |
+| 恢复任务 | 不写站点。读取本机回执，再按任务 ID 查一次进度接口 | `spark_resume` 用于上下文压缩或重启之后，只恢复同一账号和空间的任务，不会提交 |
 | 查询进度 | 普通视频用 `GET /sys/v1/ai/video-generation/task/{id}`，画布用 `GET /sys/v1/ai/task/{id}` | 后台按任务 ID 查询，`spark_delivery` 向原连接回传结果 |
 | 按段落 ID 查视频 | 本机按账号、空间和段落 ID 找到任务，再调用对应的进度接口 | `spark_paragraph` 可独立查找普通视频与画布视频。每次播放重新核对站点返回的临时地址。 |
 | 画布读写 | 对 `/sys/v1/canvases/{id}` 使用 `GET` 读取画布，使用 `PUT` 提交 `data` 与 `version` | 只操作已同步的画布，版本冲突时停止写入，提示重新读取 |

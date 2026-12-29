@@ -27,6 +27,9 @@ export const directTools = new Set([
   'spark_canvas_graph',
   'spark_canvas_node',
   'spark_prepare',
+  'spark_canvas_prepare',
+  'spark_delivery',
+  'spark_resume',
 ]);
 export const projectDir = fileURLToPath(new URL('../', import.meta.url));
 export const inbox = join(projectDir, 'inbox');
@@ -106,6 +109,8 @@ export async function validateFiles(files, allowedRoots = roots) {
     );
     file.path = actual;
     file.bytes = s.size;
+    // Any edit, replacement or move changes at least one of these fields.
+    file.stamp = [actual, s.dev, s.ino, s.size, s.mtimeMs, s.ctimeMs].join(':');
   }
   return files;
 }

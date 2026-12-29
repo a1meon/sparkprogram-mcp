@@ -4,6 +4,7 @@ import { lstat, unlink } from 'node:fs/promises';
 import { Runtime } from './runtime.mjs';
 import { privateDir, socket, safeError } from './ipc.mjs';
 import { check } from './domain.mjs';
+import { ReceiptStore } from './receipts.mjs';
 
 if (!system.windows) process.umask(0o077);
 const expectedAccess = await privateDir();
@@ -15,7 +16,7 @@ function enqueue(fn) {
   chain = task.catch(() => {});
   return task;
 }
-const runtime = new Runtime({ enqueue });
+const runtime = new Runtime({ enqueue, receipts: new ReceiptStore() });
 const worker = createServer((conn) => {
   conn.setEncoding('utf8');
   conn.on('error', () => {});

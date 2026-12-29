@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { lstat, readFile, rename, unlink, writeFile } from 'node:fs/promises';
-import { check, hash } from './domain.mjs';
+import { check, hash, sleep } from './domain.mjs';
 import { dir, privateDir } from './ipc.mjs';
 import { system } from './platform.mjs';
 
@@ -33,12 +33,13 @@ export function unwrap(payload, status = 200, raw = false) {
   )
     throw new Error('登录已失效或账号无权限。' + signIn);
   if (status === 409 || code === 409) throw new Error('画布版本冲突，请重新读取节点。未强制覆盖。');
-  check(
-    status >= 200 && status < 300 && code === 200,
-    'SparkAI 请求未完成（状态 ' +
-      (status === 200 ? code : status) +
-      '），请核对权限与参数，写入操作不可盲目重试。',
-  );
+  if (!(status >= 200 && status < 300 && code === 200)) {
+    const actual = status === 200 ? code : status;
+    throw Object.assign(
+      new Error('SparkAI 请求未完成（状态 ' + actual + '），请核对权限与参数，写入操作不可盲目重试。'),
+      { code: 'SPARK_STATUS', status: actual },
+    );
+  }
   if (payload?.status != null && Object.hasOwn(payload, 'result')) return payload.result;
   if (payload?.code != null && Object.hasOwn(payload, 'data')) return payload.data;
   if (raw && payload?.AccessKeyId) return payload;
@@ -138,15 +139,41 @@ export async function loadSession() {
     throw err;
   }
 }
+// Only status reads may be repeated. A failed write always needs a manual check.
+export const transientRead = (error) =>
+  error?.method === 'GET' &&
+  (error.code === 'SPARK_TRANSPORT' ||
+    (error.code === 'SPARK_STATUS' && (error.status === 429 || error.status >= 500)));
 export class SparkHTTP {
   constructor(session, transport = fetch, read = loadSession) {
     this.session = valid(session);
+    this.identity = hash(this.session);
     this.transport = transport;
     this.read = read;
   }
+  async verify() {
+    check(hash(await this.read()) === this.identity, '登录已经切换，请重新调用 spark_open。');
+  }
   async request(method, path, body, query) {
-    check(hash(await this.read()) === hash(this.session), '登录已经切换，请重新调用 spark_open。');
-    return send(method, path, { body, query, session: this.session, transport: this.transport });
+    const attempt = async () => {
+      await this.verify();
+      return send(method, path, { body, query, session: this.session, transport: this.transport });
+    };
+    const started = Date.now();
+    try {
+      return await attempt();
+    } catch (error) {
+      // Repeat one dropped read, for example on a stale keep-alive socket.
+      // Never repeat a write, an HTTP status or a request that timed out.
+      if (method !== 'GET') throw error;
+      if (error.code === 'SPARK_TRANSPORT' && Date.now() - started < 3000) {
+        await sleep(150);
+        return attempt().catch((e) => {
+          throw e.code ? Object.assign(e, { method }) : e;
+        });
+      }
+      throw error.code ? Object.assign(error, { method }) : error;
+    }
   }
   get(path, query) {
     return this.request('GET', path, undefined, query);

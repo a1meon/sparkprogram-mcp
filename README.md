@@ -6,7 +6,7 @@ SparkProgram MCP 让智能体直接调用 [SparkAI](https://ai.sparkprogram.cn/)
 
 这是非官方项目，支持 Windows 和 macOS，可接入 Codex、Claude Code 和 Claude Desktop。
 
-**0.16.2 版调整了播放栏、切点工具和修改意见输入框。** 视频只通过 SparkProgram 专属播放器回传和重播。查看视频不会自动下载。点分割图标可在整片进度条上逐帧校准切点。点圆形气泡可汇总修改意见。播放栏和选片夹都能导出原片与选片索引。每段独立选片，修订版共用同一选片夹。视频默认全能参考，自动采用有效的导演建议秒数。首次按剧本识别项目标签，修改同段时沿用。
+**0.17.0 版缩短了工具说明和返回内容，减少重复请求，任务在重启或上下文压缩后可以恢复，播放器动效更连贯。** 改动与实测见[优化报告](docs/optimization-report.md)。视频只通过 SparkProgram 专属播放器回传和重播。查看视频不会自动下载。点分割图标可在整片进度条上逐帧校准切点。点圆形气泡可汇总修改意见。播放栏和选片夹都能导出原片与选片索引。每段独立选片，修订版共用同一选片夹。视频默认全能参考，自动采用有效的导演建议秒数。首次按剧本识别项目标签，修改同段时沿用。
 
 **首次注册成功后，macOS 和 Windows 会自动弹出独立的登录窗口。** 在窗口中输入 SparkAI 账号和密码，验证并保存会话后窗口自动关闭。无需把密码发给智能体。
 
@@ -79,7 +79,7 @@ npm ci --ignore-scripts
 
 ### 3. 在客户端确认
 
-保留仓库和 `node_modules`。重启客户端或新开会话，请智能体调用 `spark_health`。服务注册 40 个工具，其中 9 个供播放器使用，支持应用可见性设置的客户端会给智能体列出 31 个。返回值中的 `os`、`platform`、`supportedModes` 和 `videoDisplay` 可用于确认当前运行环境。如果暂时无法重载客户端，请区分本机服务自检与客户端内验证。
+保留仓库和 `node_modules`。重启客户端或新开会话，请智能体调用 `spark_health`。服务注册 41 个工具，其中 9 个供播放器使用，支持应用可见性设置的客户端会给智能体列出 32 个。返回值中的 `os`、`platform`、`supportedModes` 和 `videoDisplay` 可用于确认当前运行环境。如果暂时无法重载客户端，请区分本机服务自检与客户端内验证。
 
 | 位置或设置 | Windows | macOS |
 | --- | --- | --- |
@@ -172,12 +172,12 @@ Windows 路径在 JSON 中可用正斜杠，例如 `D:/创作素材/参考图 01
 生成期间由 `spark_submit` 显示一张状态卡。客户端支持 [MCP Apps 工具调用](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx#host-capabilities) 时，原卡显示排队和生成状态，首帧就绪后切换为播放器。`spark_delivery` 只读取回执，多次等待不再创建新卡。客户端的“隐藏 Sparkprogram”用于折叠视图，不能据此判断提交或扣费次数。
 
 - `spark_submit` 仅接受 `deliveryMode: "online"`，省略时自动使用。旧的 `deliveryMode: "download"` 会在提交前被拒绝。默认 `autoDeliver: true`，用户明确要求停止自动跟踪时才设置 `autoDeliver: false`。关闭跟踪不会保存视频。
-- 提交成功后立即返回任务回执，后台跟踪进度。收到 `deliveryId` 且 `done: false` 时，保持本轮对话运行，立即调用 `spark_delivery` 直至 `done: true`。每次默认最多等 30 秒，结果到达就返回，不额外休眠。前两分钟内的生成中任务约每秒检查一次，排队或长任务约每 2 秒一次。最长跟踪两小时。平台排队和模型渲染用时取决于 SparkAI。
+- 提交成功后立即返回任务回执，后台跟踪进度。收到 `deliveryId` 且 `done: false` 时，保持本轮对话运行，立即调用 `spark_delivery` 直至 `done: true`。每次默认最多等 50 秒，结果到达就返回，不额外休眠。前两分钟内的生成中任务约每秒检查一次，排队或长任务会放慢。查询时短暂断网会退避重试，不影响任务。最长跟踪两小时。平台排队和模型渲染用时取决于 SparkAI。
 - 智能体调用 `spark_delivery` 时只传 `deliveryId`。`display: "original_card"` 表示原卡已在跟踪，避免重复打开播放工具。客户端支持内嵌显示但原卡未连接时，回执为 `display: "replay_required"`，智能体用同一 `deliveryId` 调用一次 `spark_replay` 展示成片，不提交新任务。
 - `spark_health.videoDisplay` 为 `inline` 时，对话播放器直接读取站点签发的临时视频地址，默认静音循环播放。可用播放器控件打开声音。实际起播取决于客户端的媒体权限、格式支持和网络。卡片初始化超过 8 秒或协议不兼容时会提示「专属播放器未连接」。客户端稍后成功连接，仍可使用原卡。`unavailable` 表示当前客户端未声明支持内嵌播放，此时只提示完成，不会打开外部网页或自动下载。
 - 重播时按来源调用 `spark_task`、`spark_paragraph`、`spark_canvas_node` 或 `spark_asset`，传 `preview: "online"`。如果只看得到普通播放条，可以说“用 SparkProgram 专属播放器重播原任务，不要重新生成”。只查询详情时可以省略 `preview`。
 - 播放报错或首帧等待超过 12 秒时，播放器会在原卡自动重试一次。允许工具回调且有任务 ID 时，重新查询同一任务的播放地址。无法回调时，只能重试仍然有效的原视频流。重试仍失败时可以手动刷新，不会自动下载或再次提交。切换版本失败时保留原画面。
-- 本地 stdio 服务无法自行唤醒已经结束的聊天。回传凭据只供发起任务的 MCP 连接使用，本机工作进程存续期间最多保存 24 小时。临时视频地址另有独立的过期时间。客户端重启后可以重新查询原任务。
+- 本地 stdio 服务无法自行唤醒已经结束的聊天。临时视频地址另有独立的过期时间。客户端或工作进程重启后，用 `spark_resume` 按 `deliveryId`、任务 ID 或段落 ID 恢复，仅限同一账号和空间。
 
 ### 整片和单镜头播放
 
@@ -284,13 +284,32 @@ macOS 和 Windows 会在所选本机文件夹内新建独立的 `SparkAI-…` �
 | 环境检查、离线素材计划、连接站点、可用参数 | `spark_health` · `spark_plan` · `spark_open` · `spark_controls` |
 | 可选标签、当前绑定、修改绑定 | `spark_tags` · `spark_binding` · `spark_bind` |
 | 新建、列出、切换会话 | `spark_new_session` · `spark_sessions` · `spark_switch_session` |
-| 准备、复核、提交、等待视频回传、按回执重播 | `spark_prepare` · `spark_review` · `spark_submit` · `spark_delivery` · `spark_replay` |
+| 准备、复核、提交、等待视频回传、按回执重播、恢复任务 | `spark_prepare` · `spark_review` · `spark_submit` · `spark_delivery` · `spark_replay` · `spark_resume` |
 | 播放器专用，读取选片、切换版本、命名、保存切点和清单、导出和进度 | `spark_cut_list` · `spark_cut_play` · `spark_cut_fullscreen` · `spark_cut_opinions` · `spark_cut_name` · `spark_cut_timeline` · `spark_cut_edit` · `spark_cut_export` · `spark_cut_status` |
 | 按导演段落 ID 查询版本、进度和播放视频 | `spark_paragraph` |
 | 查询历史、任务详情、视频下载 | `spark_tasks` · `spark_task` · `spark_download` |
 | 作品列表、详情、下载 | `spark_assets` · `spark_asset` · `spark_asset_download` |
 | 画布项目、打开、节点图、节点详情 | `spark_canvas_projects` · `spark_canvas_open` · `spark_canvas_graph` · `spark_canvas_node` |
 | 画布新增节点、连接、准备、下载 | `spark_canvas_add_node` · `spark_canvas_connect` · `spark_canvas_prepare` · `spark_canvas_download` |
+
+### 按需获取完整内容
+
+返回默认只含当前步骤需要的字段。需要更多时传以下参数：
+
+| 需要 | 参数 |
+| --- | --- |
+| 完整提示词 | `spark_task`、`spark_tasks`、`spark_review` 传 `includePrompt: true` |
+| 画布节点和连线的全部字段 | `spark_canvas_open`、`spark_canvas_graph` 传 `detail: true` |
+| 单个模型的参数 | `spark_controls` 传 `model` |
+| 更多会话，或按名称查找 | `spark_sessions` 传 `limit`、`keyword` |
+| 跳过短时缓存 | `spark_controls`、`spark_tags`、`spark_tasks`、`spark_task` 传 `refresh: true` |
+| 准备时顺带新建会话 | `spark_prepare` 传 `newSession`，所有检查通过后才创建 |
+
+绑定核对和提交前检查始终读取站点实时数据，不使用缓存。
+
+### 恢复任务
+
+`spark_resume` 读取本机的 `receipt-*.json`，区分已准备、已确认、已提交、生成中、已完成、失败和结果未知。回执保留 14 天，最多 200 条，不含提示词、登录凭据和视频地址。结果未知时先核对站点历史，不会自动重新提交。
 
 `spark_sessions` 返回接口提供的会话列表。任务记录按游标分页，查找较早任务时可增大 `scrolls`。作品的 `assetKey` 仅用于当前连接，重新连接后请再次列出作品。
 
@@ -304,7 +323,7 @@ macOS 和 Windows 会在所选本机文件夹内新建独立的 `SparkAI-…` �
 
 ## 开发、更新与卸载
 
-在仓库根目录执行 `node --test`。跨客户端测试需要系统允许创建本机命名管道或 Unix 套接字。如果三个客户端都已注册，还可运行 `node scripts/check-clients.mjs` 按它们各自保存的启动命令验证服务。
+在仓库根目录执行 `node --test`。`node scripts/bench.mjs` 用模拟站点测量耗时、请求次数和返回量，不联网，也不提交任务。跨客户端测试需要系统允许创建本机命名管道或 Unix 套接字。如果三个客户端都已注册，还可运行 `node scripts/check-clients.mjs` 按它们各自保存的启动命令验证服务。
 
 更新前等待已有任务回传，确认工作目录没有未保存的修改。更新后重启客户端。Windows PowerShell 请将以下命令中的 `npm` 换为 `npm.cmd`。
 

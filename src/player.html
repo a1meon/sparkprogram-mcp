@@ -14,7 +14,8 @@
         color-scheme: light dark;
         --surface: rgba(0, 0, 0, 0.035);
         --ink: #242426;
-        --muted: #737377;
+        --muted: #6b6b70;
+        --ease: cubic-bezier(0.22, 1, 0.36, 1);
       }
       @media (prefers-color-scheme: dark) {
         :root {
@@ -24,6 +25,7 @@
         }
       }
       body {
+        position: relative;
         margin: 0;
         color: var(--ink);
         font:
@@ -155,22 +157,32 @@
       @media (prefers-reduced-motion: no-preference) {
         body:has(#deck:not([hidden])) video {
           transition:
-            width 0.2s cubic-bezier(0.22, 0.7, 0.18, 1),
-            height 0.2s cubic-bezier(0.22, 0.7, 0.18, 1);
+            width 0.28s var(--ease),
+            height 0.28s var(--ease),
+            opacity 0.2s ease;
+          animation: first-frame 0.32s ease-out;
+        }
+        /* Keep the old take readable, but show that it is about to change. */
+        body:has(#deck[data-switching]) video {
+          opacity: 0.55;
         }
         #deck #tray {
           transition:
-            opacity 0.15s ease,
-            clip-path 0.2s cubic-bezier(0.22, 0.7, 0.18, 1),
-            visibility 0.2s;
-          clip-path: inset(0 round 12px);
+            opacity 0.18s ease,
+            transform 0.28s var(--ease),
+            visibility 0.28s;
         }
         #deck #tray[hidden] {
           display: flex !important;
           visibility: hidden;
           pointer-events: none;
           opacity: 0;
-          clip-path: inset(0 0 0 100% round 12px);
+          transform: translateX(18px);
+        }
+        @keyframes first-frame {
+          from {
+            opacity: 0;
+          }
         }
       }
       body:has(#deck:not([hidden])) video {
@@ -334,8 +346,8 @@
         height: 24px;
       }
       #deck input[type='range']::-webkit-slider-runnable-track {
-        height: 4px;
-        border-radius: 4px;
+        height: var(--rail, 4px);
+        border-radius: 6px;
         background: linear-gradient(90deg, var(--ink) var(--fill, 0%), var(--line) var(--fill, 0%));
       }
       #deck input[type='range']::-webkit-slider-thumb {
@@ -344,8 +356,68 @@
         box-shadow: 0 0 0 1.5px Canvas;
         width: 10px;
         height: 10px;
-        margin-top: -3px;
+        margin-top: calc((var(--rail, 4px) - 10px) / 2);
         border-radius: 100%;
+      }
+      #deck input[type='range']:is(:hover, :active, :focus-visible):enabled {
+        --rail: 6px;
+      }
+      #deck input[type='range']:active::-webkit-slider-thumb {
+        transform: scale(1.3);
+      }
+      /* Time and shot under the pointer. */
+      #deck #peek {
+        position: absolute;
+        bottom: calc(100% + 3px);
+        left: var(--x, 0);
+        padding: 0 7px;
+        border-radius: 6px;
+        background: var(--ink);
+        color: Canvas;
+        font: 550 11px/20px system-ui;
+        font-variant-numeric: tabular-nums;
+        white-space: pre;
+        pointer-events: none;
+        opacity: 0;
+        transform: translate(-50%, 4px);
+      }
+      #deck #peek:empty {
+        display: none;
+      }
+      @media (hover: hover) {
+        #seekRuler:hover #peek {
+          opacity: 1;
+          transform: translate(-50%, 0);
+        }
+      }
+      #pulse {
+        position: absolute;
+        z-index: 1;
+        left: 50%;
+        top: calc(var(--stage-height) / 2);
+        display: grid;
+        place-items: center;
+        width: 60px;
+        height: 60px;
+        border-radius: 50%;
+        background: #0009;
+        color: #fff;
+        pointer-events: none;
+        opacity: 0;
+        transform: translate(-50%, -50%);
+      }
+      #pulse svg {
+        width: 25px;
+        height: 25px;
+        fill: currentColor;
+        stroke: currentColor;
+        stroke-linejoin: round;
+      }
+      body:has(#deck[data-panel]) #pulse {
+        left: calc((100% - var(--tray-width) - 10px) / 2);
+      }
+      body:has(#deck[data-fullscreen]) #pulse {
+        top: 45%;
       }
       #deck input[type='range']::-moz-range-track {
         height: 4px;
@@ -500,6 +572,13 @@
         width: 58px;
         margin-right: 6px;
       }
+      @media (hover: hover) {
+        #deck #volume:not(:hover, :focus-visible, :active, #sound:hover + #volume, #sound:focus-visible + #volume) {
+          width: 0;
+          margin-right: 0;
+          opacity: 0;
+        }
+      }
       #deck .timeline > span {
         flex: none;
         font-size: 11px;
@@ -576,7 +655,10 @@
         contain: none;
         background: Canvas;
         border: 1px solid color-mix(in srgb, var(--ink) 10%, transparent);
-        box-shadow: 0 6px 22px #0002;
+        box-shadow:
+          0 1px 2px #0000001a,
+          0 10px 30px #00000029;
+        transform-origin: 20% 100%;
       }
       #deck #versions #options {
         flex: 0 1 auto;
@@ -676,6 +758,10 @@
       #deck [data-mark='drop'],
       #deck #drop {
         --mark: var(--drop);
+      }
+      #deck #numbers [data-live]:not([aria-pressed='true']) {
+        color: var(--ink);
+        background: var(--surface);
       }
       #deck #shots [data-mark]::after {
         content: '';
@@ -1233,23 +1319,80 @@
         #deck .caret,
         #cutMarkers button::before {
           transition:
-            color 140ms ease,
-            background-color 140ms ease,
-            opacity 140ms ease,
-            box-shadow 150ms ease,
-            border-color 150ms ease,
-            transform 150ms ease;
+            color 160ms ease,
+            background-color 160ms ease,
+            opacity 160ms ease,
+            box-shadow 160ms ease,
+            border-color 160ms ease,
+            transform 220ms var(--ease);
         }
+        #deck button svg,
+        #deck #peek {
+          transition:
+            transform 260ms var(--ease),
+            opacity 140ms ease;
+        }
+        #deck #volume {
+          transition:
+            width 240ms var(--ease),
+            margin 240ms var(--ease),
+            opacity 160ms ease;
+        }
+        #deck input[type='range']::-webkit-slider-runnable-track {
+          transition: height 160ms var(--ease);
+        }
+        #deck input[type='range']::-webkit-slider-thumb {
+          transition:
+            transform 160ms var(--ease),
+            margin 160ms var(--ease);
+        }
+        /* Press down fast, let go softly. */
         #deck button:enabled:active:not(#cutMarkers button) {
-          transform: scale(0.96);
+          transform: scale(0.94);
+          transition-duration: 70ms;
         }
-        #deck :is(#trim, #versions, #ideas, #alert):not([hidden]) {
-          animation: reveal-panel 180ms cubic-bezier(0.2, 0.7, 0.2, 1);
+        #deck #ratings button[aria-pressed='true'] svg {
+          transform: scale(1.14);
+        }
+        #deck #toggle svg {
+          animation: swap-icon 200ms var(--ease);
+        }
+        #deck :is(#trim, #ideas, #alert, #noteLine):not([hidden]) {
+          animation: reveal-panel 240ms var(--ease);
+        }
+        #deck #versions:not([hidden]) {
+          animation: open-menu 200ms var(--ease);
+        }
+        #deck .take .choices:not([hidden]) {
+          animation: fade-mark 140ms ease-out;
         }
         #deck [data-opinion]::before,
-        #deck [data-mark]::after,
         #seekMarks span {
-          animation: fade-mark 130ms ease-out;
+          animation: fade-mark 180ms ease-out;
+        }
+        #deck #shots [data-mark]::after {
+          animation: grow-mark 260ms var(--ease);
+        }
+        #card:not([hidden]) > div {
+          animation: fade-mark 220ms ease-out;
+        }
+        @keyframes swap-icon {
+          from {
+            opacity: 0.2;
+            transform: scale(0.72);
+          }
+        }
+        @keyframes open-menu {
+          from {
+            opacity: 0;
+            transform: translateY(6px) scale(0.97);
+          }
+        }
+        @keyframes grow-mark {
+          from {
+            opacity: 0;
+            transform: scaleX(0.2);
+          }
         }
         #deck :is(#exportQuick, #render)[aria-busy='true'] svg {
           animation: saving 900ms ease-in-out infinite alternate;
@@ -1321,7 +1464,11 @@
           height: var(--tray-height);
         }
         #deck #tray[hidden] {
-          clip-path: inset(100% 0 0 round 12px);
+          transform: translateY(14px);
+        }
+        body:has(#deck[data-panel]) #pulse {
+          left: 50%;
+          top: calc((var(--stage-height) - var(--tray-height)) / 2);
         }
         #deck #volume {
           display: none;
@@ -1499,6 +1646,7 @@
     <video aria-label="SparkAI 生成视频" playsinline autoplay muted loop controlslist="nodownload"></video>
 
     <section id="deck" aria-label="播放与选片" hidden>
+      <span id="pulse" aria-hidden="true"></span>
       <div id="controls">
         <div id="trim" tabindex="-1" role="group" aria-label="微调切点" hidden>
           <div class="line">
@@ -1522,9 +1670,10 @@
         <div class="rail">
           <div class="line timeline">
             <span id="time">0:00</span>
-            <div class="ruler">
+            <div class="ruler" id="seekRuler">
               <input id="seek" type="range" aria-label="播放进度" min="0" max="1" step="0.001" value="0" />
               <div id="seekMarks" class="ticks" aria-hidden="true" hidden></div>
+              <span id="peek" aria-hidden="true"></span>
             </div>
             <span id="duration">0:00</span>
           </div>
@@ -2164,7 +2313,7 @@
         method: 'ui/initialize',
         params: {
           protocolVersion: '2026-01-26',
-          appInfo: { name: 'sparkprogram-player', version: '10.0.0' },
+          appInfo: { name: 'sparkprogram-player', version: '11.0.0' },
           appCapabilities: {},
         },
       });

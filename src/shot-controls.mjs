@@ -537,6 +537,8 @@ export function mountShots(video, root) {
     open,
     range,
     cue,
+    // One-based shot at a time, or 0 while the film has no known cuts.
+    at: (t) => (starts.length < 2 ? 0 : starts.filter((start) => start <= t + 0.001).length),
     chooseWhole: () => choose(null),
     persist(fn) {
       onPersist = fn;

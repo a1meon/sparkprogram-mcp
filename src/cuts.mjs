@@ -128,6 +128,16 @@ async function read(store, session) {
   const save = () => writePrivate(file, library.parse(data));
   return { data, save };
 }
+export async function pickSummary(store, session, taskIds) {
+  const { data } = await read(store, session);
+  const summary = {};
+  for (const { taskId, decision } of data.items) {
+    if (!taskIds.includes(taskId)) continue;
+    const row = (summary[taskId] ??= {});
+    row[decision] = (row[decision] ?? 0) + 1;
+  }
+  return summary;
+}
 // Both linking and selection changes run in the same worker write queue.
 export async function linkTake(store, session, paragraphId, taskId, prior) {
   const { data, save } = await read(store, session);
