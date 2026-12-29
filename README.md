@@ -2,7 +2,7 @@
 
 [![Windows 和 macOS 测试](https://github.com/a1meon/sparkprogram-mcp/actions/workflows/test.yml/badge.svg)](https://github.com/a1meon/sparkprogram-mcp/actions/workflows/test.yml)
 
-SparkProgram MCP 让智能体直接调用 [SparkAI](https://ai.sparkprogram.cn/) 接口，上传素材、绑定提示词中的引用、生成视频和编辑画布。**从 0.8.0 起仅支持接口模式**，省去启动浏览器、加载网页和定位控件的等待。平台排队和模型生成时间由 SparkAI 决定。
+SparkProgram MCP 让智能体直接调用 [SparkAI](https://ai.sparkprogram.cn/) 接口，上传素材、绑定提示词中的引用、生成视频和编辑画布。平台排队和模型生成时间由 SparkAI 决定。
 
 这是非官方项目，支持 Windows 和 macOS，可接入 Codex、Claude Code 和 Claude Desktop。
 
@@ -14,7 +14,7 @@ SparkProgram MCP 让智能体直接调用 [SparkAI](https://ai.sparkprogram.cn/)
 
 这些接口没有公开的兼容性承诺。详情见[网页请求与返回字段清单](docs/requests.md)。建议首次登录后只读核对项目、标签和历史记录，再进行写操作。
 
-## 一句话安装
+## 安装
 
 把下面这一行复制给能在本机执行命令、修改 MCP 配置的智能体。
 
@@ -24,13 +24,13 @@ SparkProgram MCP 让智能体直接调用 [SparkAI](https://ai.sparkprogram.cn/)
 
 智能体应在目标电脑上检测系统。若无法判断用户想安装到哪个客户端，请先询问。纯网页聊天无法直接修改本机配置。环境需要 Git、Node.js 22.12 或更高版本、npm 和有权访问网站的账号。
 
-## 一句话使用
+## 使用
 
-> 用 SparkProgram MCP 自动上传并绑定素材，按导演 Skill 的提示词和建议秒数使用全能参考，按剧本识别项目标签，不确定再问我，其他缺失参数让我点选，确认后生成视频并在本对话播放。
+> 用 SparkProgram MCP 自动上传并绑定素材，按导演 Skill 的提示词和建议秒数使用全能参考，按剧本识别项目标签，不确定再问我，确认后生成视频。
 
-## 一句话更新
+## 更新
 
-> 请将 SparkProgram MCP 更新到 GitHub 最新版。
+> 请将 SparkProgram MCP 更新到最新版。
 
 收到用户明确的更新请求时，智能体直接调用 `spark_update`，传入 `confirmUpdate: true`。没有用户请求时不自动更新。新版从 [GitHub 的 main 分支](https://github.com/a1meon/sparkprogram-mcp/tree/main) 获取代码，只允许快进合并，依赖变更时才运行 `npm ci --ignore-scripts`，随后启动新进程自检。不会改写客户端配置。来源不匹配、本地有修改或分支分叉时停止，保留本地文件。
 
