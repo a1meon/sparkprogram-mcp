@@ -50,6 +50,7 @@ test('SDK client initializes over stdio and discovers declared tools', async (t)
     'ui://sparkprogram/player-v2.html',
     'ui://sparkprogram/player-v3.html',
     'ui://sparkprogram/player-v4.html',
+    'ui://sparkprogram/player-v5.html',
   ]) {
     const [older] = (await client.readResource({ uri })).contents;
     assert.equal(older.uri, uri);

@@ -361,3 +361,21 @@ test('confirmed local export hydrates names and source URLs, isolates the segmen
   );
   assert.doesNotMatch(json, /mock-secret|Signature|SD-C10000/);
 });
+test('opinion drafts are per take, independent of selection decisions and reject stale replacements', async (t) => {
+  const { call } = await fixture(t);
+  const view = await call('spark_cut_list');
+  const opinions = [
+    { shot: 'whole', text: '环境音小一点' },
+    { shot: 2, text: '镜头再靠近' },
+  ];
+  const args = { taskId: '13', opinionRevision: view.opinionRevision, opinions };
+  await call('spark_cut_opinions', args);
+  await assert.rejects(call('spark_cut_opinions', { ...args, opinions: [] }), /已更新/);
+  assert.throws(() => call('spark_cut_opinions', { ...args, opinions: [opinions[1], opinions[1]] }));
+  const after = await call('spark_cut_list');
+  assert.deepEqual(after.opinions, opinions);
+  assert.equal(after.revision, view.revision);
+  assert.deepEqual(after.items, []);
+  assert.deepEqual((await call('spark_cut_list', { taskId: '14' })).opinions, []);
+  await assert.rejects(call('spark_cut_opinions', { ...args, taskId: '14' }), /已更新/);
+});

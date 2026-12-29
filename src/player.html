@@ -139,10 +139,39 @@
         display: grid;
         grid-template-columns: minmax(0, 1fr);
         grid-template-rows: var(--stage-height) auto;
+        --tray-width: clamp(245px, 36%, 310px);
+        --tray-height: 154px;
       }
-      body:has(#deck[data-panel]) {
-        grid-template-columns: minmax(0, 1fr) clamp(245px, 36%, 310px);
-        column-gap: 10px;
+      body:has(#deck[data-panel]) video {
+        width: calc(100% - var(--tray-width) - 10px);
+      }
+      #deck #tray {
+        grid-area: 1/1;
+        width: var(--tray-width);
+        justify-self: end;
+      }
+      /* Shrink only the picture within the fixed stage. Clip the drawer
+         instead of continuously reflowing its rows while the video moves. */
+      @media (prefers-reduced-motion: no-preference) {
+        body:has(#deck:not([hidden])) video {
+          transition:
+            width 0.2s cubic-bezier(0.22, 0.7, 0.18, 1),
+            height 0.2s cubic-bezier(0.22, 0.7, 0.18, 1);
+        }
+        #deck #tray {
+          transition:
+            opacity 0.15s ease,
+            clip-path 0.2s cubic-bezier(0.22, 0.7, 0.18, 1),
+            visibility 0.2s;
+          clip-path: inset(0 round 12px);
+        }
+        #deck #tray[hidden] {
+          display: flex !important;
+          visibility: hidden;
+          pointer-events: none;
+          opacity: 0;
+          clip-path: inset(0 0 0 100% round 12px);
+        }
       }
       body:has(#deck:not([hidden])) video {
         grid-column: 1;
@@ -151,6 +180,8 @@
         min-height: 0;
         max-height: none;
         height: 100%;
+        align-self: start;
+        justify-self: start;
       }
       #deck {
         display: contents;
@@ -163,8 +194,6 @@
         padding-top: 4px;
       }
       #deck .dock {
-        grid-column: 2;
-        grid-row: 1;
         min-height: 0;
         min-width: 0;
         contain: size;
@@ -329,6 +358,47 @@
         height: 10px;
         border: 1px solid Canvas;
       }
+      #controls:has(#trim:not([hidden])) > :is(.edit, .rail, #noteLine) {
+        display: none;
+      }
+      #deck #trim {
+        font-size: 12px;
+        padding-right: 32px;
+        outline: 0;
+      }
+      #deck #trim .line {
+        min-height: 30px;
+        gap: 3px;
+      }
+      #deck #trim .line:first-child {
+        min-height: 33px;
+      }
+      #deck #trim #cutDrag {
+        flex: 1;
+        min-width: 20px;
+      }
+      #deck #trim button,
+      #deck #trim select {
+        font: 500 11px system-ui;
+        min-height: 26px;
+        padding: 0 clamp(4px, 1vw, 10px);
+      }
+      #deck #trim select,
+      #deck #cutTime {
+        background: var(--surface);
+        border: 0;
+        border-radius: 6px;
+      }
+      #deck #cutTime {
+        width: 78px;
+        min-width: 0;
+        min-height: 26px;
+        text-align: center;
+        font-variant-numeric: tabular-nums;
+      }
+      #deck #cutTime[aria-invalid='true'] {
+        outline: 1px solid var(--drop);
+      }
       #deck #seek {
         flex: 1;
       }
@@ -371,6 +441,9 @@
         text-align: left;
         unicode-bidi: plaintext;
       }
+      #deck:not([data-fullscreen]) .edit {
+        padding-inline-end: 32px;
+      }
       #deck .edit {
         position: relative;
         gap: 7px;
@@ -399,6 +472,8 @@
         text-overflow: ellipsis;
       }
       #deck #version {
+        position: relative;
+        min-width: 82px;
         max-width: min(38%, 168px);
         font-size: 11px;
         gap: 6px;
@@ -530,6 +605,82 @@
       #trayCount:empty {
         display: none;
       }
+      #deck #tray:has(#ideas:not([hidden])) > :not(#ideas) {
+        display: none;
+      }
+      #deck #ideas {
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+        height: 100%;
+        gap: 4px;
+      }
+      #deck #ideas .strip {
+        margin: 0;
+      }
+      #deck #ideas textarea {
+        min-height: 38px;
+        flex: 1 1 74px;
+        width: 100%;
+        resize: none;
+        border: 0;
+        border-radius: 7px;
+        background: Canvas;
+        color: inherit;
+        padding: 6px 8px;
+        font: 12px/1.5 system-ui;
+        user-select: text;
+      }
+      #deck #ideas button {
+        min-height: 25px;
+        font-size: 11px;
+      }
+      #deck #draftState {
+        font-size: 10px;
+        font-weight: 400;
+        color: var(--muted);
+      }
+      #deck #ideaRows {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow: auto;
+        overscroll-behavior: contain;
+        scrollbar-width: thin;
+      }
+      #deck #ideaRows button {
+        display: block;
+        max-width: 100%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        text-align: left;
+        padding: 3px 6px;
+      }
+      #deck #ideaRows button[aria-pressed='true'] {
+        background: Canvas;
+      }
+      #deck #ideas:has(#copyText:not([hidden])) :is(#changeText, #ideaRows, #sendIdeas) {
+        display: none;
+      }
+      #deck #ideas #copyText {
+        flex: 1 1 auto;
+      }
+      #deck #ratings #suggest[aria-expanded='true'] {
+        background: var(--surface);
+        color: var(--ink);
+      }
+      #deck #suggest {
+        position: relative;
+      }
+      #deck [data-opinion]::before {
+        content: '';
+        position: absolute;
+        top: 2px;
+        right: 2px;
+        width: 4px;
+        height: 4px;
+        border-radius: 50%;
+        background: #558be2;
+      }
       #deck #noteLine {
         gap: 6px;
         margin-top: 7px;
@@ -629,26 +780,42 @@
       #deck[data-loading] #version {
         display: none;
       }
-      #deck[data-switching] #controls::before {
-        content: '';
+      #deck[data-switching] #version {
+        opacity: 1;
+        cursor: progress;
+      }
+      #deck[data-switching] #version > :not(#switchLabel) {
+        visibility: hidden;
+      }
+      #deck #switchLabel {
         position: absolute;
-        top: 3px;
-        left: 0;
-        width: 100%;
-        height: 2px;
-        border-radius: 2px;
-        background: linear-gradient(90deg, transparent, var(--muted), transparent) 50% 0 / 40% 100% no-repeat;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+        color: var(--ink);
+      }
+      #switchLabel::before,
+      #full[aria-busy='true']::before {
+        content: '';
+        width: 10px;
+        height: 10px;
+        border: 1.5px solid color-mix(in srgb, var(--ink) 20%, transparent);
+        border-top-color: var(--ink);
+        border-radius: 50%;
+      }
+      #full[aria-busy='true'] svg {
+        display: none;
       }
       @media (prefers-reduced-motion: no-preference) {
-        #deck[data-switching] #controls::before {
-          animation: loading 1.1s ease-in-out infinite alternate;
+        #switchLabel::before,
+        #full[aria-busy='true']::before {
+          animation: turn 0.74s linear infinite;
         }
-        @keyframes loading {
-          from {
-            background-position: 0% 0;
-          }
+        @keyframes turn {
           to {
-            background-position: 100% 0;
+            transform: rotate(360deg);
           }
         }
       }
@@ -770,11 +937,15 @@
         white-space: nowrap;
       }
       /* Leave the host's raw-tool-output affordance its own bottom edge. */
+      #deck #feedback:empty {
+        height: 6px;
+        padding: 0;
+      }
       #deck #feedback {
-        height: 30px;
+        height: 20px;
         border-top: 1px solid color-mix(in srgb, var(--ink) 11%, transparent);
-        margin-top: 8px;
-        padding: 4px 48px 0 1px;
+        margin-top: 6px;
+        padding: 1px 40px 0 1px;
         color: var(--muted);
         font-size: 11px;
         white-space: nowrap;
@@ -827,17 +998,17 @@
         margin: 0 0 7px;
       }
       @media (max-width: 599px) {
-        body:has(#deck[data-panel]) {
-          grid-template-columns: minmax(0, 1fr);
-          grid-template-rows: calc(var(--stage-height) - 158px) 158px auto;
-        }
-        body:has(#deck[data-panel]) #controls {
-          grid-row: 3;
+        body:has(#deck[data-panel]) video {
+          width: 100%;
+          height: calc(100% - var(--tray-height) - 4px);
         }
         #deck #tray {
-          grid-column: 1;
-          grid-row: 2;
-          margin-top: 4px;
+          align-self: end;
+          width: 100%;
+          height: var(--tray-height);
+        }
+        #deck #tray[hidden] {
+          clip-path: inset(100% 0 0 round 12px);
         }
         #deck #volume {
           display: none;
@@ -894,6 +1065,10 @@
         #deck #ratings {
           gap: 0;
         }
+        #deck #ratings button {
+          padding: 0 3px;
+          min-width: 23px;
+        }
         #deck #version {
           font-size: 10px;
         }
@@ -936,8 +1111,8 @@
         border-radius: 0;
       }
       @media (max-width: 599px) {
-        body:has(#deck[data-fullscreen][data-panel]:not([hidden])) {
-          grid-template-rows: minmax(0, 1fr) min(158px, 42dvh) auto;
+        body:has(#deck[data-fullscreen]:not([hidden])) {
+          --tray-height: min(154px, 42dvh);
         }
       }
       #quick {
@@ -999,6 +1174,21 @@
 
     <section id="deck" aria-label="播放与选片" hidden>
       <div id="controls">
+        <div id="trim" tabindex="-1" role="group" aria-label="微调切点" hidden>
+          <div class="line">
+            <select id="cutEdge" aria-label="切点位置"></select>
+            <input id="cutDrag" type="range" step="0.001" aria-label="粗调切点" />
+            <input id="cutTime" type="number" step="0.001" aria-label="切点秒数，精确到毫秒" />
+            <span class="muted">秒</span>
+          </div>
+          <div class="line">
+            <button id="framePrev" title="上一帧 · 左方向键">−1 帧</button>
+            <button id="frameNext" title="下一帧 · 右方向键">+1 帧</button>
+            <button id="previewCut" title="回看切点前后">试看</button>
+            <button id="cancelCut" class="end">取消</button>
+            <button id="acceptCut" class="primary">确定</button>
+          </div>
+        </div>
         <div class="rail">
           <button id="toggle" aria-label="播放"></button>
           <span id="time">0:00 / 0:00</span>
@@ -1011,7 +1201,8 @@
         </div>
         <div class="line edit">
           <button id="version" aria-controls="versions" aria-expanded="false" hidden>
-            <span id="vLabel"></span><span id="idLabel"></span><span class="caret" aria-hidden="true"></span>
+            <span id="switchLabel" role="status" hidden></span><span id="vLabel"></span
+            ><span id="idLabel"></span><span class="caret" aria-hidden="true"></span>
           </button>
           <div id="versions" class="dock" hidden>
             <div class="line strip">
@@ -1071,6 +1262,7 @@
             <button id="maybe">备选</button>
             <button id="drop">不用</button>
             <button id="memo">备注</button>
+            <button id="suggest" aria-controls="ideas" aria-expanded="false">修改意见</button>
             <button
               id="library"
               aria-expanded="false"
@@ -1099,6 +1291,23 @@
         <div id="feedback" role="status"></div>
       </div>
       <div id="tray" class="dock" hidden>
+        <div id="ideas" hidden>
+          <div class="line strip">
+            <span id="ideaTitle"></span><span id="draftState" role="status"></span>
+            <button class="end" id="closeIdeas" aria-label="关闭修改意见"></button>
+          </div>
+          <textarea
+            id="changeText"
+            rows="3"
+            maxlength="600"
+            placeholder="希望怎么改？"
+            aria-label="当前修改意见"
+          ></textarea>
+          <div id="ideaRows"></div>
+          <textarea id="copyText" aria-label="待发送意见" readonly hidden></textarea>
+          <button id="copyIdeas" hidden>复制意见</button>
+          <button id="sendIdeas" class="primary" disabled>提交到对话</button>
+        </div>
         <div id="tabs" class="line">
           <button id="all"></button>
           <button id="kept" data-mark="keep"></button>
@@ -1167,7 +1376,9 @@
           ![
             'spark_cut_list',
             'spark_cut_play',
+            'spark_cut_fullscreen',
             'spark_cut_edit',
+            'spark_cut_opinions',
             'spark_cut_name',
             'spark_cut_timeline',
             'spark_cut_export',
@@ -1194,22 +1405,24 @@
         });
       }
       const deck = document.querySelector('#deck');
-      function requestMode(mode) {
+      function sendOpinions(text) {
+        if (!ready) return Promise.reject();
         const id = ++sequence;
         return new Promise((resolve, reject) => {
           const timer = setTimeout(() => {
             requests.delete(id);
             reject();
-          }, 4000);
-          requests.set(id, (response) => {
+          }, 10000);
+          requests.set(id, (result) => {
             clearTimeout(timer);
             requests.delete(id);
-            resolve(response);
+            if (!result || result.isError) reject();
+            else resolve();
           });
-          send({ id, method: 'ui/request-display-mode', params: { mode } });
+          send({ id, method: 'ui/message', params: { role: 'user', content: [{ type: 'text', text }] } });
         });
       }
-      const desk = deck && mountDesk(video, deck, shots, request, replaceVideo, requestMode);
+      const desk = deck && mountDesk(video, deck, shots, request, replaceVideo, sendOpinions);
       const quick = document.querySelector('#quick');
       const select = document.querySelector('#chooseTake');
       const openTake = document.querySelector('#openTake');
@@ -1567,7 +1780,7 @@
         method: 'ui/initialize',
         params: {
           protocolVersion: '2026-01-26',
-          appInfo: { name: 'sparkprogram-player', version: '5.0.0' },
+          appInfo: { name: 'sparkprogram-player', version: '6.0.0' },
           appCapabilities: {},
         },
       });

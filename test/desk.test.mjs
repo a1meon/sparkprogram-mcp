@@ -42,7 +42,9 @@ function fixture(
     recent = [],
     start = takes[0],
     catalog = [],
-    nativeFull = false,
+    fullFailure = false,
+    messageFailure = false,
+    opinions = new Map(),
     hostContext,
   } = {},
 ) {
@@ -78,19 +80,8 @@ function fixture(
     });
   }
   const doc = {
-    fullscreenEnabled: nativeFull,
     addEventListener: (k, fn) => {
       events[k] = fn;
-    },
-    documentElement: {
-      async requestFullscreen() {
-        doc.fullscreenElement = this;
-        events.fullscreenchange();
-      },
-    },
-    async exitFullscreen() {
-      doc.fullscreenElement = null;
-      events.fullscreenchange();
     },
     createElement(tag) {
       const handlers = {};
@@ -164,8 +155,8 @@ function fixture(
   const parent = {
     postMessage: (m) => {
       messages.push(m);
-      if (m.method === 'ui/request-display-mode')
-        return queueMicrotask(() => receive({ id: m.id, result: { mode: m.params.mode } }));
+      if (m.method === 'ui/message')
+        return queueMicrotask(() => receive({ id: m.id, result: { isError: messageFailure } }));
       if (m.method !== 'tools/call') return;
       const { name, arguments: args } = m.params;
       const a = tools[name].schema.parse(args);
@@ -181,8 +172,13 @@ function fixture(
           revision: token(),
           timelineKey: a.taskId.padStart(64, '0'),
           timeline: timelines.get(a.taskId),
+          opinions: opinions.get(a.taskId) ?? [],
+          opinionRevision: 'a'.repeat(64),
         };
-      else if (name === 'spark_cut_timeline') {
+      else if (name === 'spark_cut_opinions') {
+        opinions.set(a.taskId, a.opinions);
+        data = { opinionRevision: 'b'.repeat(64) };
+      } else if (name === 'spark_cut_timeline') {
         assert.equal(a.key, a.timeline.taskId.padStart(64, '0'));
         timelines.set(a.timeline.taskId, a.timeline);
         data = { saved: true };
@@ -196,6 +192,9 @@ function fixture(
         const v = (linked ? takes : recent).find((t) => t.taskId === a.taskId);
         assert.equal(v.paragraphId, a.paragraphId);
         return queueMicrotask(() => receive({ id: m.id, result: result(v) }));
+      } else if (name === 'spark_cut_fullscreen') {
+        if (fullFailure) return queueMicrotask(() => receive({ id: m.id, result: { isError: true } }));
+        data = { opened: true };
       } else if (name === 'spark_cut_export') {
         assert.equal(a.revision, token());
         assert.equal(a.confirmExport, true);
@@ -241,52 +240,168 @@ function fixture(
     receive,
   };
 }
-test('native and client fullscreen use the available space and never send fullscreen height back to the conversation', async () => {
-  const html = playerDocument();
-  assert.doesNotMatch(html, /100vh - 190px/);
-  assert.match(html, /grid-template-rows:\s*minmax\(0,\s*1fr\) auto/);
-  assert.match(html, /object-position:\s*center/);
-  for (const nativeFull of [true, false]) {
-    const hostContext = nativeFull
-      ? {}
-      : { availableDisplayModes: ['inline', 'fullscreen'], displayMode: 'inline' };
-    const { n, video, events, messages, receive } = fixture(true, { nativeFull, hostContext });
+test('whole and shot feedback are independent of ratings, saved by version and sent once in order', async () => {
+  const opinions = new Map();
+  const f = fixture(true, {
+    opinions,
+    initial: [
+      {
+        taskId: '10',
+        source: 'session',
+        shot: 'whole',
+        start: 0,
+        end: 6,
+        note: '私人选片备注',
+        decision: 'keep',
+      },
+    ],
+  });
+  const { n, messages, requests, items } = f;
+  await flush();
+  const posts = () => messages.filter((m) => m.method === 'ui/message');
+  n.suggest.click();
+  assert.equal(n.ideas.hidden, false);
+  assert.equal(n.sendIdeas.disabled, true);
+  for (const [i, text] of [
+    [2, '让人物先停顿'],
+    [0, '色调更暖'],
+    [1, '改成近景'],
+  ]) {
+    (i ? n.numbers.children[i - 1] : n.whole).click();
+    n.changeText.value = text;
+    n.changeText.oninput();
+    n.changeText.onblur();
     await flush();
-    n.library.click();
-    await flush();
-    n.numbers.children[1].click();
-    assert.equal(n.full.hidden, false);
-    const body = n.deck.ownerDocument.body;
-    const sizes = () =>
-      messages.filter((m) => m.method === 'ui/notifications/size-changed').map((m) => m.params.height);
-    n.full.click();
-    await flush();
-    assert.equal(n.deck.dataset.fullscreen, 'true');
-    assert.equal(n.full.title, '退出全屏');
-    body.offsetHeight = 1080;
-    events.resize();
-    assert.ok(!sizes().includes(1080));
-    body.offsetHeight = 200;
-    n.full.click();
-    await flush();
-    events.resize();
-    assert.equal(n.deck.dataset.fullscreen, undefined);
-    assert.equal(n.full.title, '全屏');
-    assert.equal(n.tray.hidden, false);
-    assert.equal(n.numbers.children[1]['aria-pressed'], 'true');
-    assert.equal(n.video, video);
-    assert.equal(sizes().at(-1), 200);
-    if (!nativeFull) {
-      assert.deepEqual(
-        messages.filter((m) => m.method === 'ui/request-display-mode').map((m) => m.params.mode),
-        ['fullscreen', 'inline'],
-      );
-      for (const displayMode of ['fullscreen', 'inline']) {
-        receive({ method: 'ui/notifications/host-context-changed', params: { displayMode } });
-        assert.equal(n.deck.dataset.fullscreen, displayMode === 'fullscreen' ? 'true' : undefined);
-      }
-    }
   }
+  assert.equal(posts().length, 0);
+  assert.equal(n.ideaRows.children.length, 3);
+  assert.equal(n.numbers.children[1].dataset.opinion, 'true');
+  assert.equal(items().length, 1);
+  assert.equal(items()[0].note, '私人选片备注');
+  n.sendIdeas.click();
+  n.sendIdeas.click();
+  await flush();
+  assert.equal(posts().length, 1);
+  const { role, content } = posts()[0].params;
+  assert.equal(role, 'user');
+  const text = content[0].text;
+  assert.match(text, /SD-A10000/);
+  assert.match(text, /V1/);
+  assert.match(text, /整片.*色调更暖[\s\S]*镜头 01.*改成近景[\s\S]*镜头 02.*让人物先停顿/);
+  assert.doesNotMatch(text, /私人选片备注|https|Signature|任务/);
+  assert.equal(n.sendIdeas.disabled, true);
+  assert.ok(!requests.some((q) => q.name === 'spark_submit' || q.name === 'spark_cut_edit'));
+  chooseVersion(n, '11');
+  await flush();
+  f.newest().emit('loadeddata');
+  await flush();
+  assert.equal(n.changeText.value, '');
+  assert.equal(n.sendIdeas.disabled, true);
+  const reload = fixture(true, { opinions });
+  await flush();
+  reload.n.suggest.click();
+  assert.equal(reload.n.changeText.value, '色调更暖');
+  reload.n.changeText.value = '';
+  reload.n.changeText.oninput();
+  reload.n.changeText.onblur();
+  await flush();
+  assert.equal(opinions.get('10').length, 2);
+});
+test('a rejected chat message stays available for copying and is never silently retried', async () => {
+  const { n, messages } = fixture(true, { messageFailure: true });
+  await flush();
+  n.suggest.click();
+  n.changeText.value = '整体节奏放慢';
+  n.changeText.oninput();
+  n.sendIdeas.click();
+  await flush();
+  assert.equal(n.copyIdeas.hidden, false);
+  assert.match(n.copyText.value, /整体节奏放慢/);
+  assert.doesNotMatch(n.feedback.textContent, /已发送/);
+  assert.equal(messages.filter((m) => m.method === 'ui/message').length, 1);
+});
+test('fullscreen opens the selected range on the computer, never expands the host webview', async () => {
+  const hostContext = { availableDisplayModes: ['inline', 'fullscreen'], displayMode: 'inline' };
+  const { n, video, messages, requests, events, receive } = fixture(true, { hostContext });
+  await flush();
+  n.library.click();
+  await flush();
+  n.numbers.children[1].click();
+  video.currentTime = 2.7;
+  video.volume = 0.4;
+  video.muted = false;
+  video.playbackRate = 1.25;
+  assert.equal(n.full.hidden, false);
+  n.full.click();
+  n.full.click();
+  assert.equal(video.paused, true);
+  assert.equal(n.full.disabled, true);
+  await flush();
+  const calls = requests.filter((q) => q.name === 'spark_cut_fullscreen');
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].a, {
+    taskId: '10',
+    paragraphId: A,
+    source: 'session',
+    position: 2.7,
+    start: 2,
+    end: 4,
+    rate: 1.25,
+    volume: 0.4,
+    muted: false,
+    confirmFullscreen: true,
+  });
+  assert.equal(n.full.disabled, false);
+  assert.equal(n.tray.hidden, false);
+  assert.equal(n.numbers.children[1]['aria-pressed'], 'true');
+  assert.equal(n.video, video);
+  assert.ok(!messages.some((m) => m.method === 'ui/request-display-mode'));
+  assert.doesNotMatch(playerDocument(), /documentElement.requestFullscreen|ui\/request-display-mode/);
+  receive({ method: 'ui/notifications/host-context-changed', params: { displayMode: 'fullscreen' } });
+  n.deck.ownerDocument.body.offsetHeight = 1080;
+  events.resize();
+  assert.ok(!messages.some((m) => m.method === 'ui/notifications/size-changed' && m.params.height === 1080));
+  receive({ method: 'ui/notifications/host-context-changed', params: { displayMode: 'inline' } });
+  assert.equal(n.deck.dataset.fullscreen, undefined);
+});
+test('desktop player failure restores inline playback and the control is hidden without app callbacks', async () => {
+  const { n, video, requests } = fixture(true, { fullFailure: true });
+  await flush();
+  await video.play();
+  n.full.click();
+  await flush();
+  assert.equal(video.paused, false);
+  assert.equal(n.full.disabled, false);
+  assert.match(n.feedback.textContent, /全屏/);
+  assert.equal(requests.at(-1).a.end, undefined);
+  assert.equal(fixture(false).n.full.hidden, true);
+});
+test('version switch shows the target immediately, keeps playback live and clears busy state on decoded frame or error', async () => {
+  const { n, video, newest } = fixture();
+  await flush();
+  await video.play();
+  chooseVersion(n, '11');
+  assert.equal(n.version['aria-busy'], 'true');
+  assert.match(n.switchLabel.textContent, /V2.*加载中/);
+  assert.equal(video.paused, false);
+  assert.equal(n.full.disabled, true);
+  await flush();
+  assert.equal(n.video, video);
+  assert.equal(n.switchLabel.hidden, false);
+  newest().emit('error');
+  await flush();
+  assert.equal(n.switchLabel.hidden, true);
+  assert.equal(n.version['aria-busy'], 'false');
+  assert.equal(n.full.disabled, false);
+  assert.equal(n.video, video);
+  chooseVersion(n, '11');
+  await flush();
+  newest().emit('loadeddata');
+  await flush();
+  assert.equal(n.switchLabel.hidden, true);
+  assert.equal(n.vLabel.textContent, 'V2');
+  assert.equal(n.full.disabled, false);
+  assert.equal(video.paused, true);
 });
 test('unlabelled clips and model endpoints never expose internal IDs in the controls', async () => {
   const start = { taskId: '9573928743', model: 'ep-123-xyz', source: 'session', resolution: '480p' };
@@ -337,8 +452,10 @@ test('the version menu never opens the tray, changes its state or resizes the fi
   assert.equal(Number(body.style['--film-scale']), 720 / 1280);
   const html = playerDocument();
   assert.match(html, /grid-template-rows:\s*var\(--stage-height\) auto/);
-  assert.match(html, /#deck #feedback\s*\{[^}]*height:\s*3\dpx;[^}]*border-top:/);
-  assert.doesNotMatch(html, /#deck #feedback:empty|导出 MP4/);
+  assert.match(html, /#deck #feedback\s*\{[^}]*border-top:/);
+  assert.match(html, /feedback:empty\s*\{[^}]*height:\s*[0-9]px/);
+  assert.match(html, /prefers-reduced-motion: no-preference[^@]*#tray[^@]*transition:/);
+  assert.doesNotMatch(html, /导出 MP4/);
 });
 test('export panel counts marks independently from playback and requires a deliberate choice', async () => {
   const initial = ['keep', 'keep', 'maybe', 'drop'].map((decision, i) => ({
@@ -551,12 +668,109 @@ test('compact controls search all decisions by recovered ID or version without c
   assert.equal(n.tray.hidden, true);
   assert.equal(n.deck.dataset.panel, undefined);
 });
+test('precision mode locks the chosen boundary, rejects crossings and restores on cancel', async () => {
+  const timelines = new Map();
+  const { n, video } = fixture(true, { timelines });
+  await flush();
+  n.numbers.children[1].click();
+  video.currentTime = 2.48;
+  n.split.click();
+  assert.equal(n.trim.hidden, false);
+  assert.equal(video.paused, true);
+  assert.equal(n.cutEdge.value, '1');
+  assert.equal(n.frameNext.textContent, '+10 ms');
+  n.frameNext.click();
+  assert.equal(n.cutTime.value, '2.490');
+  n.cutTime.value = '4.01';
+  n.cutTime.oninput();
+  assert.equal(n.acceptCut.disabled, true);
+  n.cancelCut.click();
+  assert.equal(n.trim.hidden, true);
+  assert.equal(video.currentTime, 2.48);
+  assert.equal(video.paused, false);
+  assert.equal(n.numbers.children[1]['aria-pressed'], 'true');
+  assert.deepEqual(timelines.get('10').shotStarts, [0, 2, 4]);
+  assert.equal(timelines.get('10').manual, false);
+  n.split.click();
+  n.cutEdge.value = '2';
+  n.cutEdge.onchange();
+  assert.equal(n.cutTime.value, '4.000');
+  n.cutTime.value = '4.123';
+  n.cutTime.oninput();
+  n.previewCut.click();
+  assert.ok(video.currentTime < 4.123);
+  video.currentTime = 5;
+  video.emit('timeupdate');
+  assert.equal(video.paused, true);
+  assert.equal(video.currentTime, 4.123);
+  n.acceptCut.click();
+  await flush();
+  assert.deepEqual(timelines.get('10').shotStarts, [0, 2, 4.123]);
+});
+test('frame stepping uses decoded presentation times and never assumes 30 fps', async () => {
+  for (const frames of [
+    [1.92, 1.96, 2, 2.04, 2.08],
+    [1.9, 1.958291, 2, 2.041709, 2.085],
+    [1.95, 1.98, 2, 2.017, 2.033, 2.075],
+  ]) {
+    const timelines = new Map();
+    const { n, video } = fixture(true, { timelines });
+    await flush();
+    video.requestVideoFrameCallback = (fn) => {
+      queueMicrotask(() =>
+        fn(0, { mediaTime: frames.filter((f) => f <= video.currentTime + 0.000001).at(-1) ?? frames[0] }),
+      );
+      return 1;
+    };
+    video.currentTime = 2;
+    n.split.click();
+    n.frameNext.click();
+    await flush();
+    assert.equal(video.currentTime, frames[3]);
+    n.framePrev.click();
+    await flush();
+    assert.equal(video.currentTime, 2);
+    n.framePrev.click();
+    await flush();
+    assert.equal(video.currentTime, frames[1]);
+    n.acceptCut.click();
+    await flush();
+    assert.deepEqual(timelines.get('10').shotStarts, [0, frames[1], 4]);
+  }
+});
+test('an unavailable frame callback falls back to 10 ms, cancelled probes cannot alter playback', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { n, video } = fixture();
+  await flush();
+  const callbacks = [];
+  video.requestVideoFrameCallback = (cb) => callbacks.push(cb);
+  video.currentTime = 2;
+  n.split.click();
+  n.frameNext.click();
+  assert.equal(n.acceptCut.disabled, true);
+  t.mock.timers.tick(500);
+  await flush();
+  assert.equal(n.frameNext.textContent, '+10 ms');
+  assert.equal(video.currentTime, 2.01);
+  n.cancelCut.click();
+  assert.equal(video.currentTime, 2);
+  n.split.click();
+  n.framePrev.click();
+  n.cancelCut.click();
+  for (const callback of callbacks) callback(0, { mediaTime: 1.8 });
+  await flush();
+  assert.equal(n.trim.hidden, true);
+  assert.equal(video.currentTime, 2);
+});
 test('manual timing survives a card reload, repeated notifications and switching away and back', async () => {
   const timelines = new Map();
   const f = fixture(true, { timelines });
   await flush();
   f.video.currentTime = 2.75;
   f.n.split.click();
+  assert.deepEqual(timelines.get('10').shotStarts, [0, 2, 4]);
+  assert.equal(timelines.get('10').manual, false);
+  f.n.acceptCut.click();
   await flush();
   assert.deepEqual(timelines.get('10').shotStarts, [0, 2.75, 4]);
   let { n, video, newest, requests, receive } = fixture(true, { timelines });

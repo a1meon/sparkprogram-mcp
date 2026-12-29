@@ -6,6 +6,7 @@ import { check, hash } from './domain.mjs';
 import { system } from './platform.mjs';
 import { lookupParagraph } from './paragraphs.mjs';
 import { pollTask, taskState } from './api-history.mjs';
+import { openFullscreen } from './fullscreen.mjs';
 import { exportMarks } from './shot-controls.mjs';
 import { previewTask, recentPreviews } from './playback.mjs';
 
@@ -40,6 +41,21 @@ const uniqueMarks = z
     '同一版本的镜头不能重复标记。',
   );
 export const cutItems = uniqueMarks.max(300);
+export const opinionList = z
+  .array(
+    z.strictObject({
+      shot: z.union([z.literal('whole'), z.number().int().min(1).max(120)]),
+      text: z.string().trim().min(1).max(600),
+    }),
+  )
+  .max(121)
+  .refine((rows) => new Set(rows.map((r) => r.shot)).size === rows.length);
+async function opinionData(store, session, id) {
+  const key = timelineKey(session, id);
+  const file = join(store.dir, 'opinions-' + key + '.json');
+  const opinions = (await readPrivate(file, opinionList)) ?? [];
+  return { file, opinions, opinionRevision: hash([key, opinions]) };
+}
 export const timelineSchema = z
   .strictObject({
     taskId,
@@ -231,13 +247,33 @@ export async function loadTake(api, store, a) {
   return result;
 }
 const jobs = new WeakMap();
-export async function cutAction(api, store, tool, a, { pick, read: fetchSource } = {}) {
+export async function cutAction(
+  api,
+  store,
+  tool,
+  a,
+  { pick, read: fetchSource, showFilm = openFullscreen } = {},
+) {
   const current = jobs.get(api);
   if (tool === 'spark_cut_status') {
     check(current && current.jobId === a.jobId, '请在原连接检查导出结果。');
     return { ...current };
   }
   if (tool === 'spark_cut_play') return loadTake(api, store, a);
+  if (tool === 'spark_cut_fullscreen') {
+    check(a.confirmFullscreen === true, '请点击播放器的全屏按钮。');
+    check((a.start === undefined && a.end === undefined) || a.end > a.start, '镜头范围无效。');
+    const take = await loadTake(api, store, a);
+    check(take.id === a.taskId, '视频与当前任务不匹配。');
+    await showFilm(take._playback, a);
+    return { opened: true };
+  }
+  if (tool === 'spark_cut_opinions') {
+    const { file, opinionRevision } = await opinionData(store, api.session, a.taskId);
+    check(opinionRevision === a.opinionRevision, '修改意见已更新，请先刷新本版。');
+    await writePrivate(file, a.opinions);
+    return { opinionRevision: hash([timelineKey(api.session, a.taskId), a.opinions]) };
+  }
   if (tool === 'spark_cut_name') {
     check(a.key === timelineKey(api.session, a.taskId), '任务或账号空间已变化。');
     return { segmentName: await saveSegmentName(store, api.session, a.taskId, a.segmentName, true) };
@@ -271,7 +307,10 @@ export async function cutAction(api, store, tool, a, { pick, read: fetchSource }
     const timeline = a.taskId
       ? readPrivate(timelineFile(store, api.session, a.taskId), timelineSchema).catch(() => undefined)
       : undefined;
-    const saved = await timeline;
+    const [saved, notes] = await Promise.all([
+      timeline,
+      a.taskId ? opinionData(store, api.session, a.taskId).catch(() => null) : null,
+    ]);
     const recent = previews.filter(accepts).map(({ taskId, source, shotCount }) => ({
       taskId,
       source,
@@ -285,6 +324,7 @@ export async function cutAction(api, store, tool, a, { pick, read: fetchSource }
       recent,
       ...(a.taskId
         ? {
+            ...(notes ? { opinions: notes.opinions, opinionRevision: notes.opinionRevision } : {}),
             timelineKey: timelineKey(api.session, a.taskId),
             timeline: saved?.taskId === a.taskId ? saved : undefined,
           }

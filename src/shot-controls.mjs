@@ -1,3 +1,5 @@
+import { mountTrim } from './trim.mjs';
+
 // These helpers are shared by the player and the local selection index.
 export function clipLabel({ segmentName, paragraphId, version, shot }) {
   const prefix = segmentName || paragraphId || '未命名片段';
@@ -86,7 +88,7 @@ export function mountShots(video, root) {
     onPersist = () => {},
     onChange = () => {};
   const duration = () => video.duration;
-  const stamp = (s) => s.toFixed(2).replace(/\.?0+$/, '') + ' 秒';
+  const stamp = (s) => s.toFixed(3).replace(/\.?0+$/, '') + ' 秒';
   const end = () => saved?.end ?? starts[starts.indexOf(selected) + 1] ?? duration();
   const range = () =>
     saved ?? (selected === null ? null : { shot: starts.indexOf(selected) + 1, start: selected, end: end() });
@@ -105,9 +107,9 @@ export function mountShots(video, root) {
       button.setAttribute('aria-label', button.title);
     }
     merge.hidden = !!saved || !!wanted || !(selected > 0);
-    split.disabled = !active || restoring || (!wanted && starts.length >= 120);
+    split.disabled = !active || restoring || !!scanner;
     split.hidden = wanted === 1;
-    split.title = wanted && starts.length >= wanted ? '将最近的切点移到当前位置' : '在当前位置切分镜头';
+    split.title = scanner ? '正在识别切点' : starts.length > 1 ? '微调切点 · 可逐帧预览' : '添加切点';
     split.setAttribute('aria-label', split.title);
     onChange(range());
   }
@@ -168,6 +170,7 @@ export function mountShots(video, root) {
     next();
   }
   function guard() {
+    if (trim?.watch()) return;
     if (!active || selected === null) return;
     const now = video.currentTime;
     if (advance && now >= end() - 0.015) return advanceOnce();
@@ -311,26 +314,27 @@ export function mountShots(video, root) {
     }
   }
   whole.addEventListener('click', () => choose(null));
-  split.addEventListener('click', () => {
-    if (restoring || !active) return;
-    const t = video.currentTime;
+  function commitCut(t, index) {
+    if (index && !(t >= starts[index - 1] + 0.08 && t <= (starts[index + 1] ?? duration()) - 0.08))
+      return false;
     const old = starts.slice();
-    if (wanted && starts.length >= wanted && wanted > 1) {
-      const nearest = starts.slice(1).reduce((a, b) => (Math.abs(a - t) < Math.abs(b - t) ? a : b));
-      starts = starts.filter((s) => s !== nearest);
-    }
-    if (!insert(t, 0.08)) {
+    if (index) starts.splice(index, 1);
+    if (!insert(t, 0.079999)) {
       starts = old;
-      hint.textContent = '请移到镜头中间';
-      return;
+      hint.textContent = '切点太近';
+      return false;
     }
     for (const estimate of estimates) if (!starts.includes(estimate)) estimates.delete(estimate);
     saved = advance = undefined;
     selected = null;
-    video.loop = true;
     manual = true;
-    if (!scanner || !wanted || starts.length === wanted) finish([], !complete, true);
-    else render();
+    finish([], !complete, true);
+    return true;
+  }
+  const trim = mountTrim(root.ownerDocument, commitCut);
+  split.addEventListener('click', () => {
+    if (restoring || !active || scanner) return;
+    trim?.open(video, starts, wanted);
   });
   merge.addEventListener('click', () => {
     if (wanted || !(selected > 0)) return;
@@ -353,6 +357,7 @@ export function mountShots(video, root) {
     on('seeking', guard);
     on('seeked', schedule);
     on('ended', () => {
+      if (trim?.watch()) return;
       if (active && advance) return advanceOnce();
       if (active && selected !== null) {
         video.currentTime = selected;
@@ -362,6 +367,7 @@ export function mountShots(video, root) {
   }
   bind(video);
   function reset() {
+    trim?.reset();
     epoch++;
     saved = advance = undefined;
     release();

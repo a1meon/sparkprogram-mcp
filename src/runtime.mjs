@@ -23,6 +23,7 @@ export class Runtime {
       const exclusive =
         tool === 'spark_submit' ||
         tool === 'spark_cut_edit' ||
+        tool === 'spark_cut_opinions' ||
         tool === 'spark_cut_name' ||
         tool === 'spark_cut_timeline' ||
         (tool === 'spark_bind' && input?.project) ||

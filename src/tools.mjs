@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { askTag } from './tags.mjs';
-import { cutItems, takeInput, timelineSchema, segmentName } from './cuts.mjs';
+import { opinionList, cutItems, takeInput, timelineSchema, segmentName } from './cuts.mjs';
 
 const name = z.string().trim().min(1).max(160);
 const media = z
@@ -125,6 +125,25 @@ export const tools = {
     taskId: takeInput.taskId.optional(),
   }),
   spark_cut_play: tool('播放器在当前视图内切换到指定版本或选片来源。', takeInput),
+  spark_cut_fullscreen: tool(
+    '仅在用户点击播放器全屏按钮后，在本机全屏播放当前整片或选定镜头。',
+    {
+      ...takeInput,
+      start: z.number().min(0).max(86400).optional(),
+      end: z.number().positive().max(86400).optional(),
+      position: z.number().min(0).max(86400),
+      rate: z.number().min(0.5).max(2),
+      volume: z.number().min(0).max(1),
+      muted: z.boolean(),
+      confirmFullscreen: z.literal(true),
+    },
+    'write',
+  ),
+  spark_cut_opinions: tool(
+    '仅在本机保存当前视频版本的整片和单镜修改意见，不发消息、不生成。',
+    { taskId: takeInput.taskId, opinionRevision: revision, opinions: opinionList },
+    'write',
+  ),
   spark_cut_name: tool(
     '按用户在播放器填写的名称更新当前段落的本机命名。',
     { taskId: takeInput.taskId, key: revision, segmentName },

@@ -1,7 +1,8 @@
+import { mountOpinions } from './opinions.mjs';
 import { clipLabel, exportMarks, selectedClips } from './shot-controls.mjs';
 
 // Embedded in the player. User-provided notes and site labels are always text.
-export function mountDesk(video, root, shots, request, replaceVideo, requestMode) {
+export function mountDesk(video, root, shots, request, replaceVideo, sendOpinions) {
   const doc = root.ownerDocument;
   const get = (id) => root.querySelector('#' + id);
   const create = (tag, label, cls) => {
@@ -15,12 +16,12 @@ export function mountDesk(video, root, shots, request, replaceVideo, requestMode
     pause: 'M6 4h4v16H6zM14 4h4v16h-4z',
     level: 'M3 9h4l5-5v16l-5-5H3zM16 8a6 6 0 010 8M19 5a10 10 0 010 14',
     muted: 'M3 9h4l5-5v16l-5-5H3zM16 9l6 6m0-6-6 6',
-    shrink: 'M9 4v5H4m16 0h-5V4M4 15h5v5m6 0v-5h5',
     full: 'M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5',
     all: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
     keep: 'M4 12l5 5L20 6',
     maybe: 'M6 4h12v17l-6-4-6 4z',
     drop: 'M6 6l12 12m0-12L6 18',
+    suggest: 'M4 4h16v12H9l-5 4zM8 9h8M8 12h5',
     memo: 'M5 19l4-1L20 7l-3-3L6 15zM14 7l3 3',
     sync: 'M4 11a8 8 0 0114-4l2 2m0-5v5h-5M20 13a8 8 0 01-14 4l-2-2m0 5v-5h5',
     close: 'M6 6l12 12M18 6L6 18',
@@ -159,6 +160,7 @@ export function mountDesk(video, root, shots, request, replaceVideo, requestMode
   const transport = () =>
     icon(get('toggle'), video.paused ? 'play' : 'pause', video.paused ? '播放' : '暂停');
   function toggle() {
+    if (!get('trim').hidden) return get('previewCut').click();
     if (video.paused) video.play()?.catch(() => report('无法起播，请再点一次播放。'));
     else video.pause();
   }
@@ -205,39 +207,68 @@ export function mountDesk(video, root, shots, request, replaceVideo, requestMode
     video.defaultPlaybackRate = video.playbackRate = speed;
     get('speed').textContent = speed + '×';
   };
-  let hostFull = false,
-    hostToggle = false;
+  // The client can independently expand its card. The film's fullscreen
+  // control always launches native playback, never a host display-mode request.
   function screen(context = {}) {
-    if (context.availableDisplayModes) hostToggle = context.availableDisplayModes.includes('fullscreen');
-    if (context.displayMode) hostFull = context.displayMode === 'fullscreen';
-    const active = !!doc.fullscreenElement || hostFull;
-    if (active) root.dataset.fullscreen = 'true';
-    else delete root.dataset.fullscreen;
-    const button = get('full');
-    button.hidden = !active && !doc.fullscreenEnabled && !hostToggle;
-    icon(button, active ? 'shrink' : 'full', active ? '退出全屏' : '全屏');
-    button.setAttribute('aria-pressed', String(active));
+    if (context.displayMode === 'fullscreen') root.dataset.fullscreen = 'true';
+    else if (context.displayMode) delete root.dataset.fullscreen;
   }
-  doc.addEventListener?.('fullscreenchange', () => screen());
-  screen();
-  get('full').onclick = async () => {
-    const button = get('full');
-    button.disabled = true;
+  const full = get('full');
+  icon(full, 'full', '电脑全屏播放 · Esc 退出');
+  full.onclick = async () => {
+    if (!canEdit || loading || full.disabled) return;
+    const track = video,
+      wasPlaying = !track.paused,
+      token = generation;
+    const { taskId, source } = current();
+    const { paragraphId } = identity(current());
+    const range = shots.range();
+    full.disabled = true;
+    full.setAttribute('aria-busy', 'true');
+    track.pause();
+    full.title = '正在打开电脑全屏…';
     try {
-      if (doc.fullscreenElement) await doc.exitFullscreen();
-      else if (hostFull || hostToggle) {
-        const mode = hostFull ? 'inline' : 'fullscreen';
-        const result = await requestMode(mode);
-        if (result?.mode !== mode) throw Error();
-        screen({ displayMode: result.mode });
-      } else await doc.documentElement.requestFullscreen();
+      const { structuredContent } = await request('spark_cut_fullscreen', {
+        taskId,
+        source,
+        ...(paragraphId ? { paragraphId } : {}),
+        ...(range && range.shot !== 'whole' ? { start: range.start, end: range.end } : {}),
+        position: track.currentTime,
+        rate: track.playbackRate,
+        muted: track.muted,
+        volume: track.volume,
+        confirmFullscreen: true,
+      });
+      if (!structuredContent?.opened) throw Error();
+      if (token === generation && track === video && !job) report('');
     } catch {
-      report('客户端限制全屏，请使用卡片的展开按钮。');
+      if (token === generation && track === video) {
+        report('未能打开电脑全屏。请检查系统播放权限或刷新视频链接。');
+        if (wasPlaying) track.play()?.catch(() => {});
+      }
     } finally {
-      button.disabled = false;
-      screen();
+      if (token === generation) {
+        full.setAttribute('aria-busy', 'false');
+        full.title = '电脑全屏播放 · Esc 退出';
+        full.disabled = loading;
+      }
     }
   };
+  function switching(target) {
+    loading = !!target;
+    const label = get('switchLabel');
+    if (loading) {
+      const version = identity(target).version;
+      label.textContent = (version ? 'V' + version + ' ' : '') + '加载中';
+      root.dataset.switching = 'true';
+    } else {
+      label.textContent = '';
+      delete root.dataset.switching;
+    }
+    label.hidden = !loading;
+    get('version').setAttribute('aria-busy', String(loading));
+    full.disabled = loading || full.getAttribute?.('aria-busy') === 'true';
+  }
   function details() {
     const item = current();
     const model = [item.model, meta.model].find(
@@ -257,9 +288,8 @@ export function mountDesk(video, root, shots, request, replaceVideo, requestMode
     get('idLabel').textContent = info.paragraphId || info.segmentName || '当前版本';
     menu.hidden = !meta.id;
     menu.title = [info.title, info.segmentName, spec.title].filter(Boolean).join(' · ');
-    menu.setAttribute('aria-label', '切换版本，' + menu.title);
-    menu.disabled = writing;
-    menu.inert = loading;
+    menu.setAttribute('aria-label', loading ? get('switchLabel').textContent : '切换版本，' + menu.title);
+    menu.disabled = writing || loading;
     if (get('versions').hidden) return;
     get('menuTitle').textContent = info.segmentName || '切换版本';
     const list = get('options');
@@ -291,6 +321,7 @@ export function mountDesk(video, root, shots, request, replaceVideo, requestMode
     list.replaceChildren(...choices);
     list.scrollTop = top;
   }
+  const opinions = mountOpinions(get, create, request, sendOpinions, () => identity(current()), report);
   function ratings() {
     const range = selection();
     const chosen = marked(range?.shot);
@@ -323,6 +354,8 @@ export function mountDesk(video, root, shots, request, replaceVideo, requestMode
             : '取消标记'
           : text + clipName(range.shot);
     }
+    opinions.select(range?.shot ?? 'whole');
+    get('ideas').inert = loading;
     get('ratings').inert = loading;
     get('shots').inert = loading;
     get('memo').disabled = !range || writing;
@@ -343,12 +376,16 @@ export function mountDesk(video, root, shots, request, replaceVideo, requestMode
     get('version').setAttribute('aria-expanded', 'false');
     if (focus) get('version').focus({ preventScroll: true });
   }
-  function showTray(open) {
+  function showTray(open, ideas = false) {
     closeVersions(false);
-    if (open) root.dataset.panel = 'tray';
+    if (!ideas) opinions.close();
+    if (open) root.dataset.panel = ideas ? 'ideas' : 'tray';
     else delete root.dataset.panel;
     get('tray').hidden = !open;
-    get('library').setAttribute('aria-expanded', String(open));
+    get('ideas').hidden = !ideas;
+    get('suggest').setAttribute('aria-expanded', String(ideas));
+    get('library').setAttribute('aria-expanded', String(open && !ideas));
+    if (ideas) opinions.draw();
     get('alert').hidden = true;
     editing = undefined;
     if (open) draw();
@@ -382,7 +419,7 @@ export function mountDesk(video, root, shots, request, replaceVideo, requestMode
   };
   const rowNodes = new Map();
   function draw() {
-    if (get('tray').hidden) return;
+    if (get('tray').hidden || !get('ideas').hidden) return;
     const query = get('search').value?.trim().toLowerCase();
     const sequence = kept();
     const results = items.filter((v) => matches(v, query));
@@ -529,11 +566,15 @@ export function mountDesk(video, root, shots, request, replaceVideo, requestMode
       if (seq !== readId) return;
       if (!newList) throw Error();
       ({ revision, items, takes, timelineKey, recent = [], catalog = [] } = newList);
+      opinions.restore(meta.id, newList);
       lastRead = Date.now();
       render();
       return true;
     } catch {
-      if (seq === readId) report('选片夹暂时无法读取，请点刷新。');
+      if (seq === readId) {
+        if (!timelineKey) opinions.restore(meta.id, {});
+        report('选片夹暂时无法读取，请点刷新。');
+      }
     }
   }
   async function save(next) {
@@ -623,9 +664,8 @@ export function mountDesk(video, root, shots, request, replaceVideo, requestMode
     if (!canEdit || writing) return;
     get('alert').hidden = true;
     const seq = ++playId;
-    loading = true;
-    root.dataset.switching = 'true';
-    video.pause();
+    switching(item);
+    if (continuous) video.pause();
     render();
     try {
       const payload = await request('spark_cut_play', {
@@ -643,8 +683,7 @@ export function mountDesk(video, root, shots, request, replaceVideo, requestMode
       await replaceVideo(payload, item);
     } catch {
       if (seq !== playId) return;
-      loading = false;
-      delete root.dataset.switching;
+      switching(null);
       queue = waiting = null;
       report('该版本暂时无法播放。可刷新选片夹或切换版本。');
       render();
@@ -700,6 +739,17 @@ export function mountDesk(video, root, shots, request, replaceVideo, requestMode
     icon(get(key), key, text);
     get(key).onclick = () => mark(key);
   }
+  icon(get('suggest'), 'suggest', '修改意见');
+  icon(get('closeIdeas'), 'close', '关闭修改意见');
+  get('suggest').onclick = () => {
+    const open = get('ideas').hidden;
+    showTray(open, open);
+    if (open) get('changeText').focus({ preventScroll: true });
+  };
+  get('closeIdeas').onclick = () => {
+    showTray(false);
+    get('suggest').focus({ preventScroll: true });
+  };
   icon(get('memo'), 'memo', '备注');
   get('memo').onclick = () => {
     const r = selection();
@@ -740,7 +790,7 @@ export function mountDesk(video, root, shots, request, replaceVideo, requestMode
     refresh();
   };
   get('library').onclick = () => {
-    showTray(get('tray').hidden);
+    showTray(get('tray').hidden || !get('ideas').hidden);
     if (!get('tray').hidden) refresh();
   };
   icon(get('closeTray'), 'close', '收起选片夹');
@@ -808,6 +858,7 @@ export function mountDesk(video, root, shots, request, replaceVideo, requestMode
       editing = undefined;
       draw();
     } else if (!get('alert').hidden) get('alert').hidden = true;
+    else if (!get('ideas').hidden) get('closeIdeas').click();
     else if (!get('tray').hidden) get('closeTray').click();
   });
   get('sequence').onclick = () => {
@@ -853,8 +904,10 @@ export function mountDesk(video, root, shots, request, replaceVideo, requestMode
     draw();
   });
   function reset() {
+    opinions.reset();
     rowNodes.clear();
-    delete root.dataset.switching;
+    full.setAttribute('aria-busy', 'false');
+    switching(null);
     generation++;
     readId++;
     playId++;
@@ -884,13 +937,15 @@ export function mountDesk(video, root, shots, request, replaceVideo, requestMode
     if (meta === result && !root.hidden) return;
     const target = waiting;
     waiting = null;
-    loading = false;
+    switching(null);
     timelineKey = undefined;
+    opinions.reset();
     meta = result;
     canEdit = connected && !!meta.id;
     root.hidden = false;
     delete root.dataset.loading;
-    delete root.dataset.switching;
+    if (!canEdit) opinions.restore(meta.id, {});
+    full.hidden = !canEdit;
     get('ratings').hidden = !meta.id;
     compare = target?.compare ?? 0;
     if (takes.length && index() < 0) takes = [];

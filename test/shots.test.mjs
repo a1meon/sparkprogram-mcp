@@ -66,6 +66,11 @@ function fixture(starts, count, scanner) {
     nodes = {};
   const button = () => ({
     dataset: {},
+    focus() {},
+    style: { setProperty() {} },
+    replaceChildren(...children) {
+      this.children = children;
+    },
     setAttribute(key, v) {
       this[key] = v;
     },
@@ -74,6 +79,19 @@ function fixture(starts, count, scanner) {
     },
   });
   for (const name of ['#whole', '#numbers', '#split', '#merge', '#hint']) nodes[name] = button();
+  for (const id of [
+    'trim',
+    'cutEdge',
+    'cutDrag',
+    'cutTime',
+    'acceptCut',
+    'cancelCut',
+    'framePrev',
+    'frameNext',
+    'previewCut',
+    'tray',
+  ])
+    nodes['#' + id] = button();
   const list = nodes['#numbers'];
   list.children = [];
   list.replaceChildren = (...children) => {
@@ -83,6 +101,7 @@ function fixture(starts, count, scanner) {
     hidden: true,
     querySelector: (sel) => nodes[sel],
     ownerDocument: {
+      querySelector: (sel) => nodes[sel],
       createElement: (kind) => {
         if (kind === 'video') return scanner;
         if (kind === 'canvas')
@@ -96,6 +115,9 @@ function fixture(starts, count, scanner) {
   const video = {
     duration: 8,
     paused: false,
+    pause() {
+      this.paused = true;
+    },
     loop: true,
     currentTime: 0,
     addEventListener(key, fn) {
@@ -168,6 +190,7 @@ test('too few transitions preserve the planned count with an estimate and manual
   assert.match(nodes['#hint'].textContent, /估算/);
   video.currentTime = 2.25;
   nodes['#split'].click();
+  nodes['#acceptCut'].onclick();
   assert.equal(list.children.length, 4);
   list.children[1].click();
   assert.equal(video.currentTime, 2.25);
@@ -230,6 +253,7 @@ test('reopening uses valid cached cuts before starting a decoder and keeps manua
   assert.equal(f.video.currentTime, 1.25);
   f.video.currentTime = 1.45;
   f.nodes['#split'].click();
+  f.nodes['#acceptCut'].onclick();
   assert.equal(edits.length, 1);
   assert.equal(edits[0].manual, true);
   assert.deepEqual(edits[0].shotStarts, [0, 1.45, 5]);
@@ -282,7 +306,9 @@ test('manual cuts are usable with no frame access, duplicate cuts are ignored an
   assert.equal(list.children.length, 1);
   video.currentTime = 3.1;
   nodes['#split'].click();
+  nodes['#acceptCut'].onclick();
   nodes['#split'].click();
+  nodes['#acceptCut'].onclick();
   assert.equal(list.children.length, 2);
   list.children[1].click();
   assert.equal(video.currentTime, 3.1);
