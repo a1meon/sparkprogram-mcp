@@ -9,6 +9,7 @@ export const directTools = new Set([
   'spark_cut_list',
   'spark_cut_play',
   'spark_cut_edit',
+  'spark_cut_timeline',
   'spark_cut_export',
   'spark_controls',
   'spark_tags',

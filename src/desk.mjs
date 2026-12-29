@@ -1,3 +1,5 @@
+import { selectedClips } from './shot-controls.mjs';
+
 // Embedded in the player. User-provided notes and site labels are always text.
 export function mountDesk(video, root, shots, request, replaceVideo) {
   const doc = root.ownerDocument;
@@ -43,6 +45,8 @@ export function mountDesk(video, root, shots, request, replaceVideo) {
   const report = (s) => (get('feedback').textContent = s);
   let meta = {},
     takes = [],
+    recent = [],
+    timelineKey,
     items = [],
     revision,
     tab = 'keep',
@@ -65,7 +69,38 @@ export function mountDesk(video, root, shots, request, replaceVideo) {
       source: meta.source ?? 'session',
     };
   const marked = (shot) => items.find((m) => m.taskId === meta.id && m.shot === shot);
-  const kept = () => items.filter((m) => m.decision === 'keep');
+  // Other previews and previous marks can be reopened even without a paragraph
+  // link. Only the linked group is numbered as revisions of this paragraph.
+  function menuSources() {
+    const options = index() >= 0 ? takes.slice() : [current()];
+    const seen = new Set(options.map((v) => v.taskId));
+    for (const { taskId, source, paragraphId } of [...items, ...recent]) {
+      if (!taskId || seen.has(taskId)) continue;
+      seen.add(taskId);
+      options.push({ taskId, source, paragraphId });
+    }
+    return options;
+  }
+  const spansWhole = (v) =>
+    v &&
+    v.taskId === meta.id &&
+    v.shot === 1 &&
+    v.start === 0 &&
+    (meta.shotCount > 1 || get('numbers').children.length > 1) &&
+    Math.abs(v.end - video.duration) < 0.1;
+  const correctsRange = (v, r) => spansWhole(v) && r?.shot === 1 && r.end < v.end - 0.04;
+  const kept = () => selectedClips(items);
+  const selection = () =>
+    shots.range() ??
+    (Number.isFinite(video.duration) && video.duration > 0
+      ? { shot: 'whole', start: 0, end: video.duration }
+      : null);
+  const clipName = (shot) => (shot === 'whole' ? '整片' : '镜头 ' + pad(shot));
+  const countLabel = (clips) => {
+    const whole = clips.filter((c) => c.shot === 'whole').length;
+    const singles = clips.length - whole;
+    return [whole && whole + ' 条整片', singles && singles + ' 镜'].filter(Boolean).join(' + ') || '0 镜';
+  };
   const length = (clips) => clips.reduce((s, c) => s + c.end - c.start, 0);
   const fill = (el, v) => el.style.setProperty('--fill', Math.max(0, Math.min(1, v)) * 100 + '%');
   function progress() {
@@ -93,17 +128,26 @@ export function mountDesk(video, root, shots, request, replaceVideo) {
     if (video.paused) video.play()?.catch(() => report('无法起播，请再点一次播放。'));
     else video.pause();
   }
-  get('toggle').onclick = video.onclick = toggle;
-  video.onkeydown = (e) => {
-    if (e.key === ' ' || e.key === 'Enter') {
-      e.preventDefault();
-      toggle();
-    }
-  };
-  video.addEventListener('play', transport);
-  video.addEventListener('pause', transport);
-  video.addEventListener('volumechange', volume);
-  video.addEventListener('timeupdate', progress);
+  get('toggle').onclick = toggle;
+  function bind(track) {
+    video = track;
+    video.onclick = toggle;
+    video.onkeydown = (e) => {
+      if (e.key === ' ' || e.key === 'Enter') {
+        e.preventDefault();
+        toggle();
+      }
+    };
+    const on = (event, handler) =>
+      track.addEventListener(event, () => {
+        if (video === track) handler();
+      });
+    on('play', transport);
+    on('pause', transport);
+    on('volumechange', volume);
+    on('timeupdate', progress);
+  }
+  bind(video);
   get('seek').oninput = (e) => {
     const r = shots.range(),
       a = r?.start ?? 0,
@@ -148,28 +192,51 @@ export function mountDesk(video, root, shots, request, replaceVideo) {
     spec.textContent = [model || '模型未记录', res].filter(Boolean).join('  ·  ');
     spec.title = spec.textContent;
     const menu = get('version');
-    const show = takes.length > 1 && index() >= 0;
+    const options = menuSources();
+    const show = options.length > 1;
     get('idLabel').textContent = show ? '' : item.paragraphId || meta.paragraphId || '';
     menu.hidden = !show;
     if (show) {
       menu.replaceChildren(
-        ...takes.map((take, i) => {
-          const n = items.filter((v) => v.taskId === take.taskId && v.decision === 'keep').length;
-          const o = create('option', 'V' + (i + 1) + '   ' + label(take) + (n ? '  ·  采用 ' + n : ''));
+        ...options.map((take, i) => {
+          const marks = items.filter((v) => v.taskId === take.taskId);
+          const whole = marks.find((v) => v.shot === 'whole');
+          const n = marks.filter((v) => v.decision === 'keep').length;
+          const status = whole ? '整片' + decisions[whole.decision] : n ? '采用 ' + n : '';
+          const related = index() >= 0 && i < takes.length;
+          const count = recent.find((v) => v.taskId === take.taskId)?.shotCount;
+          const prefix = related
+            ? 'V' + (i + 1)
+            : take.taskId === meta.id
+              ? '当前'
+              : marks.length
+                ? '已标记'
+                : '最近';
+          const name = label(take) + (!related && take.paragraphId ? '  #' + take.taskId.slice(-5) : '');
+          const o = create(
+            'option',
+            prefix +
+              '   ' +
+              name +
+              (!related && count ? ' · ' + count + ' 镜' : '') +
+              (status ? '  ·  ' + status : ''),
+          );
           o.value = take.taskId;
           return o;
         }),
       );
       menu.value = meta.id;
     }
-    menu.disabled = loading || writing;
+    menu.disabled = writing;
+    menu.inert = loading;
   }
   function ratings() {
-    const range = shots.range();
+    const range = selection();
     const chosen = marked(range?.shot);
     const buttons = Array.from(get('numbers').children);
-    for (const [i, b] of buttons.entries()) {
-      const entry = marked(i + 1);
+    for (const [i, b] of [get('whole'), ...buttons].entries()) {
+      const entry = marked(i || 'whole');
+      if (!i) b.title = '从头播放整片';
       if (entry) {
         b.dataset.mark = entry.decision;
         b.title =
@@ -185,20 +252,24 @@ export function mountDesk(video, root, shots, request, replaceVideo) {
     }
     for (const [key, text] of Object.entries(decisions)) {
       const b = get(key);
-      b.disabled = !range || writing || loading;
+      b.disabled = !range || writing;
       b.setAttribute('aria-pressed', String(chosen?.decision === key));
       b.title = !range
-        ? '先点选一个镜头'
+        ? '正在读取视频时长'
         : chosen?.decision === key
-          ? '取消标记'
-          : text + '镜头 ' + range.shot;
+          ? correctsRange(chosen, range)
+            ? '更新为当前镜头范围'
+            : '取消标记'
+          : text + clipName(range.shot);
     }
-    get('memo').disabled = !range || writing || loading;
-    get('memo').title = chosen?.note || '给当前镜头写备注';
+    get('ratings').inert = loading;
+    get('shots').inert = loading;
+    get('memo').disabled = !range || writing;
+    get('memo').title = chosen?.note || (range ? '给' + clipName(range.shot) + '写备注' : '正在读取视频时长');
     get('library').textContent = '选片夹' + (items.length ? '  ' + items.length : '');
     if (!range || get('note').dataset.key !== meta.id + ':' + range.shot) get('noteLine').hidden = true;
     progress();
-    if (compare && !range && buttons[compare - 1] && !buttons[compare - 1].disabled) {
+    if (compare && range?.shot === 'whole' && buttons[compare - 1] && !buttons[compare - 1].disabled) {
       const target = buttons[compare - 1];
       compare = 0;
       target.click();
@@ -210,76 +281,103 @@ export function mountDesk(video, root, shots, request, replaceVideo) {
     get('alert').hidden = true;
     if (open) draw();
   }
+  const rowNodes = new Map();
   function draw() {
     if (get('tray').hidden) return;
     const query = get('search').value?.trim().toLowerCase();
+    const sequence = kept();
     const listed = items.filter(
       (v) =>
         v.decision === tab &&
         (!query ||
-          [label(v), v.taskId, '镜头' + pad(v.shot), v.note].join(' ').toLowerCase().includes(query)),
+          [label(v), v.taskId, clipName(v.shot).replace(' ', ''), v.note]
+            .join(' ')
+            .toLowerCase()
+            .includes(query)),
     );
     for (const [key, id] of Object.entries(tabs)) {
       get(id).textContent = decisions[key] + ' ' + items.filter((v) => v.decision === key).length;
       get(id).setAttribute('aria-pressed', String(key === tab));
     }
     const rows = get('rows');
-    const children = listed.map((v, i) => {
-      const row = create('div', null, 'take line');
+    const children = listed.map((v) => {
+      const i = sequence.indexOf(v);
+      const covered = tab === 'keep' && i < 0;
+      const key = v.taskId + ':' + v.shot;
+      const row = rowNodes.get(key) ?? create('div', null, 'take line');
+      rowNodes.set(key, row);
       row.dataset.mark = v.decision;
-      const link = create('button', null, 'clip');
-      link.disabled = loading || writing || (!canEdit && v.taskId !== meta.id);
-      link.setAttribute('aria-pressed', String(v.taskId === meta.id && v.shot === shots.range()?.shot));
+      const link = row.children[1] ?? create('button', null, 'clip');
+      link.disabled = writing || (!canEdit && v.taskId !== meta.id);
+      link.setAttribute('aria-disabled', String(loading || link.disabled));
+      link.setAttribute('aria-pressed', String(v.taskId === meta.id && v.shot === selection()?.shot));
       const ver = takes.findIndex((t) => t.taskId === v.taskId);
       const title =
         label(v) +
         '  ·  ' +
         (ver >= 0 ? 'V' + (ver + 1) : '#' + v.taskId.slice(-5)) +
-        '  ·  镜头 ' +
-        pad(v.shot);
+        '  ·  ' +
+        clipName(v.shot);
       const span = stamp(v.start) + ' – ' + stamp(v.end);
-      link.append(create('span', title), create('span', v.note || span, 'muted'));
-      link.title = title + '   ' + span + '   ' + v.note;
+      const warning = spansWhole(v) ? '范围覆盖整片 · ' : covered ? '已包含在整片中 · ' : '';
+      if (!link.children.length) link.append(create('span'), create('span', null, 'muted'));
+      link.children[0].textContent = title;
+      link.children[1].textContent = warning + (v.note || span);
+      link.title = title + '   ' + warning + span + '   ' + v.note;
       link.onclick = () => {
+        if (loading) return;
         queue = null;
         switchTo(v);
       };
-      row.append(create('b', tab === 'keep' ? pad(i + 1) : '▶'), link);
-      const select = create('select');
+      if (!row.children.length) row.append(create('b'), link, create('select'));
+      row.children[0].textContent = tab === 'keep' && !covered ? pad(i + 1) : '▶';
+      const select = row.children[2];
       select.setAttribute('aria-label', title + ' 选择用途');
-      for (const [value, text] of Object.entries({ ...decisions, clear: '移除' })) {
-        const o = create('option', text);
-        o.value = value;
-        select.append(o);
-      }
+      if (!select.children.length)
+        for (const [value, text] of Object.entries({ ...decisions, clear: '移除' })) {
+          const o = create('option', text);
+          o.value = value;
+          select.append(o);
+        }
       select.value = v.decision;
       select.disabled = writing;
+      select.inert = loading;
       select.onchange = () =>
         save([
           ...items.filter((m) => m !== v),
           ...(select.value === 'clear' ? [] : [{ ...v, decision: select.value }]),
         ]);
-      row.append(select);
-      if (tab === 'keep' && !query)
-        for (const step of [-1, 1]) {
-          const b = create('button');
+      for (const step of [-1, 1]) {
+        let b = row.children[step < 0 ? 3 : 4];
+        if (!b) {
+          b = create('button');
           icon(b, step < 0 ? 'up' : 'down', step < 0 ? '上移' : '下移');
-          const other = listed[i + step];
-          b.disabled = !other || writing;
-          b.onclick = () => save(items.map((m) => (m === v ? other : m === other ? v : m)));
           row.append(b);
         }
+        b.hidden = tab !== 'keep' || !!query || covered;
+        const other = sequence[i + step];
+        b.disabled = !other || writing;
+        b.inert = loading;
+        b.onclick = () => save(items.map((m) => (m === v ? other : m === other ? v : m)));
+      }
       return row;
     });
     if (!children.length)
       children.push(
-        create('p', query ? '没有匹配的镜头。' : '点镜头序号，再点“' + decisions[tab] + '”。', 'muted'),
+        create('p', query ? '没有匹配的选片。' : '选中整片或单镜，再点“' + decisions[tab] + '”。', 'muted'),
       );
-    rows.replaceChildren(...children);
+    if (rows.children.length !== children.length || children.some((row, i) => row !== rows.children[i])) {
+      const top = rows.scrollTop;
+      rows.replaceChildren(...children);
+      rows.scrollTop = top;
+      const visible = new Set(children);
+      for (const [key, row] of rowNodes) if (!visible.has(row)) rowNodes.delete(key);
+    }
     get('actions').hidden = tab !== 'keep' || !listed.length || !!query;
-    get('total').textContent = listed.length + ' 镜  ·  ' + length(listed).toFixed(1) + ' 秒';
+    get('total').textContent = countLabel(sequence) + '  ·  ' + length(sequence).toFixed(1) + ' 秒';
     get('sequence').textContent = queue ? '停止连播' : '连播';
-    get('sequence').disabled = loading || writing;
+    get('sequence').disabled = writing;
+    get('sequence').inert = loading;
     get('render').disabled = !canEdit || !!job || writing || !revision;
   }
   const render = () => {
@@ -287,16 +385,26 @@ export function mountDesk(video, root, shots, request, replaceVideo) {
     ratings();
     draw();
   };
-  async function refresh() {
+  function preload(result, connected) {
+    if (!connected || !result?.id) return null;
+    return request('spark_cut_list', {
+      taskId: result.id,
+      ...(result.paragraphId && result.match !== 'prompt' ? { paragraphId: result.paragraphId } : {}),
+    })
+      .then(({ structuredContent: data }) => {
+        if (data.timeline && data.timeline.taskId !== result.id) throw Error();
+        return data;
+      })
+      .catch(() => null);
+  }
+  async function refresh(initial) {
     if (!canEdit || writing) return;
     const seq = ++readId;
     try {
-      const { structuredContent: newList } = await request('spark_cut_list', {
-        ...(meta.id ? { taskId: meta.id } : {}),
-        ...(meta.paragraphId && meta.match !== 'prompt' ? { paragraphId: meta.paragraphId } : {}),
-      });
+      const newList = await (initial ?? preload(meta, canEdit));
       if (seq !== readId) return;
-      ({ revision, items, takes } = newList);
+      if (!newList) throw Error();
+      ({ revision, items, takes, timelineKey, recent = [] } = newList);
       render();
     } catch {
       if (seq === readId) report('选片夹暂时无法读取，请点刷新。');
@@ -309,13 +417,14 @@ export function mountDesk(video, root, shots, request, replaceVideo) {
       return;
     }
     const token = generation;
+    let reload = false;
     writing = true;
     readId++;
     get('alert').hidden = true;
     render();
     try {
       if (canEdit) {
-        const response = await request('spark_cut_edit', { items: next, revision });
+        const response = await request('spark_cut_edit', { items: next, revision, baseItems: items });
         if (token !== generation) return;
         ({ items, revision } = response.structuredContent);
         report('');
@@ -324,19 +433,22 @@ export function mountDesk(video, root, shots, request, replaceVideo) {
         report('当前客户端仅在本卡临时保留选片，无法跨版本或导出。');
       }
     } catch {
-      report('未保存，清单可能已更新。请刷新选片夹再试。');
+      if (token !== generation) return;
+      reload = true;
+      report('未保存，正在同步选片夹。请核对后重试。');
     } finally {
       if (token === generation) {
         writing = false;
         render();
+        if (reload) refresh();
       }
     }
   }
   function mark(decision, note) {
-    const r = shots.range();
+    const r = selection();
     if (!r || !meta.id) return;
     const prev = marked(r.shot);
-    if (prev?.decision === decision && note === undefined) {
+    if (prev?.decision === decision && note === undefined && !correctsRange(prev, r)) {
       save(items.filter((v) => v !== prev));
       return;
     }
@@ -369,7 +481,7 @@ export function mountDesk(video, root, shots, request, replaceVideo) {
     if (!ok) {
       queue = null;
       report('来源时长有变化，请核对镜头。');
-    }
+    } else if (spansWhole(item) && !continuous) report('旧标记覆盖整片。只要第 1 镜时，请点 01 后重新标记。');
     draw();
   }
   async function switchTo(item, continuous = false) {
@@ -379,9 +491,8 @@ export function mountDesk(video, root, shots, request, replaceVideo) {
     if (!canEdit || writing) return;
     const seq = ++playId;
     loading = true;
+    root.dataset.switching = 'true';
     video.pause();
-    get('noteLine').hidden = true;
-    report('正在切换版本…');
     render();
     try {
       const payload = await request('spark_cut_play', {
@@ -392,11 +503,15 @@ export function mountDesk(video, root, shots, request, replaceVideo) {
       if (seq !== playId) return;
       if (payload.structuredContent.id !== taskId || payload.structuredContent.display !== 'inline')
         throw Error();
-      waiting = { item, continuous, compare: item.shot ? 0 : shots.range()?.shot };
-      replaceVideo(payload);
+      const related = index() >= 0 && takes.some((t) => t.taskId === taskId);
+      const known = takes.find((t) => t.taskId === taskId) ?? recent.find((t) => t.taskId === taskId);
+      payload.structuredContent.shotCount ??= known?.shotCount;
+      waiting = { item, continuous, compare: item.shot || !related ? 0 : shots.range()?.shot };
+      await replaceVideo(payload, item);
     } catch {
       if (seq !== playId) return;
       loading = false;
+      delete root.dataset.switching;
       queue = waiting = null;
       report('该版本暂时无法播放。可刷新选片夹或切换版本。');
       render();
@@ -441,13 +556,13 @@ export function mountDesk(video, root, shots, request, replaceVideo) {
   }
   icon(get('memo'), 'memo', '备注', true);
   get('memo').onclick = () => {
-    const r = shots.range();
+    const r = selection();
     if (!r) return;
     const note = get('note');
     note.dataset.key = meta.id + ':' + r.shot;
     const v = marked(r.shot);
     note.value = v?.note || '';
-    note.placeholder = v ? '镜头 ' + pad(r.shot) + ' 的备注' : '添加备注并存为备选';
+    note.placeholder = v ? clipName(r.shot) + ' 的备注' : '添加备注并存为备选';
     const panel = get('noteLine');
     panel.hidden = !panel.hidden;
     if (!panel.hidden) note.focus();
@@ -457,7 +572,7 @@ export function mountDesk(video, root, shots, request, replaceVideo) {
     if (e.key === 'Escape') get('noteLine').hidden = true;
   };
   get('saveNote').onclick = () => {
-    const r = shots.range();
+    const r = selection();
     if (!r) return;
     mark(marked(r.shot)?.decision || 'maybe', get('note').value.trim());
     get('noteLine').hidden = true;
@@ -477,7 +592,7 @@ export function mountDesk(video, root, shots, request, replaceVideo) {
     if (!get('tray').hidden) refresh();
   };
   get('version').onchange = (e) => {
-    const target = takes.find((t) => t.taskId === e.target.value);
+    const target = menuSources().find((t) => t.taskId === e.target.value);
     if (target) switchTo(target);
   };
   get('sequence').onclick = () => {
@@ -495,17 +610,28 @@ export function mountDesk(video, root, shots, request, replaceVideo) {
     if (get('render').disabled) return;
     get('summary').textContent =
       '按上方顺序导出 ' +
-      kept().length +
-      ' 镜，共 ' +
+      countLabel(kept()) +
+      '，共 ' +
       length(kept()).toFixed(1) +
       ' 秒，来自 ' +
       new Set(kept().map((m) => m.taskId)).size +
-      ' 条视频。会临时下载源视频，以第一镜画幅保存为本地 MP4。';
+      ' 条视频。会临时下载源视频，以首段画幅保存为本地 MP4。';
     get('alert').hidden = false;
   };
   get('cancel').onclick = () => (get('alert').hidden = true);
   get('confirm').onclick = runExport;
-  shots.changed((r) => {
+  shots.persist(async (timeline, key = timelineKey) => {
+    const taskId = meta.id,
+      token = generation;
+    if (!canEdit || !taskId) return;
+    try {
+      if (!key) throw Error();
+      await request('spark_cut_timeline', { key, timeline: { taskId, ...timeline } });
+    } catch {
+      if (token === generation && meta.id === taskId) report('切点未保存到本机，下次打开可能需要重新识别。');
+    }
+  });
+  shots.changed(() => {
     ratings();
     if (!get('tray').hidden) draw();
   });
@@ -515,6 +641,8 @@ export function mountDesk(video, root, shots, request, replaceVideo) {
     draw();
   });
   function reset() {
+    rowNodes.clear();
+    delete root.dataset.switching;
     generation++;
     readId++;
     playId++;
@@ -522,6 +650,8 @@ export function mountDesk(video, root, shots, request, replaceVideo) {
     job = waiting = queue = null;
     compare = 0;
     takes = [];
+    recent = [];
+    timelineKey = undefined;
     items = [];
     revision = undefined;
     meta = {};
@@ -534,15 +664,17 @@ export function mountDesk(video, root, shots, request, replaceVideo) {
     showTray(false);
     report('');
   }
-  function open(result, connected) {
+  function open(result, connected, review) {
     if (meta === result && !root.hidden) return;
     const target = waiting;
     waiting = null;
     loading = false;
+    timelineKey = undefined;
     meta = result;
     canEdit = connected && !!meta.id;
     root.hidden = false;
     delete root.dataset.loading;
+    delete root.dataset.switching;
     get('ratings').hidden = !meta.id;
     compare = target?.compare ?? 0;
     if (takes.length && index() < 0) takes = [];
@@ -552,7 +684,7 @@ export function mountDesk(video, root, shots, request, replaceVideo) {
     render();
     if (target?.item.shot) applyClip(target.item, target.continuous);
     else if (target) video.play()?.catch(() => {});
-    refresh();
+    refresh(review);
   }
-  return { open, reset };
+  return { open, reset, preload, bind };
 }

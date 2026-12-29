@@ -45,6 +45,11 @@ test('SDK client initializes over stdio and discovers declared tools', async (t)
     'https://xh-sparkprogram.oss-cn-hangzhou.aliyuncs.com',
   ]);
   assert.match(view.text, /<video\b/);
+  for (const uri of ['ui://sparkprogram/player.html', 'ui://sparkprogram/player-v2.html']) {
+    const [older] = (await client.readResource({ uri })).contents;
+    assert.equal(older.uri, uri);
+    assert.equal(older.text, view.text);
+  }
   assert.doesNotMatch(view.text, /OSSAccessKeyId=|Signature=/);
   assert.equal(
     list.tools.find((x) => x.name === 'spark_submit').inputSchema.properties.deliveryMode.default,

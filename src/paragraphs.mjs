@@ -128,6 +128,7 @@ export async function lookupParagraph(api, store, a, current) {
       ...(await previewTask(api, task, canvas ? task.result?.url : undefined, {
         shotStarts: a.shotStarts ?? record.shotStarts,
         shotCount: record.shotCount,
+        recover: true,
         model: record.model,
         resolution: record.resolution,
         source: canvas ? 'canvas' : 'session',

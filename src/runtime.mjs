@@ -23,6 +23,7 @@ export class Runtime {
       const exclusive =
         tool === 'spark_submit' ||
         tool === 'spark_cut_edit' ||
+        tool === 'spark_cut_timeline' ||
         (tool === 'spark_bind' && input?.project) ||
         ['spark_canvas_prepare', 'spark_canvas_connect', 'spark_canvas_add_node'].includes(tool);
       return exclusive ? this.enqueue(execute) : execute();

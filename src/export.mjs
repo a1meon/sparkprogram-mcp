@@ -8,6 +8,7 @@ import { playback } from './playback.mjs';
 import { join } from 'node:path';
 import { check, downloadDir } from './domain.mjs';
 import { isLocalPath } from './platform.mjs';
+import { selectedClips } from './shot-controls.mjs';
 
 const execute = promisify(execFile);
 // Only a fresh, verified video URL can be staged. Never pass it to FFmpeg.
@@ -78,8 +79,8 @@ export async function probe(exe, file) {
   };
 }
 export function approved(items) {
-  const selected = items.filter((i) => i.decision === 'keep');
-  check(selected.length > 0, '请先采用至少一个镜头。');
+  const selected = selectedClips(items);
+  check(selected.length > 0, '请先采用整片或镜头。');
   return selected;
 }
 async function batch(enc, clips, work, name, { width, height }) {
@@ -157,7 +158,11 @@ export async function exportCuts(items, { source, dir = downloadDir, enc, progre
         const path = await source(item, work);
         sources.set(item.taskId, await probe(enc.exe, path));
       }
-      clips.push({ ...item, media: sources.get(item.taskId) });
+      const media = sources.get(item.taskId);
+      if (item.shot === 'whole') {
+        check(item.start === 0 && Math.abs(item.end - media.duration) <= 0.1, '整片时长已变化，请重新核对。');
+        clips.push({ ...item, media, end: media.duration });
+      } else clips.push({ ...item, media });
     }
     const parts = [];
     for (let i = 0; i < clips.length; i += 6) {

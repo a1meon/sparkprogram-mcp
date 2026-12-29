@@ -1,4 +1,12 @@
-// These two self-contained functions are also embedded in the sandboxed player.
+// The embedded player and MP4 exporter must use the same sequence. A whole
+// take covers its own shots without removing their marks or changing order.
+export function selectedClips(items) {
+  const kept = items.filter((item) => item.decision === 'keep');
+  const entire = new Set(kept.filter((item) => item.shot === 'whole').map((item) => item.taskId));
+  return kept.filter((item) => item.shot === 'whole' || !entire.has(item.taskId));
+}
+
+// These self-contained functions are also embedded in the sandboxed player.
 // Only two downsampled frames are retained, never sent to the MCP server.
 export function detectCuts(onCut, onScore = () => {}) {
   let previous,
@@ -56,6 +64,8 @@ export function mountShots(video, root) {
     selected = null,
     active = false,
     complete = false,
+    restoring = false,
+    manual = false,
     animation,
     scanner,
     interval,
@@ -63,6 +73,7 @@ export function mountShots(video, root) {
   const estimates = new Set();
   let saved,
     advance,
+    onPersist = () => {},
     onChange = () => {};
   const duration = () => video.duration;
   const stamp = (s) => s.toFixed(2).replace(/\.?0+$/, '') + ' 秒';
@@ -84,7 +95,7 @@ export function mountShots(video, root) {
       button.setAttribute('aria-label', button.title);
     }
     merge.hidden = !!saved || !!wanted || !(selected > 0);
-    split.disabled = !active || (!wanted && starts.length >= 120);
+    split.disabled = !active || restoring || (!wanted && starts.length >= 120);
     split.hidden = wanted === 1;
     split.title = wanted && starts.length >= wanted ? '将最近的切点移到当前位置' : '在当前位置切分镜头';
     split.setAttribute('aria-label', split.title);
@@ -114,8 +125,8 @@ export function mountShots(video, root) {
     saved = clip;
     advance = next;
     selected = start;
-    video.loop = start === null;
-    video.currentTime = start ?? 0;
+    video.loop = start === null && !next;
+    if (video.currentTime !== (start ?? 0)) video.currentTime = start ?? 0;
     refresh();
     play();
     schedule();
@@ -131,7 +142,10 @@ export function mountShots(video, root) {
       end > duration() + 0.1
     )
       return false;
-    choose(start, { shot, start, end: Math.min(end, duration()) }, next);
+    if (shot === 'whole') {
+      if (start !== 0 || Math.abs(end - duration()) > 0.1) return false;
+      choose(null, undefined, next);
+    } else choose(start, { shot, start, end: Math.min(end, duration()) }, next);
     return true;
   }
   function advanceOnce() {
@@ -140,6 +154,7 @@ export function mountShots(video, root) {
     video.pause?.();
     selected = null;
     saved = undefined;
+    refresh();
     next();
   }
   function guard() {
@@ -192,10 +207,10 @@ export function mountShots(video, root) {
   }
   // Fill missing transitions only at the end. Prefer weaker visual changes,
   // then interpolate in the largest unresolved interval. Mark both as estimates.
-  function finish(candidates = [], noAccess = false) {
+  function finish(candidates = [], noAccess = false, persist = false) {
     release();
     const missing = wanted - starts.length;
-    if (noAccess && missing > 0) {
+    if (noAccess && (missing > 0 || (!wanted && starts.length === 1 && !manual))) {
       hint.textContent = '请手动切分';
       render();
       return;
@@ -217,7 +232,10 @@ export function mountShots(video, root) {
       }
     }
     complete = true;
-    hint.textContent = estimates.size ? '切点估算' : noAccess ? '可手动切分' : '';
+    if (persist && (!wanted || starts.length === wanted)) {
+      onPersist({ duration: duration(), shotStarts: starts.slice(), estimates: [...estimates], manual });
+    }
+    hint.textContent = estimates.size ? '切点估算' : noAccess && !manual ? '可手动切分' : '';
     render();
   }
   function scan() {
@@ -258,7 +276,7 @@ export function mountShots(video, root) {
       s.crossOrigin = 'anonymous';
       s.onerror = fallback;
       s.onended = () => {
-        if (scanner === s) finish(candidates);
+        if (scanner === s) finish(candidates, false, true);
       };
       s.src = video.currentSrc || video.src;
       s.playbackRate = 4;
@@ -284,6 +302,7 @@ export function mountShots(video, root) {
   }
   whole.addEventListener('click', () => choose(null));
   split.addEventListener('click', () => {
+    if (restoring || !active) return;
     const t = video.currentTime;
     const old = starts.slice();
     if (wanted && starts.length >= wanted && wanted > 1) {
@@ -299,35 +318,46 @@ export function mountShots(video, root) {
     saved = advance = undefined;
     selected = null;
     video.loop = true;
-    if (!scanner || !wanted) finish([], !complete);
+    manual = true;
+    if (!scanner || !wanted || starts.length === wanted) finish([], !complete, true);
     else render();
   });
   merge.addEventListener('click', () => {
     if (wanted || !(selected > 0)) return;
     starts = starts.filter((t) => t !== selected);
+    estimates.delete(selected);
+    manual = true;
     saved = advance = undefined;
     selected = null;
     video.loop = true;
-    finish();
+    finish([], false, true);
   });
-  video.addEventListener('play', schedule);
-  video.addEventListener('timeupdate', guard);
-  video.addEventListener('seeking', guard);
-  video.addEventListener('seeked', schedule);
-  video.addEventListener('ended', () => {
-    if (active && selected !== null) {
-      if (advance) return advanceOnce();
-      video.currentTime = selected;
-      play();
-    }
-  });
+  function bind(track) {
+    video = track;
+    const on = (event, handler) =>
+      track.addEventListener(event, () => {
+        if (video === track) handler();
+      });
+    on('play', schedule);
+    on('timeupdate', guard);
+    on('seeking', guard);
+    on('seeked', schedule);
+    on('ended', () => {
+      if (active && advance) return advanceOnce();
+      if (active && selected !== null) {
+        video.currentTime = selected;
+        play();
+      }
+    });
+  }
+  bind(video);
   function reset() {
     epoch++;
     saved = advance = undefined;
     release();
     if (animation != null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(animation);
     animation = null;
-    active = complete = false;
+    active = complete = manual = restoring = false;
     selected = null;
     starts = [];
     estimates.clear();
@@ -344,37 +374,77 @@ export function mountShots(video, root) {
       render();
     }
   }
-  function open(timeline, count) {
+  function open(timeline, count, review) {
     if (active || !Number.isFinite(duration()) || duration() <= 0) return;
     prepare(count);
     active = true;
     starts = [0];
     root.hidden = false;
-    const valid =
-      Array.isArray(timeline) &&
-      timeline.length > 1 &&
-      timeline.length <= 120 &&
-      (!wanted || timeline.length === wanted) &&
-      timeline[0] === 0 &&
-      timeline.every(
-        (t, i) => Number.isFinite(t) && t < duration() && (i === 0 || t - timeline[i - 1] >= 0.08),
+    const current = epoch;
+    const valid = (times, cached = false) =>
+      Array.isArray(times) &&
+      times.length >= (cached ? 1 : 2) &&
+      times.length <= 120 &&
+      (!wanted || times.length === wanted) &&
+      times[0] === 0 &&
+      times.every(
+        (t, i) =>
+          Number.isFinite(t) &&
+          t < duration() &&
+          (!i || (cached ? t > times[i - 1] : t - times[i - 1] >= 0.08)),
       );
-    if (valid) starts = timeline.slice();
-    if (valid || wanted === 1) {
-      finish();
-      return;
+    function resolve(snapshot) {
+      if (current !== epoch || !active) return;
+      restoring = false;
+      const prior = snapshot?.timeline;
+      const timed = valid(timeline);
+      if (
+        prior &&
+        Math.abs(prior.duration - duration()) < 0.1 &&
+        valid(prior.shotStarts, true) &&
+        (!timed || (prior.manual && prior.shotStarts.length === timeline.length))
+      ) {
+        starts = prior.shotStarts.slice();
+        manual = prior.manual;
+        for (const t of prior.estimates) if (starts.includes(t)) estimates.add(t);
+        return finish();
+      }
+      if (timed) starts = timeline.slice();
+      if (timed || wanted === 1) {
+        const unchanged =
+          prior &&
+          Math.abs(prior.duration - duration()) < 0.1 &&
+          !prior.estimates.length &&
+          prior.shotStarts.length === starts.length &&
+          starts.every((t, i) => prior.shotStarts[i] === t);
+        if (!unchanged && snapshot?.timelineKey)
+          onPersist(
+            { duration: duration(), shotStarts: starts.slice(), estimates: [], manual: false },
+            snapshot.timelineKey,
+          );
+        return finish();
+      }
+      hint.textContent = '识别中';
+      render();
+      scan();
     }
-    hint.textContent = '识别中';
+    if (!review) return resolve();
+    restoring = true;
+    hint.textContent = '读取切点';
     render();
-    scan();
+    review.then(resolve, () => resolve());
   }
   return {
+    bind,
     prepare,
     reset,
     open,
     range,
     cue,
     chooseWhole: () => choose(null),
+    persist(fn) {
+      onPersist = fn;
+    },
     changed(fn) {
       onChange = fn;
     },

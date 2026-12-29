@@ -140,11 +140,13 @@
         gap: 4px;
       }
       #shots {
+        flex-wrap: wrap;
         padding: 9px 0 1px;
         font-variant-numeric: tabular-nums;
       }
       #numbers {
-        min-width: 0;
+        flex: 1 1 100px;
+        min-width: min(100px, 100%);
         overflow-x: auto;
         overscroll-behavior-inline: contain;
         scrollbar-width: thin;
@@ -239,6 +241,7 @@
         max-height: calc(100vh - 190px);
       }
       #deck {
+        position: relative;
         padding: 8px 1px 0;
         font-size: 13px;
         user-select: none;
@@ -426,7 +429,7 @@
       #deck #drop {
         --mark: var(--drop);
       }
-      #deck #numbers [data-mark]::after {
+      #deck #shots [data-mark]::after {
         content: '';
         position: absolute;
         bottom: 2px;
@@ -435,7 +438,7 @@
         border-radius: 4px;
         background: var(--mark);
       }
-      #deck #numbers [aria-pressed='true']::after {
+      #deck #shots [aria-pressed='true']::after {
         background: color-mix(in srgb, var(--mark) 65%, Canvas);
       }
       #deck #ratings {
@@ -500,6 +503,29 @@
       }
       #deck[data-loading] > :not(#shots) {
         display: none;
+      }
+      #deck[data-switching]::before {
+        content: '';
+        position: absolute;
+        top: 3px;
+        left: 0;
+        width: 100%;
+        height: 2px;
+        border-radius: 2px;
+        background: linear-gradient(90deg, transparent, var(--muted), transparent) 50% 0 / 40% 100% no-repeat;
+      }
+      @media (prefers-reduced-motion: no-preference) {
+        #deck[data-switching]::before {
+          animation: loading 1.1s ease-in-out infinite alternate;
+        }
+        @keyframes loading {
+          from {
+            background-position: 0% 0;
+          }
+          to {
+            background-position: 100% 0;
+          }
+        }
       }
       #deck .take {
         padding: 5px 0;
@@ -743,8 +769,8 @@
           type="text"
           maxlength="120"
           autocomplete="off"
-          placeholder="这一镜为什么值得留？"
-          aria-label="镜头备注"
+          placeholder="写下选片理由"
+          aria-label="选片备注"
         />
         <button id="saveNote">保存</button>
       </div>
@@ -758,8 +784,8 @@
         <input
           id="search"
           type="search"
-          aria-label="查找已标记的镜头"
-          placeholder="搜索段落 ID、镜头号或备注"
+          aria-label="查找已标记的整片或镜头"
+          placeholder="搜索段落 ID、整片、镜头号或备注"
           autocomplete="off"
           maxlength="120"
         />
@@ -782,9 +808,11 @@
     </section>
     <script>
       /* SHOT_CONTROLS */
-      const video = document.querySelector('video');
+      let video = document.querySelector('video'),
+        cancelSwitch;
       const shots = mountShots(video, document.querySelector('#shots'));
-      let plan;
+      let plan, review;
+      const knownCounts = new Map();
       const card = document.querySelector('#card');
       const statusLine = document.querySelector('#status');
       const detail = document.querySelector('#detail');
@@ -803,6 +831,7 @@
             'spark_cut_list',
             'spark_cut_play',
             'spark_cut_edit',
+            'spark_cut_timeline',
             'spark_cut_export',
             'spark_cut_status',
           ].includes(name)
@@ -810,10 +839,13 @@
           return Promise.reject();
         const id = ++sequence;
         return new Promise((resolve, reject) => {
-          const timer = setTimeout(() => {
-            requests.delete(id);
-            reject();
-          }, 45000);
+          const timer = setTimeout(
+            () => {
+              requests.delete(id);
+              reject();
+            },
+            name === 'spark_cut_list' ? 4000 : 45000,
+          );
           requests.set(id, (response) => {
             clearTimeout(timer);
             requests.delete(id);
@@ -962,12 +994,15 @@
       };
       const clear = () => {
         view++;
+        cancelSwitch?.();
+        if (video.style) video.style.aspectRatio = '';
         if (quick) quick.hidden = true;
         stopFollowing();
         desk?.reset();
         for (const settle of requests.values()) settle();
         shots.reset();
         plan = undefined;
+        review = undefined;
         video.tabIndex = -1;
         video.pause();
         video.removeAttribute('src');
@@ -986,14 +1021,20 @@
         if (!ready || !video.hasAttribute('src')) return;
         video.tabIndex = 0;
         card.hidden = true;
-        shots.open(plan?.shotStarts, plan?.shotCount);
-        desk?.open(plan, canFollow);
+        shots.open(plan?.shotStarts, plan?.shotCount, review);
+        desk?.open(plan, canFollow, review);
       };
-      video.addEventListener('loadeddata', reveal);
-      video.addEventListener('canplay', reveal);
-      video.addEventListener('error', () => {
-        if (video.hasAttribute('src')) error();
-      });
+      function listen(track) {
+        const loaded = () => {
+          if (track === video) reveal();
+        };
+        track.addEventListener('loadeddata', loaded);
+        track.addEventListener('canplay', loaded);
+        track.addEventListener('error', () => {
+          if (track === video && video.hasAttribute('src') && !cancelSwitch) error();
+        });
+      }
+      listen(video);
       const resize = () => {
         if (ready)
           send({ method: 'ui/notifications/size-changed', params: { height: document.body.offsetHeight } });
@@ -1038,6 +1079,18 @@
         const result = payload?.structuredContent;
         if (update && (data.error || payload?.isError || result?.deliveryId !== pending.deliveryId))
           return disconnected();
+        if (
+          plan?.id &&
+          plan.id === result?.id &&
+          video.hasAttribute('src') &&
+          !payload.isError &&
+          (result.done === false ||
+            (result.display === 'inline' &&
+              payload._meta?.['sparkprogram/video'] === video.src &&
+              (!result.shotCount || result.shotCount === plan.shotCount) &&
+              (!result.shotStarts || JSON.stringify(result.shotStarts) === JSON.stringify(plan.shotStarts))))
+        )
+          return;
         clear();
         setBadge(result?.paragraphId);
         if (!result || payload?.isError) return show('本次操作未完成', '请核对对话中的提示。', 'notice');
@@ -1053,7 +1106,71 @@
           error(result);
         }
       });
-      function replaceVideo(payload) {
+      // Decode the incoming video offscreen. Keep the mounted frame, controls
+      // and tray until the replacement is usable, including on network errors.
+      function stageVideo(result, url, start) {
+        cancelSwitch?.();
+        const incoming = document.createElement('video');
+        incoming.playsInline = true;
+        incoming.preload = 'auto';
+        incoming.muted = true;
+        incoming.setAttribute('aria-label', 'SparkAI 生成视频');
+        incoming.setAttribute('controlslist', 'nodownload');
+        const snapshot = desk.preload(result, canFollow);
+        return new Promise((resolve, reject) => {
+          const stop = () => {
+            if (cancelSwitch !== cancel) return false;
+            cancelSwitch = undefined;
+            clearTimeout(timer);
+            return true;
+          };
+          const cancel = () => {
+            if (!stop()) return;
+            incoming.removeAttribute('src');
+            incoming.load();
+            reject(new Error('无法载入视频'));
+          };
+          const commit = () => {
+            if (incoming.seeking || incoming.readyState < 2) return;
+            if (!stop()) return;
+            const previous = video;
+            previous.pause();
+            incoming.style.aspectRatio =
+              previous.style.aspectRatio ||
+              (previous.videoWidth && previous.videoHeight
+                ? previous.videoWidth + ' / ' + previous.videoHeight
+                : '');
+            incoming.muted = previous.muted;
+            incoming.volume = previous.volume;
+            incoming.defaultPlaybackRate = incoming.playbackRate = previous.playbackRate;
+            incoming.loop = true;
+            shots.reset();
+            previous.replaceWith(incoming);
+            video = incoming;
+            plan = result;
+            review = snapshot;
+            shots.bind(video);
+            desk.bind(video);
+            listen(video);
+            previous.removeAttribute('src');
+            previous.load();
+            reveal();
+            resolve();
+          };
+          cancelSwitch = cancel;
+          const timer = setTimeout(cancel, 20000);
+          incoming.addEventListener('loadedmetadata', () => {
+            if (cancelSwitch === cancel && start > 0 && start < incoming.duration)
+              incoming.currentTime = start;
+          });
+          incoming.addEventListener('loadeddata', commit);
+          incoming.addEventListener('canplay', commit);
+          incoming.addEventListener('seeked', commit);
+          incoming.addEventListener('error', cancel);
+          incoming.src = url;
+        });
+      }
+      function replaceVideo(payload, clip) {
         const result = payload.structuredContent;
         const url = new URL(payload._meta['sparkprogram/video']);
         if (
@@ -1064,6 +1181,9 @@
           !(Number(url.searchParams.get('Expires')) * 1000 > Date.now())
         )
           throw new Error('播放地址不可用');
+        if (result.id && result.shotCount) knownCounts.set(result.id, result.shotCount);
+        else if (result.id && knownCounts.has(result.id)) result.shotCount = knownCounts.get(result.id);
+        if (clip) return stageVideo(result, url.href, clip.start);
         if (quick) quick.hidden = true;
         shots.reset();
         if (deck) {
@@ -1072,6 +1192,7 @@
         }
         show('正在加载视频', '首帧就绪后即可播放', 'busy');
         plan = result;
+        review = desk?.preload(plan, canFollow);
         shots.prepare(plan.shotCount);
         video.src = url.href;
       }
@@ -1080,7 +1201,7 @@
         method: 'ui/initialize',
         params: {
           protocolVersion: '2026-01-26',
-          appInfo: { name: 'sparkprogram-player', version: '2.0.0' },
+          appInfo: { name: 'sparkprogram-player', version: '3.0.0' },
           appCapabilities: {},
         },
       });

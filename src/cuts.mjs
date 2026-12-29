@@ -6,7 +6,7 @@ import { check, hash } from './domain.mjs';
 import { system } from './platform.mjs';
 import { lookupParagraph } from './paragraphs.mjs';
 import { pollTask, taskState } from './api-history.mjs';
-import { previewTask } from './playback.mjs';
+import { previewTask, recentPreviews } from './playback.mjs';
 
 const pid = z.string().regex(/^SD-[A-Z0-9]{6}$/);
 const taskId = z.string().regex(/^[\w-]{1,120}$/);
@@ -14,13 +14,14 @@ export const takeInput = { paragraphId: pid.optional(), taskId, source: z.enum([
 const mark = z
   .strictObject({
     ...takeInput,
-    shot: z.number().int().min(1).max(120),
+    shot: z.union([z.literal('whole'), z.number().int().min(1).max(120)]),
     start: z.number().min(0).max(180),
     end: z.number().positive().max(181),
     decision: z.enum(['keep', 'maybe', 'drop']),
     note: z.string().trim().max(120).default(''),
   })
-  .refine((v) => v.end - v.start >= 0.04, '镜头结束时间必须晚于开始时间。');
+  .refine((v) => v.shot !== 'whole' || v.start === 0, '整片必须从 0 秒开始。')
+  .refine((v) => v.end - v.start >= 0.04, '结束时间必须晚于开始时间。');
 export const cutItems = z
   .array(mark)
   .max(300)
@@ -28,36 +29,80 @@ export const cutItems = z
     (items) => new Set(items.map((i) => i.taskId + ':' + i.shot)).size === items.length,
     '同一版本的镜头不能重复标记。',
   );
+export const timelineSchema = z
+  .strictObject({
+    taskId,
+    duration: z.number().positive().max(181),
+    shotStarts: z.array(z.number().nonnegative()).min(1).max(120),
+    estimates: z.array(z.number().positive()).max(119),
+    manual: z.boolean(),
+  })
+  .refine(
+    ({ duration, shotStarts, estimates }) =>
+      shotStarts[0] === 0 &&
+      shotStarts.every((t, i) => t < duration && (!i || t > shotStarts[i - 1])) &&
+      estimates.every((t) => shotStarts.includes(t)),
+    '切点与视频时长不匹配。',
+  );
 const library = z.strictObject({
   links: z.array(z.strictObject({ paragraphId: pid, taskId, prior: pid.optional() })),
   items: cutItems,
 });
-async function read(store, session) {
-  const file = join(store.dir, 'review-' + hash([session.uid, session.spaceId || '']) + '.json');
-  let data = { links: [], items: [] };
+const listRevision = (session, items) => hash([session.uid, session.spaceId || '', items]);
+const timelineKey = (session, id) => hash(['timeline', session.uid, session.spaceId || '', id]);
+const timelineFile = (store, session, id) =>
+  join(store.dir, 'timeline-' + timelineKey(session, id) + '.json');
+// A stale card can add or change a single different mark. Never replace a
+// newer edit to the same shot, reorder other marks or cross an account switch.
+function mergeMark(session, latest, { baseItems, items, revision }) {
+  const conflict = '选片清单已更新，请刷新后再操作。';
+  check(baseItems && listRevision(session, baseItems) === revision, conflict);
+  const key = (v) => v.taskId + ':' + v.shot;
+  const before = new Map(baseItems.map((v) => [key(v), v]));
+  const after = new Map(items.map((v) => [key(v), v]));
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const changes = [...new Set([...before.keys(), ...after.keys()])].filter(
+    (k) => !same(before.get(k), after.get(k)),
+  );
+  check(changes.length === 1, conflict);
+  const [k] = changes;
+  const other = (v) => key(v) !== k;
+  check(same(baseItems.filter(other), items.filter(other)), conflict);
+  const current = latest.find((v) => key(v) === k);
+  if (same(current, after.get(k))) return latest;
+  check(same(current, before.get(k)), conflict);
+  if (!after.has(k)) return latest.filter(other);
+  return current ? latest.map((v) => (v === current ? after.get(k) : v)) : [...latest, after.get(k)];
+}
+async function readPrivate(file, schema) {
   try {
     const info = await lstat(file);
     check(
       info.isFile() && (system.windows || (info.uid === process.getuid() && !(info.mode & 0o077))),
       '选片记录权限异常。',
     );
-    data = library.parse(JSON.parse(await readFile(file, 'utf8')));
+    return schema.parse(JSON.parse(await readFile(file, 'utf8')));
   } catch (e) {
     if (e.code !== 'ENOENT') throw new Error('本机选片记录无法读取，未覆盖原文件。');
   }
+}
+async function writePrivate(file, data) {
+  const tmp = file + '.' + randomUUID();
+  try {
+    await writeFile(tmp, JSON.stringify(data), { flag: 'wx', mode: 0o600 });
+    await rename(tmp, file);
+  } finally {
+    await unlink(tmp).catch(() => {});
+  }
+}
+async function read(store, session) {
+  const file = join(store.dir, 'review-' + hash([session.uid, session.spaceId || '']) + '.json');
+  const data = (await readPrivate(file, library)) ?? { links: [], items: [] };
   const snapshot = () => ({
     items: data.items,
-    revision: hash([session.uid, session.spaceId || '', data.items]),
+    revision: listRevision(session, data.items),
   });
-  const save = async () => {
-    const tmp = file + '.' + randomUUID();
-    try {
-      await writeFile(tmp, JSON.stringify(library.parse(data)), { flag: 'wx', mode: 0o600 });
-      await rename(tmp, file);
-    } finally {
-      await unlink(tmp).catch(() => {});
-    }
-  };
+  const save = () => writePrivate(file, library.parse(data));
   return { data, snapshot, save };
 }
 // Both linking and selection changes run in the same worker write queue.
@@ -113,7 +158,10 @@ export async function loadTake(api, store, a) {
   const canvas = a.source === 'canvas',
     task = await pollTask(api, a.taskId, canvas);
   check(taskState(task.status) === 'ready', '选中的视频尚不可用。');
-  const result = await previewTask(api, task, canvas ? task.result?.url : undefined, { source: a.source });
+  const result = await previewTask(api, task, canvas ? task.result?.url : undefined, {
+    source: a.source,
+    recover: true,
+  });
   check(result.state === 'playable', '选中的视频暂无有效播放地址。');
   return result;
 }
@@ -125,15 +173,55 @@ export async function cutAction(api, store, tool, a) {
     return { ...current };
   }
   if (tool === 'spark_cut_play') return loadTake(api, store, a);
+  // Keep each timeline independent. Restoring one video never needs to parse
+  // every prior scan or change the review revision of a different chat card.
+  if (tool === 'spark_cut_timeline') {
+    const timeline = a.timeline;
+    check(a.key === timelineKey(api.session, timeline.taskId), '任务或账号空间已变化。');
+    const file = timelineFile(store, api.session, timeline.taskId);
+    const previous = await readPrivate(file, timelineSchema);
+    if (
+      previous?.manual &&
+      !timeline.manual &&
+      Math.abs(previous.duration - timeline.duration) < 0.1 &&
+      previous.shotStarts.length === timeline.shotStarts.length
+    )
+      return { saved: false };
+    await writePrivate(file, timelineSchema.parse(timeline));
+    return { saved: true };
+  }
   const { data, snapshot, save } = await read(store, api.session);
-  if (tool === 'spark_cut_list')
-    return { ...snapshot(), takes: await versions(store, api.session, data.links, a) };
-  check(a.revision === snapshot().revision, '选片清单已更新，请刷新后再操作。');
+  if (tool === 'spark_cut_list') {
+    const [takes, timeline] = await Promise.all([
+      versions(store, api.session, data.links, a),
+      a.taskId
+        ? readPrivate(timelineFile(store, api.session, a.taskId), timelineSchema).catch(() => undefined)
+        : undefined,
+    ]);
+    const recent = recentPreviews(api).map(({ taskId, source, shotCount }) => ({
+      taskId,
+      source,
+      shotCount,
+      paragraphId: data.links.find((link) => link.taskId === taskId)?.paragraphId,
+    }));
+    return {
+      ...snapshot(),
+      takes,
+      recent,
+      ...(a.taskId
+        ? {
+            timelineKey: timelineKey(api.session, a.taskId),
+            timeline: timeline?.taskId === a.taskId ? timeline : undefined,
+          }
+        : {}),
+    };
+  }
   if (tool === 'spark_cut_edit') {
-    data.items = a.items;
+    data.items = a.revision === snapshot().revision ? a.items : mergeMark(api.session, data.items, a);
     await save();
     return snapshot();
   }
+  check(a.revision === snapshot().revision, '选片清单已更新，请刷新后再操作。');
   check(tool === 'spark_cut_export' && a.confirmExport === true, '请在播放器里确认导出。');
   check(!current || current.done, '已有视频正在导出。');
   const { exportCuts, approved, stageVideo } = await import('./export.mjs');

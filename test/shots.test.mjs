@@ -205,6 +205,61 @@ test('a selected shot loops alone, including native seeks and the final shot, th
   assert.equal(list.children.length, 2);
 });
 
+test('reopening uses valid cached cuts before starting a decoder and keeps manual timing', async () => {
+  let scans = 0;
+  const scanner = {
+    pause() {},
+    load() {},
+    removeAttribute() {},
+    play() {
+      scans++;
+      return Promise.resolve();
+    },
+  };
+  const f = fixture([0, 2], 2, scanner);
+  const edits = [];
+  f.controller.persist((v) => edits.push(v));
+  const timeline = { duration: 8, shotStarts: [0, 1.25, 5], estimates: [5], manual: false };
+  f.controller.reset();
+  f.controller.open(undefined, 3, Promise.resolve({ timeline }));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(scans, 0);
+  assert.equal(f.list.children.length, 3);
+  assert.ok(f.list.children.every((b) => !b.disabled));
+  f.list.children[1].click();
+  assert.equal(f.video.currentTime, 1.25);
+  f.video.currentTime = 1.45;
+  f.nodes['#split'].click();
+  assert.equal(edits.length, 1);
+  assert.equal(edits[0].manual, true);
+  assert.deepEqual(edits[0].shotStarts, [0, 1.45, 5]);
+  f.controller.reset();
+  f.controller.open(undefined, 9, Promise.resolve({ timeline }));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(scans, 1);
+  assert.equal(f.list.children.length, 9);
+  scanner.onended();
+  assert.equal(edits.length, 2);
+  assert.equal(edits[1].manual, false);
+  assert.equal(edits[1].shotStarts.length, 9);
+  f.controller.reset();
+  f.controller.open(undefined, 9, Promise.resolve({ timeline: edits[1] }));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(scans, 1);
+  assert.equal(edits.length, 2);
+  assert.ok(f.list.children.every((b) => !b.disabled));
+  f.controller.reset();
+  f.controller.open(undefined, 3, Promise.resolve({ timeline: { ...timeline, duration: 9 } }));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(scans, 2);
+  f.controller.reset();
+  f.controller.open(undefined, 3, Promise.resolve({ timeline }));
+  f.controller.reset();
+  f.controller.open([0, 4], 2);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(f.list.children.length, 2);
+  f.controller.reset();
+});
 test('exact saved ranges can loop or advance once, independent of fresh shot detection', () => {
   const { controller, video, handlers, nodes } = fixture([0, 1, 4], 3);
   let next = 0;

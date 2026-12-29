@@ -55,6 +55,75 @@ async function fixture(t) {
   const call = (name, a = {}) => cutAction(api, store, name, tools[name].schema.parse(a));
   return { dir, call, api };
 }
+test('older cards can edit independent tasks without overwriting newer changes', async (t) => {
+  const { call } = await fixture(t);
+  const { revision } = await call('spark_cut_list');
+  const other = { ...item, taskId: '15', paragraphId: C };
+  await call('spark_cut_edit', { revision, items: [item] });
+  const merged = await call('spark_cut_edit', { revision, baseItems: [], items: [other] });
+  assert.deepEqual(merged.items, [item, other]);
+  await assert.rejects(
+    call('spark_cut_edit', { revision, baseItems: [], items: [{ ...item, decision: 'maybe' }] }),
+    /已更新/,
+  );
+  assert.deepEqual((await call('spark_cut_list')).items, [item, other]);
+});
+test('stored cuts survive reopening and remain scoped to a single account, space and task', async (t) => {
+  const { call, api, dir } = await fixture(t);
+  const input = { taskId: '13' };
+  const first = await call('spark_cut_list', input);
+  const timeline = { taskId: '13', duration: 8, shotStarts: [0, 1.1, 6], estimates: [6], manual: false };
+  const record = (value) => call('spark_cut_timeline', { key: first.timelineKey, timeline: value });
+  await record(timeline);
+  const fresh = await cutAction(api, new ParagraphStore(dir), 'spark_cut_list', input);
+  assert.deepEqual(fresh.timeline, timeline);
+  assert.equal(fresh.revision, first.revision);
+  assert.equal((await call('spark_cut_list', { taskId: '12' })).timeline, undefined);
+  const corrected = { ...timeline, shotStarts: [0, 1.4, 6], manual: true };
+  await record(corrected);
+  await record(timeline);
+  assert.deepEqual((await call('spark_cut_list', input)).timeline, corrected);
+  for (const shotStarts of [
+    [1, 2],
+    [0, 3, 2],
+    [0, 8],
+    [0, 4, 4],
+  ])
+    assert.throws(() => record({ ...timeline, shotStarts }));
+  api.session.spaceId = 'different';
+  assert.equal((await call('spark_cut_list', input)).timeline, undefined);
+  await assert.rejects(record(timeline), /空间/);
+});
+test('unlinked historical takes recover the correct heading count on a tray switch', async (t) => {
+  const { api, call } = await fixture(t);
+  const original = api.get;
+  let lookups = 0;
+  api.get = async (path) => {
+    if (path.endsWith('/conversation/8')) {
+      lookups++;
+      return {
+        id: '8',
+        generationTaskPage: {
+          pages: 1,
+          records: [9, 7].map((n) => ({
+            taskId: String(n),
+            conversationId: '8',
+            promptText: Array.from({ length: n }, (_, i) => '镜头' + (i + 1) + '｜测试').join('\n'),
+          })),
+        },
+      };
+    }
+    return original(path);
+  };
+  for (const n of [9, 7, 9]) {
+    const p = await call('spark_cut_play', { taskId: String(n), source: 'session' });
+    assert.equal(p.shotCount, n);
+    assert.doesNotMatch(JSON.stringify(p), /镜头|promptText/);
+  }
+  assert.equal(lookups, 2);
+  const { recent } = await call('spark_cut_list', { taskId: '9' });
+  assert.ok(recent.some((t) => t.taskId === '7' && t.shotCount === 7));
+});
 test('review joins only explicit revisions and does not send all sources to the player', async (t) => {
   const { call } = await fixture(t);
   for (const query of [{ paragraphId: B }, { paragraphId: A }, { taskId: '14' }]) {
@@ -73,6 +142,16 @@ test('review joins only explicit revisions and does not send all sources to the 
   assert.equal(play.resolution, '720p');
   assert.equal(play.shotCount, 3);
   await assert.rejects(call('spark_cut_play', { taskId: '14', paragraphId: A, source: 'session' }), /不属于/);
+});
+test('whole and numbered marks round trip independently without losing existing records', async (t) => {
+  const { call } = await fixture(t);
+  const { revision } = await call('spark_cut_list');
+  const full = { ...item, shot: 'whole', start: 0, end: 27, note: '这一版整条可用' };
+  const saved = await call('spark_cut_edit', { revision, items: [item, full] });
+  assert.deepEqual((await call('spark_cut_list')).items, [item, full]);
+  const parse = (items) => tools.spark_cut_edit.schema.parse({ revision: saved.revision, items });
+  assert.throws(() => parse([full, full]));
+  assert.throws(() => parse([{ ...full, start: 1 }]));
 });
 test('saved choices and notes are scoped to account + space, conflict-safe and ordered', async (t) => {
   const { dir, call, api } = await fixture(t);

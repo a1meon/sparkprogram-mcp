@@ -1,6 +1,6 @@
 # SparkAI 网站请求与返回字段
 
-**SparkProgram MCP 0.10.0 仅通过接口访问 SparkAI。** 登录使用本机独立窗口，生成、进度查询和画布读写直接请求服务端，不启动浏览器。工具列表及参数示例见 [README](https://github.com/a1meon/sparkprogram-mcp#readme)。
+**SparkProgram MCP 0.11.0 仅通过接口访问 SparkAI。** 登录使用本机独立窗口，生成、进度查询和画布读写直接请求服务端，不启动浏览器。工具列表及参数示例见 [README](https://github.com/a1meon/sparkprogram-mcp#readme)。
 
 ## MCP 常用操作与接口
 
@@ -18,17 +18,18 @@
 
 生成时只有 `spark_submit` 绑定状态卡。`spark_delivery` 不绑定界面。卡片与智能体共用后台任务。支持工具回调的卡片以 `watchState` 订阅状态变化，未完成时返回 `state`、`updatedAt` 和可选的 `paragraphId`。智能体等待时不传 `watchState`。回执为 `display: "original_card"` 时由原卡播放。未检测到原卡连接时，智能体收到 `replay_required`，可用同一回执调用一次 `spark_replay`。这只读取本机回执，无需重新提交。
 
-播放器专用的五个工具声明 `visibility: ["app"]`，均不绑定新视图。
+播放器专用的六个工具声明 `visibility: ["app"]`，均不绑定新视图。
 
 | 本机工具 | 作用 |
 | --- | --- |
-| `spark_cut_list` | 按当前账号和空间读取 `items`、`revision` 与同段 `takes`。同一段落 ID 及明确的 `supersedes` 修订形成版本组。 |
-| `spark_cut_play` | 按原段落与任务核对视频，读取对应任务接口，只向原卡提供所选版本的播放信息。 |
-| `spark_cut_edit` | 核对 `revision` 后保存选片顺序与标记。每项含任务、来源、镜头序号、起止秒、可选段落 ID、备注和 `keep`、`maybe`、`drop` 三档之一。 |
-| `spark_cut_export` | 需 `confirmExport: true` 和匹配的清单版本。仅处理采用项，核对任务并从站点签发的地址暂存视频，返回 `jobId`。 |
+| `spark_cut_list` | 按当前账号和空间读取 `items`、`revision`、同段 `takes` 与当前连接的 `recent`。指定任务时还会返回 `timelineKey` 和已有的 `timeline`。仅同段落 ID 和明确的 `supersedes` 修订形成版本组。 |
+| `spark_cut_play` | 核对原任务，向原卡提供所选版本的播放信息。普通会话旧任务缺少镜头数时，优先读取该任务已知的分镜信息，必要时按原会话和任务 ID 补查历史，不切换当前会话。 |
+| `spark_cut_timeline` | 按 `key` 核对账号、空间及任务，单独保存 `timeline` 的任务 ID、时长、镜头起点、估算切点与手动校准标志，不改变选片版本。 |
+| `spark_cut_edit` | 按 `revision` 保存顺序、起止秒、备注和 `keep`、`maybe`、`drop` 三档。整片使用 `shot: "whole"`，单镜用从 1 开始的序号。旧卡片可带 `baseItems` 合并无冲突的单项变更。 |
+| `spark_cut_export` | 需 `confirmExport: true` 和匹配的清单版本。整片采用时跳过同一任务下另行采用的单镜。核对任务并从站点签发的地址暂存视频，返回 `jobId`。 |
 | `spark_cut_status` | 读取本机导出进度。成功返回本机文件路径、字节数、时长与镜头数量。 |
 
-选片和导出不会触发生成、画布写入或素材上传。操作通过播放器按钮完成，支持范围和编码器要求见 [README](../README.md)。
+切换时，播放器并行读取该任务的本机切点和新视频，指定单镜时先定位到保存的起点。新画面就绪后只替换视频元素，保留选片夹和播放设置，失败时保留原片。选片和导出不会触发生成、画布写入或素材上传。操作通过播放器按钮完成，支持范围和编码器要求见 [README](../README.md)。
 
 ## 导演 Skill 与 MCP 参数
 
@@ -42,7 +43,7 @@
 
 `spark_tags` 可传本地比对用的 `script`、本段 `paragraphId` 或原段 `supersedes`，也可按 `session` 或 `project` 找回当前连接的决定。匹配成功返回 `tag` 和 `source`，来源为 `script`、`paragraph` 或 `project`。未匹配时返回选项供智能体核对。标签树仍从站点读取，剧本片段不会附加到标签请求。生成前校验绑定，正式提交仍需传准备结果中的 `tag` 和 `confirmSpend: true`。
 
-`shotCount` 和 `shotStarts` 是 MCP 从提示词镜头标题和时间码整理的播放参数。确认任务后可随本机段落记录保存，不发送到生成接口。已有可用时间码时播放器跳过画面检测。其余情况下，预览首帧显示后，播放器按需读取同一临时媒体地址，在客户端比较画面变化并逐个开放镜头，可能增加媒体流量。切点与编号不写回 SparkAI。
+`shotCount` 和 `shotStarts` 是 MCP 从提示词镜头标题和时间码整理的播放参数。确认任务后可随本机段落记录保存，不发送到生成接口。播放器在取首帧的同时读取本机切点，时长误差小于 0.1 秒且已知镜头数一致时复用。手动校准优先于提示词时间码，时间码优先于自动检测。缺少可用切点时，播放器按需读取同一临时媒体地址，比较画面变化并逐个开放镜头，可能增加媒体流量。完整识别和手动校准结果按任务保存在本机 `timeline-*.json`，不写回 SparkAI。
 
 ## 清单来源与范围
 
@@ -257,6 +258,6 @@
 
 MCP 上传素材时使用对象存储 SDK 直接 PUT，小文件一次上传，大文件可能有初始化、分片与合并请求。播放、封面和下载使用对象存储 GET 或媒体地址，返回媒体字节或响应头。这些地址随素材和授权动态变化，不能由静态代码列出每次访问的具体 URL。
 
-清单涵盖页面可见的调用定义。MCP 注册 36 个工具，含 5 个播放器专用工具，未开放批量删除等额外操作。已接入直连的部分包括登录、模块及模型、项目标签、会话、普通视频与图片任务、作品读取、画布读写、素材上传、进度查询和下载。从 0.8.0 起 MCP 只走接口，部分特殊人像引用、网页上未同步的草稿及未识别的存储域名暂不支持，不会调用浏览器。
+清单涵盖页面可见的调用定义。MCP 注册 37 个工具，含 6 个播放器专用工具，未开放批量删除等额外操作。已接入直连的部分包括登录、模块及模型、项目标签、会话、普通视频与图片任务、作品读取、画布读写、素材上传、进度查询和下载。从 0.8.0 起 MCP 只走接口，部分特殊人像引用、网页上未同步的草稿及未识别的存储域名暂不支持，不会调用浏览器。
 
 本次静态核对的入口包括 [主页面脚本](https://ai.sparkprogram.cn/static/js/main-CZCkUV8m.js)、[网关客户端](https://ai.sparkprogram.cn/static/js/alova-clients-BPZm-v6l.js)、[会话](https://ai.sparkprogram.cn/static/js/ai-conversation-D30ztePe.js)、[任务](https://ai.sparkprogram.cn/static/js/video-generation-awaiting-Ck7BMnX2.js)、[生成参数](https://ai.sparkprogram.cn/static/js/use-generate-page-footer-layout-mode-CDc62DW6.js)、[作品](https://ai.sparkprogram.cn/static/js/assets-BufCct7O.js)、[画布编辑器](https://ai.sparkprogram.cn/static/js/editor-CPlv8GG0.js)、[画布数据](https://ai.sparkprogram.cn/static/js/modules-D2omyeG8.js)、[项目](https://ai.sparkprogram.cn/static/js/card.create-DyJ91P6U.js)、[反馈](https://ai.sparkprogram.cn/static/js/badcase-result-modal-CTYCboVr.js)和[对象存储](https://ai.sparkprogram.cn/static/js/date-Bso8pEZy.js)。网站更新后文件名和字段可能变化。

@@ -31,6 +31,11 @@ const choices = [
   { taskId: '4', decision: 'keep', start: 0, end: 0.5 },
   { taskId: '1', decision: 'keep', start: 0.1, end: 0.5 },
 ];
+test('only an approved whole take covers individual shots of the same task', () => {
+  const whole = { taskId: '1', decision: 'keep', shot: 'whole', start: 0, end: 1 };
+  assert.deepEqual(approved([...choices, whole]), [choices[3], whole]);
+  assert.deepEqual(approved([{ ...whole, decision: 'maybe' }, ...choices]), approved(choices));
+});
 test('only approved ranges are eligible, in exact edit order', () => {
   assert.deepEqual(
     approved(choices).map((i) => i.taskId),
@@ -122,5 +127,12 @@ test(
     const seven = await exportCuts([...choices, ...choices, choices[0]], { dir, source, enc });
     assert.equal(seven.count, 7);
     assert.ok(Math.abs(seven.duration - 3.6) < 0.16);
+    const mixed = await exportCuts([{ ...choices[0], shot: 'whole', start: 0, end: 1 }, ...choices], {
+      dir,
+      source,
+      enc,
+    });
+    assert.equal(mixed.count, 2);
+    assert.ok(Math.abs(mixed.duration - 1.5) < 0.1);
   },
 );

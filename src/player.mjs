@@ -1,10 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { mediaOrigin, playback, noPlayback } from './playback.mjs';
-import { detectCuts, mountShots } from './shot-controls.mjs';
+import { detectCuts, mountShots, selectedClips } from './shot-controls.mjs';
 import { mountDesk } from './desk.mjs';
 
 // Use a fresh URI so clients don't reuse a cached, non-interactive receipt.
-const uri = 'ui://sparkprogram/player-v2.html';
+const uri = 'ui://sparkprogram/player-v3.html';
 const mimeType = 'text/html;profile=mcp-app';
 const _meta = { ui: { csp: { resourceDomains: [mediaOrigin] } } };
 export const playerTools = [
@@ -26,14 +26,23 @@ export function supportsPlayer(capabilities) {
 export function playerDocument() {
   // MCP Apps loads one self-contained resource under a restrictive CSP.
   return readFileSync(new URL('./player.html', import.meta.url), 'utf8').replace('/* SHOT_CONTROLS */', () =>
-    [detectCuts, mountShots, mountDesk].map(String).join('\n'),
+    [selectedClips, detectCuts, mountShots, mountDesk].map(String).join('\n'),
   );
 }
 export function registerPlayer(server) {
   const text = playerDocument();
-  server.registerResource('SparkAI 视频', uri, { mimeType, _meta }, async () => ({
-    contents: [{ uri, mimeType, text, _meta }],
-  }));
+  // Historical chat cards can request the URI that was advertised at creation.
+  const resources = [uri, 'ui://sparkprogram/player-v2.html', 'ui://sparkprogram/player.html'];
+  for (const [i, address] of resources.entries()) {
+    server.registerResource(
+      i ? 'SparkAI 视频（兼容 v' + (3 - i) + '）' : 'SparkAI 视频',
+      address,
+      { mimeType, _meta },
+      async () => ({
+        contents: [{ uri: address, mimeType, text, _meta }],
+      }),
+    );
+  }
 }
 
 export function renderPlayer(result, source, { capabilities } = {}) {

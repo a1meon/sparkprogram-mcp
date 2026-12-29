@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { askTag } from './tags.mjs';
-import { cutItems, takeInput } from './cuts.mjs';
+import { cutItems, takeInput, timelineSchema } from './cuts.mjs';
 
 const name = z.string().trim().min(1).max(160);
 const media = z
@@ -122,9 +122,14 @@ export const tools = {
     taskId: takeInput.taskId.optional(),
   }),
   spark_cut_play: tool('播放器在当前视图内切换到指定版本或选片来源。', takeInput),
+  spark_cut_timeline: tool(
+    '仅在本机按原任务保存识别完成或手动校准的切点。',
+    { key: revision, timeline: timelineSchema },
+    'write',
+  ),
   spark_cut_edit: tool(
-    '播放器保存用户手动选择的镜头、顺序与备注到本机。',
-    { revision, items: cutItems },
+    '播放器保存用户手动选择的整片、镜头、顺序与备注到本机。',
+    { revision, items: cutItems, baseItems: cutItems.optional() },
     'write',
   ),
   spark_cut_export: tool(

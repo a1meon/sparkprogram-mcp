@@ -1,5 +1,5 @@
 import { objectKey } from './api-media.mjs';
-import { pollTask, taskState } from './api-history.mjs';
+import { history, pollTask, taskState } from './api-history.mjs';
 
 const bucket = 'xh-sparkprogram',
   region = 'oss-cn-hangzhou';
@@ -93,11 +93,17 @@ export function shotPlan(prompt, { shotStarts, shotCount: knownCount } = {}) {
     ...(timeline?.length === count && timeline ? { shotStarts: timeline } : {}),
   };
 }
+// Retain compact playback metadata only. Signed URLs and prompts never enter
+// the cache. Each API object belongs to one authenticated MCP connection.
+const plans = new WeakMap();
+export function recentPreviews(api) {
+  return [...(plans.get(api)?.values() ?? [])].reverse();
+}
 export async function previewTask(
   api,
   task,
   canvasKey,
-  { prompt, shotStarts, shotCount: knownCount, model, resolution, source = 'session' } = {},
+  { prompt, shotStarts, shotCount: knownCount, model, resolution, source = 'session', recover = false } = {},
 ) {
   let ready = taskPlayback(task, canvasKey);
   // Canvas status sometimes returns only a key. Request the original video
@@ -113,15 +119,43 @@ export async function previewTask(
       // A missing optional preview must not lose a successful submission receipt.
     }
   }
-  return {
-    id: task.taskId,
+  const taskId = task.taskId;
+  const cache = plans.get(api) ?? new Map();
+  const previous = cache.get(taskId);
+  let plan = shotPlan(prompt ?? task.promptText, { shotStarts, shotCount: knownCount });
+  if (ready && !plan.shotCount && previous?.shotCount) {
+    plan = shotPlan(undefined, previous);
+  }
+  // Status-only responses for older videos omit promptText. Only look up
+  // their original conversation and match the exact task, without switching.
+  if (ready && recover && !plan.shotCount && source === 'session' && taskId && task.conversationId) {
+    try {
+      const row = await history(api, { id: String(task.conversationId) }, { id: taskId, scrolls: 8 });
+      plan = shotPlan(row?.promptText);
+      model ??= row?.model;
+      resolution ??= row?.resolution;
+    } catch {
+      /* Keep playback available even if the history is no longer accessible. */
+    }
+  }
+  model ??= previous?.model;
+  resolution ??= previous?.resolution;
+  const info = {
+    taskId,
     source,
     model: typeof (model ?? task.model) === 'string' ? (model ?? task.model).slice(0, 160) : undefined,
     resolution:
       typeof (resolution ?? task.resolution) === 'string'
         ? (resolution ?? task.resolution).slice(0, 16)
         : undefined,
-    ...(ready ?? noPlayback()),
-    ...(ready ? shotPlan(prompt ?? task.promptText, { shotStarts, shotCount: knownCount }) : {}),
+    ...(ready ? plan : {}),
   };
+  if (ready && taskId) {
+    cache.delete(taskId);
+    cache.set(taskId, info);
+    if (cache.size > 40) cache.delete(cache.keys().next().value);
+    plans.set(api, cache);
+  }
+  const { taskId: id, ...details } = info;
+  return { id, ...details, ...(ready ?? noPlayback()) };
 }
