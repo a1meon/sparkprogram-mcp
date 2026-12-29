@@ -7,6 +7,7 @@ import { system } from './platform.mjs';
 import { lookupParagraph } from './paragraphs.mjs';
 import { pollTask, taskState } from './api-history.mjs';
 import { openFullscreen } from './fullscreen.mjs';
+import { openFolder } from './reveal.mjs';
 import { exportMarks } from './shot-controls.mjs';
 import { previewTask, recentPreviews } from './playback.mjs';
 
@@ -303,7 +304,7 @@ export async function cutAction(
   store,
   tool,
   a,
-  { pick, read: fetchSource, showFilm = openFullscreen } = {},
+  { pick, read: fetchSource, showFilm = openFullscreen, reveal = openFolder } = {},
 ) {
   const current = jobs.get(api);
   if (tool === 'spark_cut_status') {
@@ -314,9 +315,18 @@ export async function cutAction(
   if (tool === 'spark_cut_fullscreen') {
     check(a.confirmFullscreen === true, '请点击播放器的全屏按钮。');
     check((a.start === undefined && a.end === undefined) || a.end > a.start, '镜头范围无效。');
-    const take = await loadTake(api, store, a);
-    check(take.id === a.taskId, '视频与当前任务不匹配。');
-    await showFilm(take._playback, a);
+    // Open the screen while the current link is still being verified.
+    const link = loadTake(api, store, a).then((take) => {
+      check(take.id === a.taskId, '视频与当前任务不匹配。');
+      return take._playback;
+    });
+    const shown = await showFilm(link, a);
+    return { opened: true, ...(shown?.cancelled ? { cancelled: true } : {}) };
+  }
+  // Only a folder that this connection has just exported, never a given path.
+  if (tool === 'spark_cut_reveal') {
+    check(a.confirmOpen === true && current?.jobId === a.jobId && current.done && current.path, '没有可打开的导出文件夹。');
+    await reveal(current.path);
     return { opened: true };
   }
   if (tool === 'spark_cut_opinions') {

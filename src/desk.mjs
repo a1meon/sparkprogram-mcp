@@ -25,10 +25,13 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     keep: 'M4 12l5 5L20 6',
     maybe: 'M6 4h12v17l-6-4-6 4z',
     drop: 'M6 6l12 12m0-12L6 18',
-    suggest: 'M21 11.5a9 9 0 0 1-12.8 8.2L3 21l1.4-4.9A9 9 0 1 1 21 11.5Z M8.4 11.6h.1m3.45 0h.1m3.45 0h.1',
     download: 'M12 3v12m-4.5-4.5L12 15l4.5-4.5M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3',
     folder: 'M3 7V5a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Zm0 3h18',
-    memo: 'M5 19l4-1L20 7l-3-3L6 15zM14 7l3 3',
+    edit: 'M5 19l4-1L20 7l-3-3L6 15zM14 7l3 3',
+    memo: 'M5 4h14v10l-5 6H5zM14 20v-6h5M8.5 8.5h7M8.5 12h3.5',
+    left: 'M14.5 6l-6 6 6 6',
+    right: 'M9.5 6l6 6-6 6',
+    plus: 'M12 6v12M6 12h12',
     sync: 'M4 11a8 8 0 0114-4l2 2m0-5v5h-5M20 13a8 8 0 01-14 4l-2-2m0 5v-5h5',
     close: 'M6 6l12 12M18 6L6 18',
     up: 'M6 15l6-6 6 6',
@@ -178,19 +181,27 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     }
   }
   function progress(frameOnly = false) {
-    const focus = shots.range(),
-      start = focus?.start ?? 0,
-      end = focus?.end ?? video.duration;
-    if (!Number.isFinite(end) || end <= start) return;
-    const elapsed = Math.max(0, Math.min(video.currentTime - start, end - start));
+    // The rail always spans the film, so a chosen shot keeps its place in it.
+    const length = video.duration;
+    if (!Number.isFinite(length) || length <= 0) return;
+    const elapsed = Math.max(0, Math.min(video.currentTime, length));
     write(get('time'), time(elapsed));
-    write(get('duration'), time(end - start));
+    write(get('duration'), time(length));
     const rail = get('seek');
-    const ratio = elapsed / (end - start);
+    const ratio = elapsed / length;
     rail.value = String(ratio);
     if (frameOnly !== true) rail.setAttribute('aria-valuetext', stamp(video.currentTime) + ' 秒');
     fill(rail, ratio);
     nowPlaying();
+  }
+  function highlight() {
+    const range = shots.range(),
+      length = video.duration;
+    const on = !!range && range.shot !== 'whole' && length > 0;
+    get('seekFocus').hidden = !on;
+    if (!on) return;
+    get('seekSpan').style.left = (100 * range.start) / length + '%';
+    get('seekSpan').style.width = (100 * (range.end - range.start)) / length + '%';
   }
   function volume() {
     const silent = video.muted || video.volume === 0;
@@ -247,24 +258,22 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
   }
   bind(video);
   get('seek').oninput = (e) => {
-    const r = shots.range(),
-      a = r?.start ?? 0,
-      b = r?.end ?? video.duration;
-    if (Number.isFinite(b)) video.currentTime = Math.min(b - 0.02, a + Number(e.target.value) * (b - a));
+    const length = video.duration;
+    if (Number.isFinite(length) && shots.seek(Math.min(length - 0.02, Number(e.target.value) * length)) && queue) {
+      queue = null;
+      draw();
+    }
     progress();
   };
   // Preview the time and shot under the pointer before seeking.
   get('seekRuler').addEventListener('pointermove', (e) => {
     const box = get('seek').getBoundingClientRect();
-    const r = shots.range(),
-      a = r?.start ?? 0,
-      b = r?.end ?? video.duration;
-    if (!Number.isFinite(b) || !(box.width > 10)) return;
+    if (!Number.isFinite(video.duration) || !(box.width > 10)) return;
     const x = Math.max(0, Math.min(1, (e.clientX - box.left - 5) / (box.width - 10)));
-    const at = a + x * (b - a);
-    const shot = r ? 0 : (shots.at?.(at) ?? 0);
+    const at = x * video.duration;
+    const shot = shots.at?.(at) ?? 0;
     const peek = get('peek');
-    write(peek, stamp(at - a) + (shot ? '  镜头 ' + pad(shot) : ''));
+    write(peek, stamp(at) + (shot ? '  镜头 ' + pad(shot) : ''));
     const half = peek.offsetWidth / 2;
     const left = Math.max(half, Math.min(box.width - half, 5 + x * (box.width - 10)));
     peek.style.setProperty('--x', left + 'px');
@@ -318,6 +327,8 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
         confirmFullscreen: true,
       });
       if (!structuredContent?.opened) throw Error();
+      if (structuredContent.cancelled && token === generation && track === video && wasPlaying)
+        track.play()?.catch(() => {});
       if (token === generation && track === video && !job) report('');
     } catch {
       if (token === generation && track === video) {
@@ -453,12 +464,18 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
       target.click();
     }
   }
+  // The field takes the place of the title, so the menu keeps its size.
+  function naming(on) {
+    for (const id of ['menuTitle', 'editName']) get(id).hidden = on || (id === 'editName' && !canEdit);
+    for (const id of ['segmentName', 'saveName']) get(id).hidden = !on;
+  }
   function closeVersions(focus = true) {
     get('versions').hidden = true;
-    get('nameLine').hidden = true;
+    naming(false);
     get('version').setAttribute('aria-expanded', 'false');
     if (focus) get('version').focus({ preventScroll: true });
   }
+  let exported;
   function showTray(open, ideas = false) {
     closeVersions(false);
     if (!ideas) opinions.close();
@@ -629,8 +646,15 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
       for (const [key, row] of rowNodes) if (!visible.has(row)) rowNodes.delete(key);
     }
     const showSequence = !query && tab === 'keep' && sequence.length > 0;
-    get('total').hidden = !showSequence;
-    get('total').textContent = countLabel(sequence) + '  ·  ' + length(sequence).toFixed(1) + ' 秒';
+    // The finished folder takes the place of the count until the marks change.
+    const latest = !!exported && exported.revision === revision;
+    const folder = get('openFolder');
+    folder.hidden = !exported || !!job;
+    if (latest) delete folder.dataset.compact;
+    else folder.dataset.compact = 'true';
+    if (exported) folder.title = '打开 ' + exported.path;
+    get('total').hidden = !job && (!showSequence || latest);
+    get('total').textContent = job || countLabel(sequence) + '  ·  ' + length(sequence).toFixed(1) + ' 秒';
     get('sequence').hidden = !showSequence && !queue;
     get('sequence').textContent = queue ? '停止连播' : '连播';
     get('sequence').disabled = writing;
@@ -804,17 +828,23 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     const selection = scope;
     get('alert').hidden = true;
     const token = generation;
-    job = true;
-    get('output').textContent = '';
+    job = '正在准备导出';
+    exported = null;
+    report('');
     draw();
     const update = async (name, args) => {
       try {
         const { structuredContent: result } = await request(name, args);
         if (token !== generation) return;
-        report(result.message);
+        // Progress and the result stay in the action row. Only a problem, or a
+        // closed tray, needs the line below the player.
+        const quiet = !get('tray').hidden && get('ideas').hidden && (!result.done || result.path);
+        report(quiet ? '' : result.message);
+        job = result.message;
+        if (!result.done) draw();
         if (result.done) {
           job = null;
-          if (result.path) get('output').textContent = result.path;
+          if (result.path) exported = { jobId: result.jobId, path: result.path, revision };
           draw();
         } else {
           poll = setTimeout(() => update('spark_cut_status', { jobId: result.jobId }), 1100);
@@ -846,8 +876,12 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
   icon(get('split'), 'split', '调整切点');
   icon(get('framePrev'), 'previousFrame', '上一帧');
   icon(get('frameNext'), 'nextFrame', '下一帧');
-  icon(get('suggest'), 'suggest', '修改意见');
-  icon(get('ideaIcon'), 'suggest', '修改意见');
+  icon(get('suggest'), 'edit', '修改意见');
+  get('suggest').append(create('span', '修改意见', 'label'));
+  icon(get('ideaIcon'), 'edit', '修改意见');
+  icon(get('cutPrev'), 'left', '上一个切点');
+  icon(get('cutNext'), 'right', '下一个切点');
+  icon(get('cutNew'), 'plus', '添加新切点');
   icon(get('exportIcon'), 'download', '导出');
   icon(get('exportQuick'), 'download', '导出原片和选片索引');
   icon(get('render'), 'download', '导出', true);
@@ -863,7 +897,7 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     showTray(false);
     get('suggest').focus({ preventScroll: true });
   };
-  icon(get('memo'), 'memo', '备注');
+  icon(get('memo'), 'memo', '选片备注');
   get('memo').onclick = () => {
     const r = selection();
     if (!r) return;
@@ -871,7 +905,7 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     note.dataset.key = meta.id + ':' + r.shot;
     const v = marked(r.shot);
     note.value = v?.note || '';
-    note.placeholder = v ? clipName(r.shot) + ' 的备注' : '添加备注并存为备选';
+    note.placeholder = v ? clipName(r.shot) + ' 的选片备注' : '添加选片备注，并存为备选';
     const panel = get('noteLine');
     panel.hidden = !panel.hidden;
     if (!panel.hidden) note.focus();
@@ -913,17 +947,22 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     get('library').focus({ preventScroll: true });
   };
   get('closeVersions').onclick = closeVersions;
-  icon(get('editName'), 'memo', '编辑片段名称');
-  get('editName').onclick = () => {
+  icon(get('editName'), 'edit', '修改片段名称');
+  icon(get('saveName'), 'keep', '保存名称 · Enter');
+  const rename = () => {
+    if (!canEdit) return;
     const field = get('segmentName');
     field.value = identity(current()).segmentName || '';
-    get('nameLine').hidden = !get('nameLine').hidden;
-    if (!get('nameLine').hidden) field.focus();
+    naming(true);
+    field.focus({ preventScroll: true });
+    field.select?.();
   };
+  get('editName').onclick = get('menuTitle').onclick = rename;
   get('segmentName').onkeydown = (e) => {
     if (e.key === 'Escape') {
       e.preventDefault();
-      get('nameLine').hidden = true;
+      naming(false);
+      get('editName').focus({ preventScroll: true });
     }
     if (e.key === 'Enter' && !e.isComposing) get('saveName').click();
   };
@@ -936,7 +975,7 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     try {
       await request('spark_cut_name', { taskId, key: timelineKey, segmentName });
       if (token !== generation || taskId !== meta.id) return;
-      get('nameLine').hidden = true;
+      naming(false);
       report('');
       await refresh();
     } catch {
@@ -949,7 +988,7 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
   get('version').onclick = () => {
     if (!get('versions').hidden) return closeVersions();
     get('versions').hidden = false;
-    get('editName').hidden = !canEdit;
+    naming(false);
     get('version').setAttribute('aria-expanded', 'true');
     details();
     if (Date.now() - lastRead > 5000) refresh();
@@ -1011,6 +1050,20 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     get('render').focus({ preventScroll: true });
   };
   get('confirm').onclick = runExport;
+  icon(get('openFolder'), 'folder', '打开导出文件夹');
+  get('openFolder').append(create('span', '已导出 · 打开文件夹', 'label'));
+  get('openFolder').onclick = async () => {
+    const target = exported;
+    if (!target) return;
+    get('openFolder').disabled = true;
+    try {
+      await request('spark_cut_reveal', { jobId: target.jobId, confirmOpen: true });
+    } catch {
+      report('文件夹没有打开，位置是 ' + target.path);
+    } finally {
+      get('openFolder').disabled = false;
+    }
+  };
   shots.persist(async (timeline, key = timelineKey) => {
     const taskId = meta.id,
       token = generation;
@@ -1023,6 +1076,7 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     }
   });
   shots.changed(() => {
+    highlight();
     ratings();
     if (!get('tray').hidden) draw();
   });
@@ -1057,7 +1111,7 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     root.hidden = true;
     get('search').value = '';
     get('noteLine').hidden = true;
-    get('output').textContent = '';
+    exported = null;
     showTray(false);
     report('');
   }

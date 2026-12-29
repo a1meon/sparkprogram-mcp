@@ -81,7 +81,10 @@ function fixture(starts, count, scanner) {
   for (const name of ['#whole', '#numbers', '#split', '#merge', '#hint']) nodes[name] = button();
   for (const id of [
     'trim',
-    'cutEdge',
+    'cutLabel',
+    'cutPrev',
+    'cutNext',
+    'cutNew',
     'cutDrag',
     'cutMarkers',
     'cutDuration',

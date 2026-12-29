@@ -97,7 +97,7 @@ export function mountShots(video, root) {
     saved ?? (selected === null ? null : { shot: starts.indexOf(selected) + 1, start: selected, end: end() });
   const enabled = (i) => active && i < starts.length && (i + 1 < starts.length || complete);
   function refresh() {
-    if (marks) marks.hidden = selected !== null || starts.length < 2;
+    if (marks) marks.hidden = starts.length < 2;
     whole.disabled = !active;
     whole.setAttribute('aria-pressed', String(selected === null));
     for (const [i, button] of Array.from(list.children).entries()) {
@@ -170,6 +170,18 @@ export function mountShots(video, root) {
       choose(null, undefined, next);
     } else choose(start, { shot, start, end: Math.min(end, duration()) }, next);
     return true;
+  }
+  // Seeking inside the chosen shot keeps it. Anywhere else returns to the film.
+  function seek(time) {
+    const leave = active && selected !== null && (time < selected || time >= end() - 0.015);
+    if (leave) {
+      selected = null;
+      saved = advance = undefined;
+      video.loop = true;
+    }
+    video.currentTime = time;
+    if (leave) refresh();
+    return leave;
   }
   function advanceOnce() {
     const next = advance;
@@ -537,6 +549,7 @@ export function mountShots(video, root) {
     open,
     range,
     cue,
+    seek,
     // One-based shot at a time, or 0 while the film has no known cuts.
     at: (t) => (starts.length < 2 ? 0 : starts.filter((start) => start <= t + 0.001).length),
     chooseWhole: () => choose(null),

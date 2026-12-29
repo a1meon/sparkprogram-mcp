@@ -23,9 +23,9 @@
 
 生成时只有 `spark_submit` 绑定状态卡。`spark_delivery` 不绑定界面。卡片与智能体共用后台任务。支持工具回调的卡片以 `watchState` 订阅状态变化，未完成时返回 `state`、`updatedAt` 和可选的 `paragraphId`。智能体等待时不传 `watchState`。回执为 `display: "original_card"` 时由原卡播放。未检测到原卡连接时，智能体收到 `replay_required`，可用同一回执调用一次 `spark_replay`。这只读取本机回执，无需重新提交。
 
-播放器在进度条两端显示当前时间和总时长，切换单镜时按镜头范围计时。模型名与分辨率并排显示在播放控件右侧，随版本切换更新。点分割图标后用上一帧、下一帧图标微调切点，画面停在所选位置。修改意见输入框固定高度，输入文字和意见列表可独立滚动。
+播放器在进度条两端显示当前时间和总时长，选中单镜时仍显示整片时间，并高亮该镜头的位置。模型名与分辨率并排显示在播放控件右侧，随版本切换更新。点分割图标后用上一帧、下一帧图标微调切点，画面停在所选位置。修改意见输入框固定高度，输入文字和意见列表可独立滚动。
 
-播放器专用的九个工具声明 `visibility: ["app"]`，均不绑定新视图。每个选片夹只收纳同一段落及其修订版。读取、编辑和导出都由服务端核对任务范围，清单版本号也按范围计算。
+播放器专用的十个工具声明 `visibility: ["app"]`，均不绑定新视图。每个选片夹只收纳同一段落及其修订版。读取、编辑和导出都由服务端核对任务范围，清单版本号也按范围计算。
 
 同段修改时，`supersedes` 填同段最近一次实际生成的 ID。只有提示词的中间稿不占版号。若旧记录的父 ID 没有生成记录，读取时仅在同账号、空间、会话或画布节点内，且完整 `segmentName` 一致、早晚两组记录唯一且时间不重叠时恢复关联。缺少片段名或有多个候选时保持分开。关联不会改写原始提交记录、切点或选片。
 
@@ -272,6 +272,6 @@
 
 MCP 上传素材时使用对象存储 SDK 直接 PUT，小文件一次上传，大文件可能有初始化、分片与合并请求。播放、封面和下载使用对象存储 GET 或媒体地址，返回媒体字节或响应头。这些地址随素材和授权动态变化，不能由静态代码列出每次访问的具体 URL。
 
-清单涵盖页面可见的调用定义。MCP 注册 40 个工具，含 9 个播放器专用工具，未开放批量删除等额外操作。已接入直连的部分包括登录、模块及模型、项目标签、会话、普通视频与图片任务、作品读取、画布读写、素材上传、进度查询和下载。从 0.8.0 起 MCP 只走接口，部分特殊人像引用、网页上未同步的草稿及未识别的存储域名暂不支持，不会调用浏览器。
+清单涵盖页面可见的调用定义。MCP 注册 42 个工具，含 10 个播放器专用工具，未开放批量删除等额外操作。已接入直连的部分包括登录、模块及模型、项目标签、会话、普通视频与图片任务、作品读取、画布读写、素材上传、进度查询和下载。从 0.8.0 起 MCP 只走接口，部分特殊人像引用、网页上未同步的草稿及未识别的存储域名暂不支持，不会调用浏览器。
 
 本次静态核对的入口包括 [主页面脚本](https://ai.sparkprogram.cn/static/js/main-CZCkUV8m.js)、[网关客户端](https://ai.sparkprogram.cn/static/js/alova-clients-BPZm-v6l.js)、[会话](https://ai.sparkprogram.cn/static/js/ai-conversation-D30ztePe.js)、[任务](https://ai.sparkprogram.cn/static/js/video-generation-awaiting-Ck7BMnX2.js)、[生成参数](https://ai.sparkprogram.cn/static/js/use-generate-page-footer-layout-mode-CDc62DW6.js)、[作品](https://ai.sparkprogram.cn/static/js/assets-BufCct7O.js)、[画布编辑器](https://ai.sparkprogram.cn/static/js/editor-CPlv8GG0.js)、[画布数据](https://ai.sparkprogram.cn/static/js/modules-D2omyeG8.js)、[项目](https://ai.sparkprogram.cn/static/js/card.create-DyJ91P6U.js)、[反馈](https://ai.sparkprogram.cn/static/js/badcase-result-modal-CTYCboVr.js)和[对象存储](https://ai.sparkprogram.cn/static/js/date-Bso8pEZy.js)。网站更新后文件名和字段可能变化。

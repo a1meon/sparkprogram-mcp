@@ -21,14 +21,20 @@ export async function fullscreenCommand(platform = process.platform, systemRoot 
 
 // Never place a signed media URL in a command, a log or a file. Only
 // acknowledge the launch once the native helper has opened the movie.
+// The link may still be loading. The helper starts right away and shows a
+// waiting screen, then receives the verified link through its private pipe.
 export async function openFullscreen(link, options, { command, spawn = start } = {}) {
-  const url = playback(link)?._playback;
-  check(url, '视频链接无效。');
+  const verified = (value) => {
+    const url = playback(value)?._playback;
+    check(url, '视频链接无效。');
+    return url;
+  };
+  const source = typeof link === 'string' ? verified(link) : link.then(verified);
   const { start: from = 0, end, volume, rate, muted } = options;
   const position =
     options.position >= from && (end == null || options.position < end) ? options.position : from;
   const [exe, args] = command ?? (await fullscreenCommand());
-  await new Promise((resolve, reject) => {
+  return new Promise((resolve, reject) => {
     const child = spawn(exe, args, {
       stdio: ['pipe', 'pipe', 'ignore'],
       env: workerEnvironment(),
@@ -36,17 +42,17 @@ export async function openFullscreen(link, options, { command, spawn = start } =
     });
     let settled = false,
       output = '';
-    function done(ok) {
+    function done(ok, error = new Error(failure)) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (ok) resolve();
+      if (ok) resolve({ cancelled: ok === 'closed' });
       else {
         child.kill();
-        reject(new Error(failure));
+        reject(error);
       }
     }
-    const timer = setTimeout(() => done(false), 20000);
+    const timer = setTimeout(() => done(false), 30000);
     child.once('error', () => done(false));
     child.once('close', () => done(false));
     child.stdin.on('error', () => done(false));
@@ -54,8 +60,15 @@ export async function openFullscreen(link, options, { command, spawn = start } =
     child.stdout.on('data', (s) => {
       if (settled) return;
       output += s;
-      if (output.includes('\n') || output.length > 32) done(output.trim() === 'ready');
+      if (output.includes('\n') || output.length > 32)
+        done(['ready', 'closed'].includes(output.trim()) && output.trim());
     });
-    child.stdin.end(JSON.stringify({ url, start: from, end, position, volume, rate, muted }) + '\n');
+    Promise.resolve(source).then(
+      (url) => {
+        if (!settled)
+          child.stdin.end(JSON.stringify({ url, start: from, end, position, volume, rate, muted }) + '\n');
+      },
+      (error) => done(false, error),
+    );
   });
 }

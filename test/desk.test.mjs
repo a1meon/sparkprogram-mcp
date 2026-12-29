@@ -198,7 +198,9 @@ function fixture(
       } else if (name === 'spark_cut_export') {
         assert.equal(a.revision, token());
         assert.equal(a.confirmExport, true);
-        data = { message: '已保存原片和索引', path: '/fake/SparkAI-test', done: true };
+        data = { jobId: '00000000-0000-4000-8000-0000000000aa', message: '已保存原片和索引', path: '/fake/SparkAI-test', done: true };
+      } else if (name === 'spark_cut_reveal') {
+        data = { opened: true };
       } else assert.fail(name);
       queueMicrotask(() => receive({ id: m.id, result: { structuredContent: data } }));
     },
@@ -283,7 +285,8 @@ test('whole and shot feedback are independent of ratings, saved by version and s
   const posts = () => messages.filter((m) => m.method === 'ui/message');
   n.suggest.click();
   assert.equal(n.ideas.hidden, false);
-  assert.match(n.suggest.children[0].children[0].d, /[aAcC]/);
+  assert.equal(n.suggest.children[1].textContent, '修改意见');
+  assert.notEqual(n.suggest.children[0].children[0].d, n.memo.children[0].children[0].d);
   assert.equal(n.sendIdeas.disabled, true);
   for (const [i, text] of [
     [2, '让人物先停顿'],
@@ -766,13 +769,13 @@ test('entire film ruler shows all boundaries, supports direct selection, and ref
   await flush();
   assert.equal(n.seekMarks.children.length, 2);
   n.numbers.children[0].click();
-  assert.ok(n.seekMarks.hidden);
+  assert.equal(n.seekMarks.hidden, false);
   n.split.click();
   assert.equal(Number(n.cutDrag.min), 0);
   assert.equal(Number(n.cutDrag.max), video.duration);
   assert.equal(n.cutMarkers.children.length, 2);
   n.cutMarkers.children[1].click();
-  assert.equal(n.cutEdge.value, '2');
+  assert.equal(n.cutLabel.textContent, '02 → 03');
   assert.equal(n.cutTime.value, '4.000');
   assert.equal(n.cutMarkers.children[1]['aria-pressed'], 'true');
   n.cutDrag.value = '0.5';
@@ -796,7 +799,9 @@ test('precision mode locks the chosen boundary, rejects crossings and restores o
   n.split.click();
   assert.equal(n.trim.hidden, false);
   assert.equal(video.paused, true);
-  assert.equal(n.cutEdge.value, '1');
+  assert.equal(n.cutLabel.textContent, '01 → 02');
+  assert.equal(n.cutPrev.disabled, true);
+  assert.equal(n.cutNew.hidden, true);
   assert.equal(n.previewCut, undefined);
   for (const control of [n.split, n.framePrev, n.frameNext]) {
     assert.equal(control.children[0].tag, 'svg');
@@ -817,8 +822,8 @@ test('precision mode locks the chosen boundary, rejects crossings and restores o
   assert.deepEqual(timelines.get('10').shotStarts, [0, 2, 4]);
   assert.equal(timelines.get('10').manual, false);
   n.split.click();
-  n.cutEdge.value = '2';
-  n.cutEdge.onchange();
+  n.cutNext.click();
+  assert.equal(n.cutNext.disabled, true);
   assert.equal(n.cutTime.value, '4.000');
   n.cutTime.value = '4.123';
   n.cutTime.oninput();
@@ -1076,8 +1081,18 @@ test('the actual embedded player compares a shot, saves three decisions, reorder
   assert.equal(video.currentTime, 2);
   n.seek.oninput({ target: { value: 0.5 } });
   assert.equal(video.currentTime, 3);
-  assert.equal(n.time.textContent, '0:01');
-  assert.equal(n.duration.textContent, '0:02');
+  // The rail keeps the whole film and marks the chosen shot on it.
+  assert.equal(n.time.textContent, '0:03');
+  assert.equal(n.duration.textContent, '0:06');
+  assert.equal(n.seekFocus.hidden, false);
+  assert.ok(Math.abs(parseFloat(n.seekSpan.style.left) - 100 / 3) < 0.01);
+  assert.ok(Math.abs(parseFloat(n.seekSpan.style.width) - 100 / 3) < 0.01);
+  n.seek.oninput({ target: { value: 0.9 } });
+  assert.ok(Math.abs(video.currentTime - 5.4) < 1e-9);
+  assert.equal(n.whole['aria-pressed'], 'true');
+  assert.equal(n.seekFocus.hidden, true);
+  n.numbers.children[1].click();
+  assert.equal(video.currentTime, 2);
   n.sound.click();
   assert.equal(video.muted, false);
   n.keep.click();
@@ -1153,7 +1168,12 @@ test('the actual embedded player compares a shot, saves three decisions, reorder
   assert.ok(!requests.some((q) => q.name === 'spark_cut_export'));
   n.confirm.click();
   await flush();
-  assert.equal(n.output.textContent, '/fake/SparkAI-test');
+  assert.equal(n.openFolder.hidden, false);
+  assert.match(n.openFolder.title, /\/fake\/SparkAI-test/);
+  assert.equal(n.total.hidden, true);
+  n.openFolder.click();
+  await flush();
+  assert.deepEqual(requests.at(-1).a, { jobId: '00000000-0000-4000-8000-0000000000aa', confirmOpen: true });
   assert.equal(requests.filter((q) => q.name === 'spark_cut_export').length, 1);
   assert.ok(requests.every((q) => q.name.startsWith('spark_cut_')));
   receive({ method: 'ui/resource-teardown', id: 100 });
@@ -1253,4 +1273,19 @@ test('the transport and temporary ratings work without a tools bridge and cannot
   assert.equal(n.rows.children.length, 1);
   assert.ok(n.render.disabled);
   assert.equal(requests.length, 0);
+});
+
+test('a segment is renamed in place of its title, without another row', async () => {
+  const catalog = takes.map((t, i) => ({ ...t, version: i + 1, shotCount: 3, segmentName: '示例8-5-1' }));
+  const { n, requests } = fixture(true, { linked: false, recent: catalog, catalog });
+  await flush();
+  n.version.click();
+  assert.deepEqual([n.menuTitle.hidden, n.segmentName.hidden, n.saveName.hidden], [false, true, true]);
+  n.editName.click();
+  assert.deepEqual([n.menuTitle.hidden, n.editName.hidden, n.segmentName.hidden], [true, true, false]);
+  assert.equal(n.segmentName.value, '示例8-5-1');
+  n.segmentName.onkeydown({ key: 'Escape', preventDefault() {} });
+  assert.deepEqual([n.menuTitle.hidden, n.segmentName.hidden], [false, true]);
+  assert.ok(!requests.some((q) => q.name === 'spark_cut_name'));
+  assert.equal(n.nameLine, undefined);
 });

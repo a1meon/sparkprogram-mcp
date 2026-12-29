@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { cached, invalidate, withFresh } from '../src/cache.mjs';
+import { openFolder } from '../src/reveal.mjs';
 import { ReceiptStore } from '../src/receipts.mjs';
 import { ParagraphStore } from '../src/paragraphs.mjs';
 import { ApiRuntime } from '../src/api.mjs';
@@ -365,4 +366,31 @@ test('definitions stay within their context budget', () => {
   assert.ok(instructions.length < 700, String(instructions.length));
   assert.ok(size < 12500, String(size));
   for (const [name, t] of visible) assert.ok(t.description.length < 90, name);
+});
+
+test('opening a folder passes one plain argument and refuses anything that is not a local folder', async (t) => {
+  const dir = await folder(t);
+  const calls = [];
+  const spawn = (exe, args, options) => {
+    calls.push([exe, args, options.shell]);
+    return { once: (event, fn) => event === 'spawn' && queueMicrotask(fn), unref() {} };
+  };
+  await openFolder(dir, { platform: 'darwin', spawn });
+  assert.deepEqual(calls, [['/usr/bin/open', [dir], undefined]]);
+  await assert.rejects(openFolder(join(dir, 'missing'), { platform: 'darwin', spawn }), /已移动或删除/);
+  await assert.rejects(openFolder('https://example.com', { platform: 'darwin', spawn }), /已移动或删除/);
+  assert.equal(calls.length, 1);
+});
+test('fullscreen neither waits for nor blocks other requests from the same card', async () => {
+  const runtime = new Runtime({ read: async () => null });
+  let release;
+  runtime.pending.set(A, new Promise((r) => (release = r)));
+  // Reaches the login check although an earlier request is still running.
+  await assert.rejects(
+    runtime.call(A, 'spark_cut_fullscreen', {
+      taskId: '10', source: 'session', position: 0, rate: 1, volume: 1, muted: true, confirmFullscreen: true,
+    }),
+    /spark_open/,
+  );
+  release();
 });

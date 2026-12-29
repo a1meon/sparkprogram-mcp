@@ -180,8 +180,12 @@ export const tools = {
     },
     'write',
   ),
-  spark_cut_status: tool(
-    '播放器读取导出进度。', { jobId: z.string().uuid() }),
+  spark_cut_status: tool('播放器读取导出进度。', { jobId: z.string().uuid() }),
+  spark_cut_reveal: tool(
+    '播放器打开刚导出的文件夹。',
+    { jobId: z.string().uuid(), confirmOpen: z.literal(true) },
+    'local',
+  ),
   spark_update: tool(
     '仅在用户明确要求时，从 GitHub main 更新本 MCP 并自检。',
     { confirmUpdate: z.literal(true) },

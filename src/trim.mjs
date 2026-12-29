@@ -3,7 +3,10 @@ export function mountTrim(doc, commit, onCancel) {
   const el = (id) => doc?.querySelector?.('#' + id);
   const bar = el('trim');
   if (!bar) return;
-  const edge = el('cutEdge'),
+  const label = el('cutLabel'),
+    previous = el('cutPrev'),
+    following = el('cutNext'),
+    fresh = el('cutNew'),
     clock = el('cutTime'),
     rail = el('cutDrag'),
     markers = el('cutMarkers'),
@@ -20,7 +23,10 @@ export function mountTrim(doc, commit, onCancel) {
     before.setAttribute('aria-label', before.title);
     after.setAttribute('aria-label', after.title);
     for (const b of [before, after, accept]) b.disabled = e.busy || !e.valid;
-    for (const b of [clock, edge, rail, ...markers.children]) b.disabled = e.busy;
+    for (const b of [clock, rail, fresh, ...markers.children]) b.disabled = e.busy;
+    const last = e.starts.length - 1;
+    previous.disabled = e.busy || !(e.index ? e.index > 1 : last > 0);
+    following.disabled = e.busy || !e.index || e.index >= last;
     bar.setAttribute('aria-busy', String(e.busy));
     clock.setAttribute('aria-invalid', String(!e.valid));
   }
@@ -49,10 +55,12 @@ export function mountTrim(doc, commit, onCancel) {
     }
     controls();
   }
-  function pick(initial = false) {
+  // Zero is a cut that does not exist yet.
+  function pick(i, initial = false) {
     const e = edit;
-    const i = Number(edge.value);
     e.index = i;
+    label.textContent = i ? pad(i) + ' → ' + pad(i + 1) : '新切点';
+    fresh.setAttribute('aria-pressed', String(!i));
     e.lo = i ? e.starts[i - 1] + 0.08 : 0.08;
     e.hi = (i ? (e.starts[i + 1] ?? e.video.duration) : e.video.duration) - 0.08;
     for (const [j, marker] of Array.from(markers.children).entries())
@@ -76,41 +84,27 @@ export function mountTrim(doc, commit, onCancel) {
     rail.min = '0';
     rail.max = String(video.duration);
     el('cutDuration').textContent = '/ ' + video.duration.toFixed(3) + ' 秒';
-    const options = [],
-      ticks = [];
+    const ticks = [];
     let nearest = 0;
     for (let i = 1; i < starts.length; i++) {
       if (!nearest || Math.abs(starts[i] - edit.original) < Math.abs(starts[nearest] - edit.original))
         nearest = i;
-      const option = doc.createElement('option');
-      option.textContent = pad(i) + ' → ' + pad(i + 1);
-      option.value = String(i);
-      options.push(option);
       const tick = doc.createElement('button');
       tick.type = 'button';
       tick.style.left = (100 * starts[i]) / video.duration + '%';
-      tick.title = option.textContent + ' · ' + starts[i].toFixed(3) + ' 秒';
+      tick.title = pad(i) + ' → ' + pad(i + 1) + ' · ' + starts[i].toFixed(3) + ' 秒';
       tick.setAttribute('aria-label', tick.title);
       tick.addEventListener('click', () => {
-        if (!edit || edit.busy) return;
-        edge.value = String(i);
-        pick();
+        if (edit && !edit.busy) pick(i);
       });
       ticks.push(tick);
     }
     markers.replaceChildren(...ticks);
-    if (starts.length < (wanted || 120)) {
-      const option = doc.createElement('option');
-      option.textContent = '新切点';
-      option.value = '0';
-      options.push(option);
-      if (wanted || !nearest || Math.abs(starts[nearest] - edit.original) > 0.3) nearest = 0;
-    }
-    edge.replaceChildren(...options);
-    edge.value = String(nearest);
+    fresh.hidden = starts.length >= (wanted || 120);
+    if (!fresh.hidden && (wanted || !nearest || Math.abs(starts[nearest] - edit.original) > 0.3)) nearest = 0;
     bar.hidden = false;
     el('tray').inert = true;
-    pick(true);
+    pick(nearest, true);
     bar.focus({ preventScroll: true });
   }
   function dismiss(cancel = false) {
@@ -196,7 +190,9 @@ export function mountTrim(doc, commit, onCancel) {
   after.onclick = () => step(1);
   rail.oninput = () => position(Number(rail.value));
   clock.oninput = () => position(clock.value === '' ? NaN : Number(clock.value), true);
-  edge.onchange = () => pick();
+  previous.onclick = () => edit && !edit.busy && pick((edit.index || edit.starts.length) - 1);
+  following.onclick = () => edit && !edit.busy && pick(edit.index + 1);
+  fresh.onclick = () => edit && !edit.busy && pick(0, true);
   el('cancelCut').onclick = () => dismiss(true);
   accept.onclick = () => {
     if (!edit || edit.busy || !edit.valid) return;
@@ -215,7 +211,6 @@ export function mountTrim(doc, commit, onCancel) {
     else if (event.key === 'Enter' && (event.target === clock || event.target === bar)) accept.click();
     else if (
       event.target !== clock &&
-      event.target !== edge &&
       (event.key === 'ArrowLeft' || event.key === 'ArrowRight')
     )
       step(event.key === 'ArrowLeft' ? -1 : 1, event.shiftKey);

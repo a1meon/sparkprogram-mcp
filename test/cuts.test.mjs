@@ -443,6 +443,14 @@ test('confirmed local export hydrates names and source URLs, isolates the segmen
   assert.equal(output.files, 1);
   assert.equal(output.entries, 2);
   assert.equal(reads, 1);
+  // Only the folder of this finished job opens, and never a path from the card.
+  const opened = [];
+  const reveal = (input) =>
+    cutAction(api, store, 'spark_cut_reveal', input, { reveal: async (path) => opened.push(path) });
+  assert.throws(() => tools.spark_cut_reveal.schema.parse({ jobId: job.jobId, confirmOpen: true, path: dir }));
+  await assert.rejects(reveal({ jobId: '00000000-0000-4000-8000-000000000000', confirmOpen: true }), /导出文件夹/);
+  assert.deepEqual(await reveal({ jobId: job.jobId, confirmOpen: true }), { opened: true });
+  assert.deepEqual(opened, [output.path]);
   const json = await readFile(join(output.path, '选片索引.json'), 'utf8');
   assert.deepEqual(
     JSON.parse(json).clips.map((v) => v.name),

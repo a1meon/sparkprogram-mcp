@@ -24,6 +24,12 @@
           --muted: #a1a1a6;
         }
       }
+      html,
+      body {
+        overflow-x: clip;
+        overscroll-behavior-x: none;
+        touch-action: pan-y pinch-zoom;
+      }
       body {
         position: relative;
         margin: 0;
@@ -224,9 +230,12 @@
         flex: 1;
         gap: 2px;
       }
+      /* Many shots wrap instead of scrolling sideways. */
       #numbers {
-        overflow-x: auto;
-        overscroll-behavior-inline: contain;
+        flex-wrap: wrap;
+        max-height: 106px;
+        overflow: hidden auto;
+        overscroll-behavior: contain;
         scrollbar-width: none;
       }
       #numbers::-webkit-scrollbar {
@@ -496,6 +505,16 @@
         inset: 0 5px;
         pointer-events: none;
       }
+      /* The chosen shot, in its place on the whole film. */
+      #seekSpan {
+        position: absolute;
+        top: 50%;
+        height: 10px;
+        min-width: 4px;
+        transform: translateY(-50%);
+        border-radius: 5px;
+        background: color-mix(in srgb, var(--accent) 34%, transparent);
+      }
       #seekMarks span {
         position: absolute;
         top: 3px;
@@ -546,13 +565,38 @@
         font-size: 11px;
         white-space: nowrap;
       }
-      #deck #trim button,
-      #deck #trim select {
+      #deck #trim button {
         font: 500 11px system-ui;
         min-height: 26px;
         padding: 0 clamp(4px, 1vw, 10px);
       }
-      #deck #trim select,
+      #deck #trim .cutPick {
+        display: inline-flex;
+        align-items: center;
+        flex: none;
+        border-radius: 8px;
+        background: var(--surface);
+      }
+      #deck #trim .cutPick button {
+        width: 24px;
+        min-height: 26px;
+        padding: 0;
+        background: transparent;
+      }
+      #deck #trim .cutPick button:hover:enabled {
+        background: color-mix(in srgb, var(--ink) 10%, transparent);
+      }
+      #deck #trim .cutPick svg {
+        width: 14px;
+        height: 14px;
+      }
+      #deck #cutLabel {
+        min-width: 50px;
+        text-align: center;
+        font: 500 11px system-ui;
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+      }
       #deck #cutTime {
         background: var(--surface);
         border: 0;
@@ -938,6 +982,23 @@
       }
       #deck #suggest {
         position: relative;
+        gap: 4px;
+      }
+      #deck #suggest .label {
+        font-size: 11px;
+      }
+      /* Marks and notes belong to picking. A revision is a separate request. */
+      #deck #memo {
+        margin-right: 10px;
+        position: relative;
+      }
+      #deck #memo::after {
+        content: '';
+        position: absolute;
+        right: -6px;
+        width: 1px;
+        height: 14px;
+        background: var(--line);
       }
       #deck [data-opinion]::before {
         content: '';
@@ -1014,16 +1075,28 @@
       #deck .find:focus-within {
         box-shadow: inset 0 0 0 1px var(--muted);
       }
-      #deck #saveName {
-        min-height: 22px;
-        padding: 0 5px;
-        font-size: 11px;
-      }
-      #deck #nameLine {
+      #deck #segmentName {
+        flex: 1;
+        min-width: 0;
+        height: 24px;
+        margin-left: -6px;
+        border: 0;
+        outline: 0;
+        border-radius: 6px;
+        padding: 0 6px;
+        background: var(--surface);
+        box-shadow: inset 0 0 0 1px var(--muted);
+        font: 600 12px system-ui;
+        user-select: text;
         color: var(--ink);
       }
-      #deck #search,
-      #deck #segmentName {
+      #deck #segmentName[hidden] {
+        display: none;
+      }
+      #deck #saveName {
+        color: var(--green);
+      }
+      #deck #search {
         flex: 1;
         min-width: 0;
         height: 27px;
@@ -1171,7 +1244,7 @@
       #deck .take .choices[hidden] {
         display: none;
       }
-      #deck .dock:has(#alert:not([hidden])) :is(#tabs, .find, #rows, #actions, #output) {
+      #deck .dock:has(#alert:not([hidden])) :is(#tabs, .find, #rows, #actions) {
         display: none;
       }
       #deck .take .choices button:not(.clip) {
@@ -1217,16 +1290,13 @@
         text-overflow: ellipsis;
         user-select: text;
       }
-      #deck #output {
-        margin-top: 4px;
-        max-height: 34px;
-        overflow: auto;
-        overflow-wrap: anywhere;
-        user-select: all;
-        font-size: 11px;
-        line-height: 16px;
+      /* Finished exports open from the action row, without another line. */
+      #deck #openFolder {
+        color: var(--green);
+        gap: 4px;
+        min-width: 0;
       }
-      #deck #output:empty {
+      #deck #openFolder[data-compact] .label {
         display: none;
       }
       #deck #exportScope {
@@ -1453,6 +1523,11 @@
           min-height: 28px;
         }
       }
+      @media (max-width: 679px) {
+        #deck #suggest .label {
+          display: none;
+        }
+      }
       @media (max-width: 599px) {
         body:has(#deck[data-panel]) video {
           width: 100%;
@@ -1650,7 +1725,12 @@
       <div id="controls">
         <div id="trim" tabindex="-1" role="group" aria-label="微调切点" hidden>
           <div class="line">
-            <select id="cutEdge" aria-label="切点位置"></select>
+            <div class="cutPick" role="group" aria-label="选择切点">
+              <button id="cutPrev" type="button"></button>
+              <span id="cutLabel" role="status"></span>
+              <button id="cutNext" type="button"></button>
+              <button id="cutNew" type="button" hidden></button>
+            </div>
             <div class="ruler">
               <input id="cutDrag" type="range" step="0.001" aria-label="整片进度，拖动调整当前切点" />
               <div id="cutMarkers" class="ticks" role="group" aria-label="选择切点"></div>
@@ -1672,6 +1752,7 @@
             <span id="time">0:00</span>
             <div class="ruler" id="seekRuler">
               <input id="seek" type="range" aria-label="播放进度" min="0" max="1" step="0.001" value="0" />
+              <div id="seekFocus" class="ticks" aria-hidden="true" hidden><span id="seekSpan"></span></div>
               <div id="seekMarks" class="ticks" aria-hidden="true" hidden></div>
               <span id="peek" aria-hidden="true"></span>
             </div>
@@ -1695,18 +1776,18 @@
           <div id="versions" class="dock" hidden>
             <div class="line strip">
               <span id="menuTitle">切换版本</span>
-              <button id="editName" title="编辑片段名称" aria-label="编辑片段名称"></button>
-              <button class="end" id="closeVersions" aria-label="关闭版本列表"></button>
-            </div>
-            <div class="find line" id="nameLine" hidden>
               <input
                 id="segmentName"
                 type="text"
                 maxlength="64"
                 placeholder="项目简称＋集-场-段"
                 aria-label="项目简称和集场段编号"
+                autocomplete="off"
+                hidden
               />
-              <button id="saveName">保存</button>
+              <button id="editName"></button>
+              <button id="saveName" hidden></button>
+              <button class="end" id="closeVersions" aria-label="关闭版本列表"></button>
             </div>
             <div id="options" role="group" aria-label="选择视频版本"></div>
           </div>
@@ -1811,6 +1892,7 @@
         <div id="rows"></div>
         <div id="actions" class="line">
           <span class="muted" id="total"></span>
+          <button id="openFolder" hidden></button>
           <button id="sequence" class="end">连播</button>
           <button id="render" class="primary" aria-controls="alert">导出</button>
         </div>
@@ -1832,7 +1914,6 @@
           </div>
           <button id="confirm" class="primary" disabled>选择文件夹</button>
         </div>
-        <div id="output" aria-label="保存位置"></div>
       </div>
     </section>
     <script>
@@ -1866,6 +1947,7 @@
             'spark_cut_timeline',
             'spark_cut_export',
             'spark_cut_status',
+            'spark_cut_reveal',
           ].includes(name)
         )
           return Promise.reject();
@@ -2313,7 +2395,7 @@
         method: 'ui/initialize',
         params: {
           protocolVersion: '2026-01-26',
-          appInfo: { name: 'sparkprogram-player', version: '11.0.0' },
+          appInfo: { name: 'sparkprogram-player', version: '12.0.0' },
           appCapabilities: {},
         },
       });

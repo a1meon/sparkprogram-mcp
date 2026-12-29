@@ -40,7 +40,7 @@ test('desktop action accepts only task/session data, not a URL, and requires a v
     },
   });
   assert.equal(calls.length, 1);
-  assert.equal(calls[0][0], link);
+  assert.equal(await calls[0][0], link);
   assert.equal(calls[0][1].start, 2);
   assert.deepEqual(result, { opened: true });
 });
@@ -109,3 +109,44 @@ if (process.platform === 'win32')
     });
     assert.equal(output.trim(), 'ready');
   });
+
+test('the waiting screen starts before the link is verified, and closing it is not an error', async () => {
+  const start = (reply) => {
+    const state = { spawned: false, sent: '', killed: false };
+    state.spawn = () => {
+      state.spawned = true;
+      const child = Object.assign(new EventEmitter(), {
+        stdout: new PassThrough(),
+        stdin: new PassThrough(),
+        kill() {
+          state.killed = true;
+        },
+      });
+      child.stdin.on('data', (s) => (state.sent += s));
+      if (reply) child.stdout.write(reply);
+      else child.stdin.on('end', () => child.stdout.write('ready\n'));
+      return child;
+    };
+    return state;
+  };
+  let resolve;
+  const late = start();
+  const shown = openFullscreen(new Promise((r) => (resolve = r)), input, { command: ['x', []], spawn: late.spawn });
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(late.spawned, true);
+  assert.equal(late.sent, '');
+  resolve(link);
+  assert.deepEqual(await shown, { cancelled: false });
+  assert.equal(JSON.parse(late.sent).url, link);
+  const failed = start();
+  await assert.rejects(
+    openFullscreen(Promise.reject(Error('任务不可用')), input, { command: ['x', []], spawn: failed.spawn }),
+    /任务不可用/,
+  );
+  assert.equal(failed.killed, true);
+  assert.equal(failed.sent, '');
+  const closed = start('closed\n');
+  assert.deepEqual(await openFullscreen(new Promise(() => {}), input, { command: ['x', []], spawn: closed.spawn }), {
+    cancelled: true,
+  });
+});
