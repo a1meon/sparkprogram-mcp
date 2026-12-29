@@ -30,7 +30,7 @@ export function objectKey(source, bucket, region) {
   return key;
 }
 async function storage(api) {
-  const s = await api.get('/sys/v1/oss/sts');
+  const [s, { default: OSS }] = await Promise.all([api.get('/sys/v1/oss/sts'), import('ali-oss')]);
   const bucket = s.Bucket || 'xh-sparkprogram',
     region = s.Region || 'oss-cn-hangzhou';
   check(
@@ -41,7 +41,6 @@ async function storage(api) {
       s.SecurityToken,
     '存储授权不可用。',
   );
-  const { default: OSS } = await import('ali-oss');
   const store = new OSS({
     bucket,
     region,
@@ -54,12 +53,13 @@ async function storage(api) {
   });
   return { store, bucket, region };
 }
-export async function upload(api, files) {
+export async function upload(api, files, connect = storage) {
   if (!files.length) return [];
-  const { store } = await storage(api);
+  const { store } = await connect(api);
   const { spaceId, uid } = api.session;
   const result = [];
-  for (const file of files) {
+  const small = (file) => file.bytes < 5 * 1024 * 1024;
+  const send = async (file) => {
     const kind = kinds[file.kind];
     const key = [
       'users',
@@ -68,15 +68,31 @@ export async function upload(api, files) {
       kind,
       randomUUID() + extname(file.path).toLowerCase(),
     ].join('/');
-    try {
-      if (file.bytes < 5 * 1024 * 1024) await store.put(key, file.path);
-      else await store.multipartUpload(key, file.path, { parallel: 3, partSize: 2 * 1024 * 1024 });
-    } catch {
+    if (small(file)) await store.put(key, file.path);
+    else await store.multipartUpload(key, file.path, { parallel: 3, partSize: 2 * 1024 * 1024 });
+    return { kind, url: key };
+  };
+  for (let start = 0; start < files.length;) {
+    // Multipart already uses three sockets. Small objects share that budget.
+    let end = start + 1;
+    if (small(files[start])) while (end < files.length && end - start < 3 && small(files[end])) end++;
+    const batch = files.slice(start, end);
+    const settled = await Promise.allSettled(batch.map(send));
+    const failed = [];
+    for (const [i, item] of settled.entries()) {
+      if (item.status === 'fulfilled') result.push(item.value);
+      else failed.push(batch[i].label);
+    }
+    if (failed.length) {
       throw new Error(
-        '素材 ' + file.label + ' 上传未确认，已成功 ' + result.length + ' 个，未提交生成。不要自动重传。',
+        '素材 ' +
+          failed.join('、') +
+          ' 上传未确认，已成功 ' +
+          result.length +
+          ' 个，未提交生成。不要自动重传。',
       );
     }
-    result.push({ kind, url: key });
+    start = end;
   }
   return result;
 }

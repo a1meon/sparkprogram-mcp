@@ -21,8 +21,8 @@ const nodeSummary = (n) => ({
       : 'unknown',
 });
 export async function canvas(api, args) {
-  const project = await findProject(api, args.project);
-  const tag = binding(await tree(api), project, args.tag);
+  const [project, tags] = await Promise.all([findProject(api, args.project), tree(api)]);
+  const tag = binding(tags, project, args.tag);
   const boards = rows(await api.get(projects + '/' + id(project.id) + '/canvases'));
   const selection = args.board
     ? unique(boards, (x) => x.name === args.board, '分画布')

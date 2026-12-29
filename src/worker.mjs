@@ -34,13 +34,8 @@ const worker = createServer((conn) => {
       const { client, tool, input, access } = JSON.parse(buffer);
       check(!system.windows || access === expectedAccess, '本机客户端认证失败。');
       check(typeof client === 'string' && client.length === 36, '无效的客户端标识。');
-      const handle = async () => {
-        if (conn.destroyed) return;
-        const result = await runtime.call(client, tool, input);
-        conn.end(JSON.stringify({ result }) + '\n');
-      };
-      // Receipts only wait on in-memory state. Serializing them would block the download.
-      await (tool === 'spark_delivery' ? handle() : enqueue(handle));
+      const result = await runtime.call(client, tool, input, () => conn.destroyed);
+      if (!conn.destroyed) conn.end(JSON.stringify({ result }) + '\n');
     } catch (e) {
       conn.end(JSON.stringify({ error: safeError(e) }) + '\n');
     } finally {

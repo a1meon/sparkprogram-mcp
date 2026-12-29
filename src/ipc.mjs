@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { system, workerEnvironment, ipcAddress, requirePlatform } from './platform.mjs';
 import { fileURLToPath } from 'node:url';
 import { lstat, mkdir, writeFile, readFile } from 'node:fs/promises';
-import { check, sleep } from './domain.mjs';
+import { check, sleep, directTools } from './domain.mjs';
 
 export const dir = system.dir;
 export const socket = ipcAddress(system);
@@ -112,7 +112,7 @@ export async function callWorker(data) {
     if (!unavailable(e)) throw e;
   }
   check(
-    data.tool === 'spark_open',
+    data.tool === 'spark_open' || directTools.has(data.tool),
     '请先调用 spark_open 连接 SparkAI。若刚提交过任务，请先查询原记录，勿重复提交。',
   );
   const worker = spawn(process.execPath, [fileURLToPath(new URL('./worker.mjs', import.meta.url))], {
@@ -128,7 +128,7 @@ export async function callWorker(data) {
   });
   worker.unref();
   for (let i = 0; i < 45; i++) {
-    await sleep(120);
+    await sleep(Math.min(25 * (i + 1), 130));
     if (startError) throw new Error('启动本机进程失败 ' + startError.code);
     try {
       return await request(data);

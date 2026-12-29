@@ -20,7 +20,7 @@ import {
 } from './api-history.mjs';
 import { models, selectVideo, modelChoices, validateMedia, videoRequest } from './api-models.mjs';
 import { kinds, upload, saveMedia } from './api-media.mjs';
-import { previewTask } from './playback.mjs';
+import { previewTask, taskPlayback } from './playback.mjs';
 import {
   canvas,
   canvasAction,
@@ -46,7 +46,8 @@ export class ApiRuntime {
       const items = await conversationsList(this.api);
       const match = items.find((r) => id(r.id) === this.current) ?? items[0];
       this.current = match ? id(match.id) : undefined;
-      session = match?.title;
+      this.currentTitle = match?.title;
+      session = this.currentTitle;
     } else if (area === 'canvas') await canvasAction(this.api, 'spark_canvas_projects', {});
     else await listAssets(this.api, this.keys, { offset: 0, limit: 1 });
     return { area, session, ready: true, mode: 'api', browserRequired: false };
@@ -61,14 +62,15 @@ export class ApiRuntime {
     check(current, '没有选定会话，请列出会话或新建已打标签的会话。');
     if (this.current) check(id(current.id) === this.current, '请先用 spark_switch_session 切换到指定会话。');
     this.current = id(current.id);
+    this.currentTitle = current.title;
     return current;
   }
   async bind(tool, a) {
-    const api = this.api,
-      tags = await tree(api);
-    if (tool === 'spark_tags') return tagChoices(tags, a.primary);
+    const api = this.api;
+    if (tool === 'spark_tags') return tagChoices(await tree(api), a.primary);
     if (tool === 'spark_new_session') {
       check(!this.draft, '请先处理本连接中未提交的草稿。');
+      const tags = await tree(api);
       const tagId = selectTag(tags, a.tag);
       const result = await api.post(conversations, { title: a.title, tagIds: [tagId], isPinned: false });
       this.current = id(result?.id ?? result);
@@ -77,7 +79,7 @@ export class ApiRuntime {
       return { changed: true, title: a.title, tag: binding(tags, await this.session(a.title), a.tag) };
     }
     const read = () => (a.project ? findProject(api, a.project) : this.session());
-    const current = await read();
+    const [current, tags] = await Promise.all([read(), tree(api)]);
     if (tool === 'spark_binding') return binding(tags, current);
     const tagId = selectTag(tags, a.tag),
       key = id(current.id);
@@ -106,9 +108,12 @@ export class ApiRuntime {
     };
   }
   async prepare(a, review = false) {
-    const api = this.api,
-      session = await this.session(a.session);
-    const tags = await tree(api);
+    const api = this.api;
+    const [session, tags, list] = await Promise.all([
+      this.session(a.session),
+      tree(api),
+      review ? null : models(api),
+    ]);
     const tag = binding(tags, session, a.tag);
     const identity = [id(session.id), session.title, selectTag(tags, a.tag), tag];
     this.tickets.invalidate('generate');
@@ -124,7 +129,7 @@ export class ApiRuntime {
     check(!this.draft || a.replace, 'API 草稿已存在，请先核对，确认覆盖后传 replace=true。');
     const build = plan(a.prompt, a.references);
     await validateFiles(build.files);
-    const options = selectVideo(await models(api), a, session.title);
+    const options = selectVideo(list, a, session.title);
     if (options.pending) return options.pending;
     const { m, settings } = options;
     validateMedia(
@@ -156,8 +161,7 @@ export class ApiRuntime {
       this.tickets.verify(item, canvasIdentity(board));
     } else {
       check(this.draft === draft, '草稿已变化。');
-      const current = await this.session(draft.result.session);
-      const tags = await tree(api);
+      const [current, tags] = await Promise.all([this.session(draft.result.session), tree(api)]);
       this.tickets.verify(item, [
         id(current.id),
         current.title,
@@ -248,8 +252,13 @@ export class ApiRuntime {
         const next = unique(list, (s) => s.title === a.name, '会话');
         check(!this.draft || id(next.id) === this.current, '存在尚未提交的草稿，未切换。');
         this.current = id(next.id);
+        this.currentTitle = next.title;
       }
       const active = list.find((s) => id(s.id) === this.current) ?? (!this.current ? list[0] : null);
+      if (active) {
+        this.current = id(active.id);
+        this.currentTitle = active.title;
+      }
       return { current: active?.title, names: list.map((s) => s.title) };
     }
     if (tool === 'spark_controls') {
@@ -266,14 +275,15 @@ export class ApiRuntime {
       return draft.pending ?? this.issue(draft, 'canvas', a.tag);
     }
     if (tool === 'spark_submit') return this.submit(a);
-    if (tool === 'spark_tasks') return history(api, await this.session(), a);
-    if (tool === 'spark_download' || tool === 'spark_task') {
-      const current = await this.session();
-      const raw = await taskDetail(api, current, a.preview ? { ...a, refresh: true } : a);
+    if (['spark_tasks', 'spark_download', 'spark_task'].includes(tool)) {
+      // The detail endpoint validates the selected ID and returns the live title.
+      const current = this.current ? { id: this.current, title: this.currentTitle } : await this.session();
+      if (tool === 'spark_tasks') return history(api, current, a);
+      const raw = await taskDetail(api, current, a, a.preview ? taskPlayback : videoSource);
       const row = taskRow(raw);
       if (a.preview && row.state === 'ready')
-        return { session: current.title, ...(await previewTask(api, raw)) };
-      if (tool === 'spark_task') return { session: current.title, ...row };
+        return { session: raw.sessionTitle, ...(await previewTask(api, raw)) };
+      if (tool === 'spark_task') return { session: raw.sessionTitle, ...row };
       check(row.canDownload, '当前任务尚不能下载。');
       return this.media.save(api, videoSource(raw), 'task-' + a.id);
     }

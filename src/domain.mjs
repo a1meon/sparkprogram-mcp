@@ -5,6 +5,24 @@ import { realpath, stat, open } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
 export const home = 'https://ai.sparkprogram.cn';
+// No implicit switch away from a browser connection. Submissions, changes
+// to existing resources and downloads still require an established context.
+export const directTools = new Set([
+  'spark_controls',
+  'spark_tags',
+  'spark_binding',
+  'spark_new_session',
+  'spark_sessions',
+  'spark_switch_session',
+  'spark_tasks',
+  'spark_task',
+  'spark_assets',
+  'spark_canvas_projects',
+  'spark_canvas_open',
+  'spark_canvas_graph',
+  'spark_canvas_node',
+  'spark_prepare',
+]);
 export const projectDir = fileURLToPath(new URL('../', import.meta.url));
 export const inbox = join(projectDir, 'inbox');
 export const downloadDir = system.download;

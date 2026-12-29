@@ -10,8 +10,54 @@ import { selectVideo, videoRequest, models } from '../src/api-models.mjs';
 import { tools } from '../src/tools.mjs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createRequire } from 'node:module';
 
 const credentials = { token: 'test-only', uid: '123', spaceId: '42' };
+
+test('the default API path does not initialize browser automation', () => {
+  const require = createRequire(import.meta.url);
+  assert.equal(
+    Object.keys(require.cache).some((p) => p.includes('playwright-core')),
+    false,
+  );
+});
+
+test('logged-in model query can start directly without first listing unrelated conversations', async (t) => {
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    requests.push([options.method, url.pathname]);
+    const result = url.pathname.endsWith('seedance-model-list')
+      ? [{ endpointId: 'a', modelType: 1, modelTypeLabel: 'test' }]
+      : [];
+    return Response.json({ status: 200, result });
+  });
+  const runtime = new Runtime(undefined, undefined, async () => credentials);
+  const data = await runtime.call('test', 'spark_controls', {});
+  assert.deepEqual(data.choices.model, ['test']);
+  assert.equal(requests.length, 2);
+  assert.ok(requests.every(([method, path]) => method === 'GET' && !path.includes('conversation')));
+});
+
+test('a new session can connect directly but still validates the exact label before and after creation', async (t) => {
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    const route = opts.method + ' ' + url.pathname;
+    calls.push(route);
+    let result;
+    if (route === 'GET ' + conv + '-tag/enabled-list')
+      result = [{ id: '11', name: tag.primary, children: [{ id: '12', name: tag.secondary }] }];
+    if (route === 'POST ' + conv) {
+      assert.deepEqual(JSON.parse(opts.body).tagIds, ['12']);
+      result = '77';
+    }
+    if (route === 'GET ' + conv + '/page') result = [{ id: '77', title: '样片', tags: [{ id: '12' }] }];
+    return Response.json({ status: 200, result });
+  });
+  const runtime = new Runtime(undefined, undefined, async () => credentials);
+  const res = await runtime.call('test', 'spark_new_session', { title: '样片', tag });
+  assert.equal(res.tag.secondary, tag.secondary);
+  assert.deepEqual(calls, ['GET ' + conv + '-tag/enabled-list', 'POST ' + conv, 'GET ' + conv + '/page']);
+});
 const tag = { primary: '合成项目', secondary: '第二集' };
 const video = { model: '离线模型', capability: '全能参考', duration: 6, ratio: '16:9', resolution: '720p' };
 const board = { project: '画布项目', board: '分镜' };
@@ -412,6 +458,98 @@ test('missing capability requires a choice even when a model has only one option
   const result = selectVideo(list, { model: list.find((item) => item.draft).label });
   assert.deepEqual(result.pending.questions[0].options, ['全能参考']);
   assert.equal(result.pending.questions[0].key, 'capability');
+  assert.deepEqual(
+    result.pending.questions.map((q) => q.key),
+    ['capability', 'resolution', 'ratio', 'duration'],
+  );
+});
+
+test('preparation overlaps independent reads, but submit checks fresh labels again', async () => {
+  const { run, http, state } = offline();
+  const load = http.get;
+  let active = 0,
+    peak = 0;
+  http.get = async (...args) => {
+    peak = Math.max(peak, ++active);
+    await new Promise((resolve) => setImmediate(resolve));
+    active--;
+    return load(...args);
+  };
+  const prepared = await run('spark_prepare', { tag, ...video, prompt: '海岸' });
+  assert.equal(peak, 4);
+  state.sessions[0].tags = [{ id: '13' }];
+  await assert.rejects(run('spark_submit', { ticket: prepared.ticket, confirmSpend: true, tag }), /标签/);
+  assert.ok(state.calls.every((c) => c.method === 'GET'));
+});
+
+test('current conversation history supplies a fresh player in one read, explicit refresh polls again', async () => {
+  const { api, http, run, state } = offline();
+  await api.open('generate');
+  const get = http.get;
+  const src = signed(receipt.ossVideoObjectKey);
+  state.live = { videoPlayUrl: src + '-updated' };
+  http.get = async (...args) => {
+    const result = await get(...args);
+    if (args[0] === conv + '/1') {
+      result.title = '样片';
+      Object.assign(result.generationTaskPage.records[0], { conversationId: '1', videoPlayUrl: src });
+    }
+    return result;
+  };
+  state.calls = [];
+  const args = { id: taskId, preview: 'online' };
+  assert.equal((await run('spark_task', args))._playback, src);
+  assert.deepEqual(
+    state.calls.map((c) => c.path),
+    [conv + '/1'],
+  );
+  assert.equal((await run('spark_task', { ...args, refresh: true }))._playback, src + '-updated');
+  assert.equal(state.downloads, 0);
+});
+
+test('an expired history URL must be refreshed and a foreign conversation must be rejected', async () => {
+  const { api, http, run, state } = offline();
+  await api.open('generate');
+  const get = http.get;
+  state.live = { videoPlayUrl: signed(receipt.ossVideoObjectKey) };
+  let conversationId = '1';
+  http.get = async (...args) => {
+    const result = await get(...args);
+    if (args[0] === conv + '/1')
+      Object.assign(result.generationTaskPage.records[0], {
+        conversationId,
+        videoPlayUrl: state.live.videoPlayUrl.replace('4102444800', '1'),
+      });
+    return result;
+  };
+  const read = () => run('spark_task', { id: taskId, preview: 'online' });
+  assert.equal((await read())._playback, state.live.videoPlayUrl);
+  conversationId = '9';
+  await assert.rejects(read(), /会话/);
+});
+
+test('a canvas read does not serialize tag and project lookups', async () => {
+  const { http, run } = offline();
+  const get = http.get;
+  let active = 0,
+    peak = 0;
+  http.get = async (...args) => {
+    peak = Math.max(peak, ++active);
+    await new Promise((resolve) => setImmediate(resolve));
+    active--;
+    return get(...args);
+  };
+  assert.equal((await run('spark_canvas_graph', board)).version, 1);
+  assert.equal(peak, 2);
+});
+
+test('listing sessions pins the selected identity for the next direct history query', async () => {
+  const { run, state } = offline();
+  assert.equal((await run('spark_sessions')).current, '样片');
+  state.sessions.unshift({ id: '8', title: '另一会话' });
+  const result = await run('spark_tasks');
+  assert.equal(result.session, '样片');
+  assert.equal(state.calls.length, 2);
 });
 
 test('API canvas image options include quality and count, then save with version check', async () => {

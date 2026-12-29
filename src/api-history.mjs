@@ -88,14 +88,20 @@ export function taskRow(r, includePrompt = true) {
 }
 export async function history(api, session, a) {
   const found = new Map();
+  let title = session.title;
   const pages = (a.scrolls ?? 8) + 1;
   for (let cursor = 1; cursor <= pages; cursor++) {
     const detail = await api.get(conversations + '/' + id(session.id), { cursor, limit: 20 });
     check(id(detail.id) === id(session.id), '会话发生变化。');
+    if (typeof detail.title === 'string') title = detail.title;
     const page = detail.generationTaskPage;
     for (const row of rows(page || [])) {
       const key = id(row.taskId);
       if (a.id && a.id !== key) continue;
+      check(
+        row.conversationId == null || id(row.conversationId) === id(session.id),
+        '任务与当前会话不匹配。',
+      );
       if (a.keyword && !compact((row.promptText ?? '') + ' ' + row.model).includes(compact(a.keyword)))
         continue;
       found.set(key, row);
@@ -106,15 +112,15 @@ export async function history(api, session, a) {
     (a, b) =>
       String(b.taskId).length - String(a.taskId).length || String(b.taskId).localeCompare(String(a.taskId)),
   );
-  if (a.id) return list[0];
-  return { session: session.title, tasks: list.slice(0, a.limit).map((r) => taskRow(r, a.includePrompt)) };
+  if (a.id) return list[0] && { ...list[0], sessionTitle: title };
+  return { session: title, tasks: list.slice(0, a.limit).map((r) => taskRow(r, a.includePrompt)) };
 }
 export async function pollTask(api, taskId, canvas = false) {
   const res = await api.get('/sys/v1/ai/' + (canvas ? 'task/' : 'video-generation/task/') + id(taskId));
   check(res && (!res.taskId || id(res.taskId) === taskId), '任务 ID 不匹配。');
   return { ...res, taskId };
 }
-export async function taskDetail(api, session, args) {
+export async function taskDetail(api, session, args, usable = videoSource) {
   const start = Date.now();
   const original = await history(api, session, args);
   check(original, '在当前会话查找范围内没有匹配任务。请确认会话或增大 scrolls。');
@@ -123,15 +129,25 @@ export async function taskDetail(api, session, args) {
     const state = taskState(row.status);
     if (
       !args.refresh &&
-      ((state === 'ready' && videoSource(row)) || ['expired', 'failed', 'cancelled'].includes(state))
+      ((state === 'ready' && usable(row)) || ['expired', 'failed', 'cancelled'].includes(state))
     )
       break;
     const fresh = await pollTask(api, args.id);
-    row = { ...original, ...fresh, promptText: original.promptText, materialsJson: original.materialsJson };
+    check(
+      fresh.conversationId == null || id(fresh.conversationId) === id(session.id),
+      '任务与当前会话不匹配。',
+    );
+    row = {
+      ...original,
+      ...fresh,
+      sessionTitle: original.sessionTitle,
+      promptText: original.promptText,
+      materialsJson: original.materialsJson,
+    };
     if (['ready', 'expired', 'failed', 'cancelled'].includes(taskState(row.status))) break;
     const remaining = args.waitSeconds * 1000 - (Date.now() - start);
     if (!(remaining > 0)) break;
-    await sleep(Math.min(remaining, 4000));
+    await sleep(Math.min(remaining, 1000));
   } while (true);
   return row;
 }

@@ -129,13 +129,30 @@ test('terminal states, superseded canvas nodes and expired waits do not retry or
   assert.equal(await firstDelivery(unknown, () => assert.fail()), unknown);
 });
 
-test('first wait can return a completed video in the submission response', async () => {
+test('the submission receipt is available while the first poll is still pending', async () => {
+  const queue = new Deliveries((fn) => fn());
+  const job = queue.start('A', async () => ({ state: 'running' }), 'target');
+  const result = firstDelivery({ submission: 'observed', id: '123', ...job }, (args) =>
+    queue.read('A', args),
+  );
+  try {
+    const receipt = await Promise.race([result, new Promise((resolve) => setImmediate(() => resolve(null)))]);
+    assert.equal(receipt?.id, '123');
+    assert.equal(receipt.done, false);
+    assert.equal(queue.pending, true);
+  } finally {
+    queue.supersede('target');
+  }
+});
+
+test('an already completed video can still return in the submission response', async () => {
   const q = new Deliveries((fn) => fn(), { interval: 3 });
   const receipt = q.start('A', async () => ({
     state: 'saved',
     path: join(tmpdir(), '临时 视频.mp4'),
     bytes: 123,
   }));
+  await q.read('A', { deliveryId: receipt.deliveryId, waitSeconds: 1 });
   const ready = await firstDelivery({ submission: 'observed', id: '1', ...receipt }, (input) =>
     q.read('A', input),
   );

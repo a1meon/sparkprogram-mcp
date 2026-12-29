@@ -1,5 +1,5 @@
 import { Session } from './ui.mjs';
-import { Tickets, check, hash } from './domain.mjs';
+import { Tickets, check, hash, directTools } from './domain.mjs';
 import { inspectTags, requireTag, saveTags, tagChoices } from './tags.mjs';
 import { sessions, scan, task, taskDownload, collectVideo, assets, asset } from './history.mjs';
 import { listControls, prepare, review, send } from './generate.mjs';
@@ -22,10 +22,36 @@ export class Runtime {
     this.session = session;
     this.read = read;
     this.clients = new Map();
+    this.pending = new Map();
+    this.enqueue = enqueue;
     this.tickets = new Tickets();
     this.deliveries = new Deliveries(enqueue);
   }
-  async call(client, tool, input) {
+  async call(client, tool, input, disconnected) {
+    const execute = () => (disconnected?.() ? undefined : this.#execute(client, tool, input));
+    if (tool === 'spark_delivery' || tool === 'spark_health') return execute();
+    // Protect draft and session changes within one connection. Reserve the
+    // shared queue for Chrome, submissions and versioned canvas mutations.
+    const previous = this.pending.get(client) ?? Promise.resolve();
+    const current = previous.then(() => {
+      const browser =
+        tool === 'spark_open' ? input?.mode === 'browser' : this.clients.get(client)?.mode === 'browser';
+      const exclusive =
+        browser ||
+        tool === 'spark_submit' ||
+        (tool === 'spark_bind' && input?.project) ||
+        ['spark_canvas_prepare', 'spark_canvas_connect', 'spark_canvas_add_node'].includes(tool);
+      return exclusive ? this.enqueue(execute) : execute();
+    });
+    const tail = current.catch(() => {});
+    this.pending.set(client, tail);
+    try {
+      return await current;
+    } finally {
+      if (this.pending.get(client) === tail) this.pending.delete(client);
+    }
+  }
+  async #execute(client, tool, input) {
     check(Object.hasOwn(tools, tool), '未知操作。');
     const a = tools[tool].schema.parse(input);
     if (a.tag) requireTag(a.tag);
@@ -36,7 +62,8 @@ export class Runtime {
       list = () => session.page('canvas');
     const active = this.clients.get(client);
     if (tool === 'spark_health') return { ...(await session.status()), mode: active?.mode ?? null };
-    if (tool === 'spark_open') {
+    const direct = !active && session instanceof Session && directTools.has(tool);
+    if (tool === 'spark_open' || direct) {
       if (a.mode === 'browser') {
         this.clients.set(client, { mode: 'browser' });
         return { ...(await session.open(a.area)), mode: 'browser' };
@@ -44,6 +71,7 @@ export class Runtime {
       const credentials = await this.read();
       if (!credentials) {
         this.clients.delete(client);
+        check(!direct, '请先调用 spark_open 连接 SparkAI。' + signIn);
         return { area: a.area, mode: 'api', ready: false, loginRequired: true, message: signIn };
       }
       const runtime =
@@ -52,6 +80,7 @@ export class Runtime {
           : new ApiRuntime(client, new SparkHTTP(credentials, fetch, this.read), this.deliveries);
       runtime.mode = 'api';
       this.clients.set(client, runtime);
+      if (direct) return { ...(await runtime.call(tool, a)), mode: 'api' };
       return runtime.open(a.area);
     }
     if (tool === 'spark_delivery') return this.deliveries.read(client, a);

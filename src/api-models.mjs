@@ -65,7 +65,15 @@ export function modelChoices(list, model) {
 export function selectVideo(list, a, session) {
   if (!a.model) return { pending: askParameters({ model: list.map((m) => m.label) }, a, session) };
   const { m, choices } = modelChoices(list, a.model);
-  if (!a.capability) return { pending: askParameters({ capability: choices.capability }, a, session) };
+  if (!a.capability) {
+    // Editing and extending use different fields. For reference-only models
+    // ask for all missing options together, including the capability itself.
+    const fields =
+      choices.capability.length === 1 && choices.capability[0] === '全能参考'
+        ? choices
+        : { capability: choices.capability };
+    return { pending: askParameters(fields, a, session) };
+  }
   const capability = a.capability;
   check(m.capability.includes(capability), '模型不支持所选能力。');
   delete choices.capability;

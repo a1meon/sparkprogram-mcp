@@ -43,16 +43,23 @@ export function noPlayback() {
   };
 }
 
+export function taskPlayback(row, canvasKey) {
+  return playback(
+    row.videoPlayUrl || row.result?.url,
+    row.ossVideoObjectKey,
+    row.videoOssObjectKey,
+    canvasKey,
+  );
+}
+
 export async function previewTask(api, task, canvasKey) {
-  const resolve = (row) =>
-    playback(row.videoPlayUrl || row.result?.url, row.ossVideoObjectKey, row.videoOssObjectKey, canvasKey);
-  let ready = resolve(task);
+  let ready = taskPlayback(task, canvasKey);
   // Canvas status sometimes returns only a key. Request the original video
   // task's playback URL once and require it to refer to that same result.
   if (!ready && canvasKey && task.taskId) {
     try {
       const original = await pollTask(api, task.taskId);
-      if (taskState(original.status) === 'ready') ready = resolve(original);
+      if (taskState(original.status) === 'ready') ready = taskPlayback(original, canvasKey);
     } catch {
       // A missing optional preview must not lose a successful submission receipt.
     }

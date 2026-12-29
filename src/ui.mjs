@@ -1,6 +1,5 @@
 import { requireChrome } from './platform.mjs';
 import { constants } from 'node:fs';
-import { chromium } from 'playwright-core';
 import { join, extname } from 'node:path';
 import { mkdir, stat, link, unlink, copyFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
@@ -185,6 +184,7 @@ export class Session {
   }
   async launch({ headless = false } = {}) {
     if (this.context) return this.context;
+    const { chromium } = await import('playwright-core');
     const ctx = await chromium.launchPersistentContext(userDir, {
       executablePath: requireChrome(),
       headless,

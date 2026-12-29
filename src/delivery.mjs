@@ -21,7 +21,7 @@ export class Deliveries {
     this.lifetime = lifetime;
   }
   start(client, probe, key, { api = false, independent = false } = {}) {
-    const interval = this.interval ?? (api ? 2000 : 10000);
+    const started = Date.now();
     const run = independent ? (fn) => fn() : this.enqueue;
     const deliveryId = randomUUID();
     const job = {
@@ -62,6 +62,10 @@ export class Deliveries {
           this.finish(job, result);
         } else {
           job.state = result.state;
+          // Keep queues inexpensive. During active generation, shorten the
+          // gap until the next status check. Never overlap two polls.
+          const running = job.state === 'running' && Date.now() - started < 120000;
+          const interval = this.interval ?? (api ? (running ? 1000 : 2000) : 4000);
           job.timer = setTimeout(tick, interval);
           job.timer.unref();
         }
@@ -70,7 +74,7 @@ export class Deliveries {
         this.finish(job, { state: 'stopped', message: safeError(err) });
       }
     };
-    job.timer = setTimeout(tick, Math.min(1500, interval));
+    job.timer = setTimeout(tick, Math.min(api ? 750 : 1500, this.interval ?? Infinity));
     job.timer.unref();
     return { deliveryId, done: false, next };
   }
@@ -118,10 +122,10 @@ export class Deliveries {
 
 export async function firstDelivery(submission, read) {
   if (!submission.deliveryId || submission.submission !== 'observed') return submission;
-  // Keep a short first wait inside the original call. Never lose the successful
-  // submission receipt if the following, read-only request is interrupted.
+  // Only inspect an already available result. The background observer is
+  // running; waiting for rendering belongs to spark_delivery, not submit.
   try {
-    const status = await read({ deliveryId: submission.deliveryId, waitSeconds: 12 });
+    const status = await read({ deliveryId: submission.deliveryId, waitSeconds: 0 });
     return { ...submission, ...status, next: status.next ?? '回传已停止，请核对原任务，禁止重新提交。' };
   } catch {
     return submission;
