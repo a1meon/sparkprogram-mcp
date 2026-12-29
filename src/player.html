@@ -321,7 +321,7 @@
       #deck .rail {
         display: flex;
         align-items: center;
-        gap: 10px;
+        gap: 8px;
       }
       #deck input[type='range'] {
         appearance: none;
@@ -364,7 +364,6 @@
       }
       #deck #trim {
         font-size: 12px;
-        padding-right: 32px;
         outline: 0;
       }
       #deck #trim .line {
@@ -372,7 +371,10 @@
         gap: 3px;
       }
       #deck #trim .line:first-child {
-        min-height: 33px;
+        min-height: 39px;
+      }
+      #deck:not([data-fullscreen]) #trim .line:last-child {
+        padding-right: 32px;
       }
       /* The centre of a 10px native thumb travels from 5px to width - 5px. */
       #deck .ruler {
@@ -489,19 +491,38 @@
         min-width: 39px;
         font-size: 12px;
       }
-      #deck .rail {
-        gap: 6px;
+      #deck .progressStack {
+        flex: 1;
+        min-width: 0;
+      }
+      #deck .timeMeta {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding-inline: 3px;
+        line-height: 15px;
       }
       #deck #spec {
+        display: flex;
+        min-width: 0;
+        flex: 1;
+        align-items: center;
+        justify-content: flex-end;
         font-size: 11px;
-        max-width: 28%;
         white-space: nowrap;
+        color: var(--muted);
+      }
+      #deck #modelName {
+        min-width: 0;
         overflow: hidden;
         text-overflow: ellipsis;
-        color: var(--muted);
-        direction: rtl;
-        text-align: left;
-        unicode-bidi: plaintext;
+      }
+      #deck #resolution {
+        flex: none;
+      }
+      #deck #modelName:not(:empty) + #resolution:not(:empty)::before {
+        content: '·';
+        margin-inline: 5px;
       }
       #deck:not([data-fullscreen]) .edit {
         padding-inline-end: 32px;
@@ -1267,11 +1288,21 @@
         #deck #volume {
           display: none;
         }
-        #deck #spec {
-          max-width: 21%;
-        }
         #deck .rail {
-          gap: 3px;
+          display: grid;
+          grid-template-columns: auto minmax(0, 1fr) repeat(4, auto);
+          gap: 0 3px;
+        }
+        #deck .progressStack {
+          display: contents;
+        }
+        #deck .timeMeta {
+          grid-column: 1 / -1;
+          grid-row: 1;
+          padding-inline: 6px;
+        }
+        #deck #trim .line:first-child {
+          min-height: 47px;
         }
         #deck .edit {
           gap: 3px;
@@ -1292,7 +1323,7 @@
         #deck #cutDuration {
           display: none;
         }
-        #deck #trim {
+        #deck:not([data-fullscreen]) #trim .line:last-child {
           padding-right: 8px;
         }
         #deck .indexLine {
@@ -1309,9 +1340,6 @@
           margin-left: auto;
           border: 0;
         }
-        #deck #spec {
-          display: none;
-        }
         #deck #time {
           min-width: 64px;
           font-size: 11px;
@@ -1321,6 +1349,9 @@
         }
       }
       @media (max-width: 325px) {
+        #deck .rail {
+          grid-template-columns: auto minmax(0, 1fr) repeat(3, auto);
+        }
         #deck #speed,
         #trayCount {
           display: none;
@@ -1457,12 +1488,16 @@
         </div>
         <div class="rail">
           <button id="toggle" aria-label="播放"></button>
-          <span id="time">0:00 / 0:00</span>
-          <div class="ruler">
-            <input id="seek" type="range" aria-label="播放进度" min="0" max="1" step="0.001" value="0" />
-            <div id="seekMarks" class="ticks" aria-hidden="true" hidden></div>
+          <div class="progressStack">
+            <div class="timeMeta">
+              <span id="time">0:00 / 0:00</span>
+              <span id="spec"><span id="modelName"></span><span id="resolution"></span></span>
+            </div>
+            <div class="ruler">
+              <input id="seek" type="range" aria-label="播放进度" min="0" max="1" step="0.001" value="0" />
+              <div id="seekMarks" class="ticks" aria-hidden="true" hidden></div>
+            </div>
           </div>
-          <span id="spec"></span>
           <button id="sound" aria-label="取消静音"></button>
           <input id="volume" type="range" aria-label="音量" min="0" max="1" step="0.01" value="1" />
           <button id="speed" title="切换播放速度" aria-label="切换播放速度">1×</button>
@@ -2110,7 +2145,7 @@
         method: 'ui/initialize',
         params: {
           protocolVersion: '2026-01-26',
-          appInfo: { name: 'sparkprogram-player', version: '8.0.0' },
+          appInfo: { name: 'sparkprogram-player', version: '9.0.0' },
           appCapabilities: {},
         },
       });

@@ -6,7 +6,7 @@ import { mountOpinions } from './opinions.mjs';
 import { mountDesk } from './desk.mjs';
 
 // Use a fresh URI so clients don't reuse a cached, non-interactive receipt.
-const uri = 'ui://sparkprogram/player-v8.html';
+const uri = 'ui://sparkprogram/player-v9.html';
 const mimeType = 'text/html;profile=mcp-app';
 const _meta = { ui: { csp: { resourceDomains: [mediaOrigin] } } };
 export const playerTools = [
@@ -39,6 +39,7 @@ export function registerPlayer(server) {
   // Historical chat cards can request the URI that was advertised at creation.
   const resources = [
     uri,
+    'ui://sparkprogram/player-v8.html',
     'ui://sparkprogram/player-v7.html',
     'ui://sparkprogram/player-v6.html',
     'ui://sparkprogram/player-v5.html',

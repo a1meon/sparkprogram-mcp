@@ -411,6 +411,30 @@ test('version switch shows the target immediately, keeps playback live and clear
   assert.equal(n.full.disabled, false);
   assert.equal(video.paused, true);
 });
+test('time and specifications sit above the seek bar, with a separate, non-shrinking resolution', async () => {
+  const start = {
+    taskId: '42',
+    model: 'Seedance 2.5 样片模式 全能参考',
+    resolution: '1080p',
+    source: 'session',
+  };
+  const { n } = fixture(true, { start, linked: false });
+  await flush();
+  assert.equal(n.modelName.textContent, start.model);
+  assert.equal(n.resolution.textContent, '1080p');
+  assert.match(n.spec.title, /Seedance.*1080p/);
+  const html = playerDocument();
+  assert.match(
+    html,
+    /class="progressStack"[^>]*>[\s\S]*?id="time"[\s\S]*?id="modelName"[\s\S]*?id="resolution"[\s\S]*?id="seek"/,
+  );
+  assert.match(
+    html,
+    /@media \(max-width: 599px\)[\s\S]*?#deck \.timeMeta\s*\{[^}]*grid-column:\s*1\s*\/\s*-1/,
+  );
+  assert.match(html, /#deck #resolution\s*\{[^}]+flex:\s*none/);
+  assert.doesNotMatch(html, /#deck #spec\s*\{[^}]*?(?:max-width:\s*\d+%|display:\s*none)/);
+});
 test('unlabelled clips and model endpoints never expose internal IDs in the controls', async () => {
   const start = { taskId: '9573928743', model: 'ep-123-xyz', source: 'session', resolution: '480p' };
   const { n } = fixture(true, { linked: false, start });
@@ -426,7 +450,9 @@ test('unlabelled clips and model endpoints never expose internal IDs in the cont
       [el.textContent, el.title, el['aria-label'], ...el.children.map((c) => c.textContent)].join(' '),
       /任务|928743|ep-123/,
     );
-  assert.match(n.spec.textContent, /480p/);
+  assert.equal(n.modelName.textContent, '');
+  assert.equal(n.resolution.textContent, '480p');
+  assert.equal(n.spec.title, '480p');
 });
 test('the version menu never opens the tray, changes its state or resizes the film for a new aspect ratio', async () => {
   const { n, newest } = fixture();
@@ -1016,7 +1042,7 @@ test('the actual embedded player compares a shot, saves three decisions, reorder
   n.version.click();
   assert.match(n.options.children[1].title, /SD-B20000/);
   n.version.click();
-  assert.match(n.spec.textContent, /模型一.*720p/);
+  assert.match(n.spec.title, /模型一.*720p/);
   n.numbers.children[1].click();
   assert.equal(video.currentTime, 2);
   n.seek.oninput({ target: { value: 0.5 } });
@@ -1039,7 +1065,9 @@ test('the actual embedded player compares a shot, saves three decisions, reorder
   video.emit('loadeddata');
   await flush();
   assert.equal(video.currentTime, 2);
-  assert.match(n.spec.textContent, /模型二.*480p/);
+  assert.match(n.spec.title, /模型二.*480p/);
+  assert.equal(n.modelName.textContent, '模型二');
+  assert.equal(n.resolution.textContent, '480p');
   n.maybe.click();
   await flush();
   n.numbers.children[2].click();

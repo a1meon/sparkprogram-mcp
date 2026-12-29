@@ -148,6 +148,95 @@ test('take numbers follow the conversation, not tray order, active clip or playb
   );
   assert.doesNotMatch(JSON.stringify(view), /conversationId|promptText|Signature/);
 });
+test('a draft-only parent reconnects one earlier named family, in both directions, without counting the draft', async (t) => {
+  const { api, call, dir } = await fixture(t);
+  const store = new ParagraphStore(dir);
+  const list = (taskId) => call('spark_cut_list', { taskId });
+  async function name(taskId, segmentName) {
+    const { timelineKey: key } = await list(taskId);
+    await call('spark_cut_name', { taskId, key, segmentName });
+  }
+  const label = '示例8-5-1';
+  await name('12', label);
+  const original = await list('12');
+  await call('spark_cut_edit', { taskId: '12', items: [item], revision: original.revision });
+  await store.record(api.session, 'SD-D10000', '16', { conversationId: '8' });
+  await linkTake(store, api.session, 'SD-D10000', '16', 'SD-DRAFT1');
+  const pending = await list('16');
+  assert.equal(pending.takes.length, 1);
+  const laterMark = { ...item, taskId: '16', paragraphId: 'SD-D10000', decision: 'maybe' };
+  await call('spark_cut_edit', { taskId: '16', items: [laterMark], revision: pending.revision });
+  await name('16', label);
+  const snapshot = async () =>
+    Promise.all((await readdir(dir)).sort().map(async (f) => [f, await readFile(join(dir, f), 'utf8')]));
+  const before = await snapshot();
+  for (const id of ['16', '12', '14']) {
+    const view = await list(id);
+    assert.deepEqual(
+      view.takes.map((v) => [v.taskId, v.version]),
+      [
+        ['12', 1],
+        ['13', 2],
+        ['14', 3],
+        ['16', 4],
+      ],
+    );
+    assert.deepEqual(view.items, [item, laterMark]);
+    assert.deepEqual(
+      view.catalog.map((t) => [t.taskId, t.version]),
+      [
+        ['13', 2],
+        ['16', 4],
+      ],
+    );
+    assert.equal(view.takes.at(-1).paragraphId, 'SD-D10000');
+  }
+  assert.deepEqual(await snapshot(), before);
+  await name('16', '示例9-5-1');
+  for (const id of ['12', '16']) {
+    const view = await list(id);
+    assert.equal(view.takes.length, 4);
+    assert.ok(view.takes.every((t) => t.segmentName === '示例9-5-1'));
+  }
+  await store.record(api.session, 'SD-E10000', '17', { conversationId: '8' });
+  await linkTake(store, api.session, 'SD-E10000', '17', 'SD-D10000');
+  for (const id of ['12', '16', '17']) {
+    const view = await list(id);
+    assert.equal(view.takes.at(-1).version, 5);
+    assert.equal(view.takes.at(-1).taskId, '17');
+    assert.deepEqual(view.items, [item, laterMark]);
+  }
+  assert.equal((await list('15')).takes.length, 1);
+});
+test('a name alone, a different scope or ambiguous old families cannot combine selection trays', async (t) => {
+  const { api, call, dir } = await fixture(t);
+  const store = new ParagraphStore(dir);
+  const list = (taskId) => call('spark_cut_list', { taskId });
+  const name = async (taskId, segmentName = '示例8-5-1') =>
+    call('spark_cut_name', { taskId, key: (await list(taskId)).timelineKey, segmentName });
+  await name('12');
+  await name('15');
+  for (const [i, origin] of [
+    ['16', { conversationId: '8' }],
+    ['17', { conversationId: '9' }],
+    ['18', { projectId: '1', canvasId: '2', canvasNodeId: '3' }],
+  ]) {
+    const p = 'SD-P000' + i;
+    await store.record(api.session, p, i, origin);
+    await linkTake(store, api.session, p, i, 'SD-Z000' + i);
+    await name(i);
+    assert.deepEqual(
+      (await list(i)).takes.map((t) => t.taskId),
+      [i],
+    );
+  }
+  assert.equal((await list('12')).takes.length, 3);
+  assert.equal((await list('15')).takes.length, 1);
+  await name('15', '示例8-5-2');
+  assert.equal((await list('16')).takes.length, 4);
+  assert.equal((await list('17')).takes.length, 1);
+  assert.equal((await list('18')).takes.length, 1);
+});
 test('older cards can edit independent tasks without overwriting newer changes', async (t) => {
   const { call } = await fixture(t);
   const { revision } = await call('spark_cut_list');

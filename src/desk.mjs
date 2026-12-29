@@ -282,8 +282,9 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
       meta.resolution ||
       (video.videoWidth && video.videoHeight ? video.videoWidth + ' × ' + video.videoHeight : '');
     const spec = get('spec');
-    spec.textContent = [model, res].filter(Boolean).join('  ·  ');
-    spec.title = spec.textContent;
+    get('modelName').textContent = model || '';
+    get('resolution').textContent = res;
+    spec.title = [model, res].filter(Boolean).join(' · ');
     const menu = get('version');
     const options = menuSources();
     const info = identity(item);

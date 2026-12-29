@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { lstat, readFile, writeFile, rename, unlink } from 'node:fs/promises';
+import { lstat, readdir, readFile, writeFile, rename, unlink } from 'node:fs/promises';
 import { z } from 'zod';
 import { check, hash } from './domain.mjs';
 import { system } from './platform.mjs';
@@ -156,8 +156,17 @@ async function versions(store, session, { links, items }, a, recent) {
   const wanted = idOf(a);
   const order = new Map(links.map((v, i) => [v.taskId, i]));
   const records = new Map();
-  if (wanted) {
-    const family = new Set([wanted]);
+  const compare = (x, y) =>
+    x.createdAt.localeCompare(y.createdAt) || (order.get(x.taskId) ?? -1) - (order.get(y.taskId) ?? -1);
+  function register(group, scopeKey) {
+    group.sort(compare);
+    group.forEach((take, i) => {
+      take.version = i + 1;
+      records.set(take.taskId, { take, group, scopeKey });
+    });
+  }
+  async function collect(first) {
+    const family = new Set([first]);
     for (const p of family) {
       for (const next of tags.get(p) ?? []) family.add(next);
     }
@@ -178,25 +187,56 @@ async function versions(store, session, { links, items }, a, recent) {
         });
       }
     }
-    for (const group of scopes.values()) {
-      group.sort(
-        (x, y) =>
-          x.createdAt.localeCompare(y.createdAt) || (order.get(x.taskId) ?? -1) - (order.get(y.taskId) ?? -1),
-      );
-      group.forEach((take, i) => {
-        take.version = i + 1;
-        records.set(take.taskId, { take, group });
-      });
-    }
+    for (const [scopeKey, group] of scopes) register(group, scopeKey);
   }
-  const active =
+  if (wanted) await collect(wanted);
+  let active =
     records.get(a.taskId) ??
     (!a.taskId && [...records.values()].reverse().find((r) => r.take.paragraphId === a.paragraphId));
   const root = (id) => records.get(id)?.group[0].taskId ?? id;
   const anchor = a.taskId || active?.take.taskId;
+  let nameRoots = anchor ? [root(anchor)] : [];
+  const code = anchor ? await readPrivate(nameFile(store, session, nameRoots[0]), segmentName) : undefined;
+
+  // A director may assign a new ID to a draft that was never submitted.
+  // Bridge only an unambiguous, later orphan with the same explicit segment
+  // name and exact origin. Preserve the original links and receipts on disk.
+  const recorded = new Set(links.map((l) => l.paragraphId));
+  const orphans = new Set(links.filter((l) => l.prior && !recorded.has(l.prior)).map((l) => l.taskId));
+  if (active && code && orphans.size) {
+    const match = await findDraftPair().catch(() => undefined);
+    if (match) {
+      nameRoots = match.map((group) => group[0].taskId);
+      register(match.flat(), active.scopeKey);
+      active = records.get(anchor);
+    }
+  }
+  async function findDraftPair() {
+    const files = new Set(
+      (await readdir(store.dir)).filter((f) => f.startsWith('clip-name-')).map((f) => join(store.dir, f)),
+    );
+    let peer;
+    for (const link of links) {
+      if (link.taskId === nameRoots[0]) continue;
+      const file = nameFile(store, session, link.taskId);
+      if (!files.has(file) || (await readPrivate(file, segmentName)) !== code) continue;
+      if (!records.has(link.taskId)) await collect(link.paragraphId);
+      const other = records.get(link.taskId);
+      if (other?.scopeKey !== active.scopeKey || other.group[0].taskId !== link.taskId) continue;
+      if (peer) return; // Several possible histories. Don't guess which one to join.
+      peer = other.group;
+    }
+    if (!peer) return;
+    const [earlier, later] = [active.group, peer].sort((a, b) => compare(a[0], b[0]));
+    if (
+      !orphans.has(earlier[0].taskId) &&
+      orphans.has(later[0].taskId) &&
+      compare(earlier.at(-1), later[0]) < 0
+    )
+      return [earlier, later];
+  }
   const scope = anchor ? [root(anchor)] : [];
   const accepts = (v) => !!anchor && root(v.taskId) === scope[0];
-  const code = anchor ? await readPrivate(nameFile(store, session, scope[0]), segmentName) : undefined;
   for (const take of active?.group ?? []) take.segmentName = code;
   const catalog = [];
   for (const id of new Set([...items, ...recent].map((v) => v.taskId))) {
@@ -215,15 +255,16 @@ async function versions(store, session, { links, items }, a, recent) {
     const source = [...items, ...recent].find((v) => v.taskId === anchor)?.source;
     catalog.push({ taskId: anchor, segmentName: code, version: 1, source });
   }
-  return { takes: active?.group ?? [], catalog, scope, accepts };
+  return { takes: active?.group ?? [], catalog, scope, accepts, nameRoots };
 }
 export async function saveSegmentName(store, session, id, code, replace = false) {
   const { data } = await read(store, session);
-  const { scope } = await versions(store, session, data, { taskId: id }, []);
-  const file = nameFile(store, session, scope[0]);
-  const old = await readPrivate(file, segmentName);
+  const { nameRoots } = await versions(store, session, data, { taskId: id }, []);
+  const files = nameRoots.map((root) => nameFile(store, session, root));
+  const old = await readPrivate(files[0], segmentName);
   if (!replace && old) return old;
-  await writePrivate(file, segmentName.parse(code));
+  const name = segmentName.parse(code);
+  for (const file of files) await writePrivate(file, name);
   return code;
 }
 export async function loadTake(api, store, a) {
