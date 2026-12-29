@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtemp, open, realpath, rmdir, unlink } from 'node:fs/promises';
+import { mkdir, open, realpath, rmdir, unlink } from 'node:fs/promises';
 import { pipeline } from 'node:stream/promises';
 import { extname, join, win32 } from 'node:path';
 import { playback } from './playback.mjs';
@@ -8,6 +8,7 @@ import { check } from './domain.mjs';
 import { verifyMedia } from './api-media.mjs';
 import { isLocalPath } from './platform.mjs';
 import { clipLabel } from './shot-controls.mjs';
+import { segmentName, takeInput } from './cuts.mjs';
 
 // Only a native, user-confirmed selection can provide the parent directory.
 // Neither a path nor executable code is accepted from the card.
@@ -104,6 +105,24 @@ function fileName(take, link, names) {
   return name;
 }
 
+// The version menu and the export share one segment name across all revisions.
+// Reserve a fresh directory atomically, including when two cards export at once.
+async function exportDirectory(parent, mark, catalog) {
+  const take = catalog.find((v) => v.taskId === mark.taskId);
+  const name = take?.segmentName
+    ? segmentName.parse(take.segmentName)
+    : (takeInput.paragraphId.parse(take?.paragraphId ?? mark.paragraphId) ?? '未命名片段');
+  for (let n = 1; ; n++) {
+    const path = join(parent, n === 1 ? name : name + ' (' + n + ')');
+    try {
+      await mkdir(path, { mode: 0o700 });
+      return path;
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+    }
+  }
+}
+
 // One untouched original per task. The index retains every individual mark,
 // even when continuous playback would skip shots covered by a whole take.
 export async function exportOriginals(
@@ -116,7 +135,7 @@ export async function exportOriginals(
   check(isLocalPath(selected), '请选择本机文件夹。');
   const parent = await realpath(selected);
   check(isLocalPath(parent), '请选择本机文件夹。');
-  const path = await mkdtemp(join(parent, 'SparkAI-'));
+  const path = await exportDirectory(parent, marks[0], catalog);
   const created = [];
   async function create(name, write) {
     const file = join(path, name);

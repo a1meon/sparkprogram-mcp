@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ParagraphStore } from '../src/paragraphs.mjs';
 import { linkTake, cutAction } from '../src/cuts.mjs';
@@ -440,6 +440,7 @@ test('confirmed local export hydrates names and source URLs, isolates the segmen
   release(dir);
   const output = await wait(job);
   assert.equal(output.failed, undefined, output.message);
+  assert.equal(basename(output.path), '示例8-5-1');
   assert.equal(output.files, 1);
   assert.equal(output.entries, 2);
   assert.equal(reads, 1);
@@ -457,6 +458,10 @@ test('confirmed local export hydrates names and source URLs, isolates the segmen
     ['示例8-5-1-2-02', '示例8-5-1-2-整片'],
   );
   assert.doesNotMatch(json, /mock-secret|Signature|SD-C10000/);
+  await call('spark_cut_name', { taskId: '13', key: view.timelineKey, segmentName: '示例9-2-3' });
+  const renamed = await wait(await start(async () => dir));
+  assert.equal(basename(renamed.path), '示例9-2-3');
+  assert.equal(await readFile(join(output.path, '选片索引.json'), 'utf8'), json);
 });
 test('opinion drafts are per take, independent of selection decisions and reject stale replacements', async (t) => {
   const { call } = await fixture(t);

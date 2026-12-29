@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
+import { join } from 'node:path';
 import { mkdtemp, rm, readdir, readFile, writeFile, realpath } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import { exportOriginals, chooseDirectory } from '../src/export.mjs';
@@ -64,7 +64,7 @@ test('one complete source per version, relative index entries for each mark, no 
       },
     });
   const { path, files, entries } = await run();
-  assert.equal(dirname(path), dir);
+  assert.equal(path, join(dir, '示例8-5-1'));
   assert.equal(files, 2);
   assert.equal(entries, 4);
   assert.deepEqual(calls, [
@@ -99,7 +99,43 @@ test('one complete source per version, relative index entries for each mark, no 
   assert.match(csv, /"'=SUM\(2,3\)"/);
   assert.match(csv, /保留""表情""/);
   assert.match(csv, /备选/);
-  assert.notEqual((await run()).path, path);
+  assert.equal((await run()).path, join(dir, '示例8-5-1 (2)'));
+  assert.equal(await readFile(join(path, '选片索引.json'), 'utf8'), json);
+});
+test('concurrent exports use separate numbered directories and leave existing files untouched', async (t) => {
+  const dir = await folder(t);
+  const name = '示例8-5-1';
+  await writeFile(join(dir, name), 'existing');
+  const run = () =>
+    exportOriginals([marks[1]], {
+      catalog: [{ taskId: 'other', segmentName: '其他2-3-4' }, ...catalog],
+      pick: async () => dir,
+      source: (take) => url(take.taskId),
+      read: async () => new Response(bytes),
+    });
+  const results = await Promise.all([run(), run()]);
+  assert.deepEqual(
+    results.map((r) => r.path).sort(),
+    [join(dir, name + ' (2)'), join(dir, name + ' (3)')],
+  );
+  assert.equal(await readFile(join(dir, name), 'utf8'), 'existing');
+});
+test('unnamed clips fall back to a paragraph ID or a safe default inside the chosen folder', async (t) => {
+  const dir = await folder(t);
+  const run = (catalog) =>
+    exportOriginals([base], {
+      catalog,
+      pick: async () => dir,
+      source: (take) => url(take.taskId),
+      read: async () => new Response(bytes),
+    });
+  const byId = await run([{ taskId: '1', paragraphId: 'SD-A00000' }]);
+  assert.equal(byId.path, join(dir, 'SD-A00000'));
+  const unnamed = await run([]);
+  assert.equal(unnamed.path, join(dir, '未命名片段'));
+  await assert.rejects(run([{ taskId: '1', segmentName: '../outside' }]));
+  await assert.rejects(run([{ taskId: '1', paragraphId: '..' }]));
+  assert.deepEqual((await readdir(dir)).sort(), ['SD-A00000', '未命名片段']);
 });
 test('cancel, invalid path or no selection never read a source', async () => {
   const source = () => assert.fail('unexpected source request');
