@@ -67,21 +67,34 @@ test('a host without an embedded player receives no link, page, download or sign
   assert.deepEqual(await readdir(dir), []);
 });
 
-test('the embedded player handles the MCP handshake and assigns only a valid result to its video element', async () => {
+async function playerFixture() {
   const html = await readFile(new URL('../src/player.html', import.meta.url), 'utf8');
+  assert.match(html, /role="status"/);
+  assert.match(html, /正在获取任务状态/);
+  assert.match(html, /prefers-reduced-motion/);
   const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
   const messages = [];
   const parent = { postMessage: (message) => messages.push(message) };
   let onMessage;
+  const listeners = {};
   const video = {
     pause() {},
     load() {},
-    addEventListener() {},
+    hasAttribute(k) {
+      return !!this[k];
+    },
+    addEventListener(name, fn) {
+      listeners[name] = fn;
+    },
     removeAttribute(key) {
       delete this[key];
     },
   };
-  const status = {};
+  const status = {},
+    detail = {},
+    card = { dataset: {} },
+    badge = {};
+  const elements = { video, '#status': status, '#detail': detail, '#card': card, '#badge': badge };
   runInNewContext(script, {
     window: {
       parent,
@@ -91,7 +104,7 @@ test('the embedded player handles the MCP handshake and assigns only a valid res
     },
     document: {
       body: { offsetHeight: 240 },
-      querySelector: (selector) => (selector === 'video' ? video : status),
+      querySelector: (selector) => elements[selector],
     },
     ResizeObserver: class {
       observe() {}
@@ -103,15 +116,83 @@ test('the embedded player handles the MCP handshake and assigns only a valid res
   assert.equal(init.method, 'ui/initialize');
   receive({ id: init.id, result: { protocolVersion: init.params.protocolVersion } });
   assert.equal(messages[1].method, 'ui/notifications/initialized');
+  return { receive, video, status, detail, card, badge, messages, listeners };
+}
+
+test('the embedded player handles the MCP handshake and assigns only a valid result to its video element', async () => {
+  const { receive, video, status, card, listeners } = await playerFixture();
   const result = { method: 'ui/notifications/tool-result', params: toolResponse(ready, { capabilities }) };
   receive(result, {});
   assert.equal(video.src, undefined);
   receive(result);
   assert.equal(video.src, src);
+  assert.equal(card.hidden, false);
+  assert.match(status.textContent, /正在加载视频/);
+  listeners.loadeddata();
+  assert.equal(card.hidden, true);
   receive({ method: 'ui/notifications/tool-result', params: { structuredContent: { done: false } } });
   assert.equal(video.src, undefined);
+  assert.equal(card.hidden, false);
+  listeners.loadeddata();
+  assert.equal(card.hidden, false);
   result.params._meta['sparkprogram/video'] = src.replace(mediaOrigin, 'https://foreign.invalid');
   receive(result);
   assert.equal(video.src, undefined);
   assert.match(status.textContent, /无法播放/);
+});
+
+test('the inline view never leaves a blank receipt, including while awaiting tools and on errors', async () => {
+  const { receive, video, status, card, detail, badge, listeners, messages } = await playerFixture();
+  const show = (structuredContent) =>
+    receive({ method: 'ui/notifications/tool-result', params: { structuredContent } });
+  for (const [args, pattern] of [
+    [{ ticket: 'private' }, /提交/],
+    [{ deliveryId: 'test' }, /等待视频/],
+    [{ id: '1' }, /获取任务状态/],
+  ]) {
+    receive({ method: 'ui/notifications/tool-input', params: { arguments: args } });
+    assert.match(status.textContent, pattern);
+    assert.equal(card.hidden, false);
+  }
+  for (const [state, pattern] of Object.entries({
+    waiting: /已提交/,
+    queued: /排队/,
+    running: /生成中/,
+    preparing_preview: /准备视频预览/,
+    failed: /失败/,
+    cancelled: /取消/,
+    timeout: /超时/,
+    expired: /过期/,
+    saved: /保存/,
+    no_preview: /预览/,
+    ready: /已生成/,
+    stopped: /停止/,
+    multiple: /版本/,
+    not_found: /未找到/,
+  })) {
+    show({ state, paragraphId: 'SD-K7M2QX', updatedAt: '2026-01-02T15:04:05Z' });
+    assert.match(status.textContent, pattern, state);
+    assert.equal(card.hidden, false);
+    assert.equal(badge.textContent, 'SD-K7M2QX');
+    if (state === 'running') {
+      assert.equal(card.dataset.tone, 'busy');
+      assert.equal(card.dataset.receipt, 'true');
+      assert.match(card.title, /更新/);
+    }
+    if (state === 'queued') assert.equal(card.dataset.tone, 'queued');
+    assert.ok(detail.textContent.length);
+    assert.equal(video.src, undefined);
+  }
+  show({ submission: 'unknown', paragraphId: '<bad>' });
+  assert.match(status.textContent, /未确认/);
+  assert.equal(badge.textContent, '');
+  receive({ method: 'ui/notifications/tool-result', params: { isError: true } });
+  assert.match(status.textContent, /未完成/);
+  receive({ method: 'ui/notifications/tool-result', params: toolResponse(ready, { capabilities }) });
+  listeners.loadeddata();
+  listeners.error();
+  assert.equal(card.hidden, false);
+  assert.equal(video.src, undefined);
+  assert.match(status.textContent, /无法播放/);
+  assert.ok(!messages.some((m) => m.method === 'tools/call'));
 });

@@ -41,7 +41,7 @@ export class Runtime {
     let active = this.clients.get(client);
     if (tool === 'spark_health') return { mode: active ? 'api' : null };
     if (tool === 'spark_delivery') return this.deliveries.read(client, a);
-    if (tool === 'spark_open' || (!active && directTools.has(tool))) {
+    if (tool === 'spark_open' || tool === 'spark_paragraph' || (!active && directTools.has(tool))) {
       const credentials = await this.read();
       if (!credentials) {
         this.clients.delete(client);

@@ -7,6 +7,12 @@ import { askParameters } from './parameters.mjs';
 import { previewTask } from './playback.mjs';
 
 const canvases = '/sys/v1/canvases/';
+const videoModes = {
+  全能参考: 'reference_image',
+  首尾帧: 'first_last_frame',
+  视频延长: 'video_extend',
+  视频编辑: 'video_edit',
+};
 export const getNode = (data, nodeId) => unique(data.nodes, (n) => n.id === nodeId, '画布节点');
 export const media = (d) => (d.kind === 'image' ? d.results?.[d.mainIndex ?? 0] || d.url : d.result || d.url);
 const nodeSummary = (n) => ({
@@ -108,6 +114,13 @@ function nodeInfo(n, c) {
     prompt: d.prompt ?? d.text ?? '',
     parameters: {
       model: d.model,
+      ...(n.type === 'videoAI'
+        ? {
+            capability: Object.keys(videoModes).find(
+              (key) => videoModes[key] === (d.imageReferenceMode || 'reference_image'),
+            ),
+          }
+        : {}),
       duration: d.duration,
       resolution: d.resolution,
       ratio: d.ratio,
@@ -251,15 +264,16 @@ export async function prepareNode(api, args) {
   let request, settings;
   if (isVideo) {
     check(!args.count && !args.quality, '视频不支持图片参数。');
-    const mode = d.imageReferenceMode || 'reference_image';
-    const capability = {
-      reference_image: '全能参考',
-      first_last_frame: '全能参考',
-      video_extend: '视频延长',
-      video_edit: '视频编辑',
-    }[mode];
-    check(capability, '当前接口暂不支持此画布模式。');
-    const options = selectVideo(await models(api), { ...args, capability });
+    check(
+      !d.imageReferenceMode || Object.values(videoModes).includes(d.imageReferenceMode),
+      '当前接口暂不支持此画布模式。',
+    );
+    const capability = args.capability ?? '全能参考';
+    const mode = videoModes[capability];
+    const options = selectVideo(await models(api), {
+      ...args,
+      capability: mode === 'first_last_frame' ? '全能参考' : capability,
+    });
     if (options.pending) return { pending: options.pending };
     const { m } = options;
     settings = options.settings;
@@ -270,7 +284,12 @@ export async function prepareNode(api, args) {
       refs[1].role = 'last_frame';
     }
     request = videoRequest(m, settings, prompt, refs, scope);
+    settings = { ...settings, capability };
+    for (const [i, ref] of refs.entries()) {
+      if (ref.kind === 'image') d.references[i].role = ref.role ?? 'reference_image';
+    }
     Object.assign(d, {
+      imageReferenceMode: mode,
       model: m.endpoint,
       ratio: settings.ratio,
       duration: settings.duration,
@@ -278,6 +297,10 @@ export async function prepareNode(api, args) {
       draftMode: !!m.draft,
     });
   } else {
+    check(
+      !args.paragraphId && !args.suggestedDuration && !args.capability,
+      '图片节点不支持视频段落、建议时长或参考模式。',
+    );
     const choices = {
       model: ['image2'],
       ratio: ['1:1', '9:16', '16:9', '3:4', '4:3'],
@@ -315,6 +338,7 @@ export async function prepareNode(api, args) {
   );
   const result = {
     ...publicPlan(build),
+    ...(args.paragraphId ? { paragraphId: args.paragraphId } : {}),
     ...updated.summary,
     ...nodeInfo(getNode(updated.data, node.id), updated),
     settings,

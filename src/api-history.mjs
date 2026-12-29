@@ -88,6 +88,11 @@ export function taskRow(r, includePrompt = true) {
 }
 export async function history(api, session, a) {
   const found = new Map();
+  const normalized = (text) =>
+    String(text ?? '')
+      .trim()
+      .replace(/\r\n?/g, '\n');
+  const exact = a.exactPrompt == null ? null : normalized(a.exactPrompt);
   let title = session.title;
   const pages = (a.scrolls ?? 8) + 1;
   for (let cursor = 1; cursor <= pages; cursor++) {
@@ -98,6 +103,7 @@ export async function history(api, session, a) {
     for (const row of rows(page || [])) {
       const key = id(row.taskId);
       if (a.id && a.id !== key) continue;
+      if (exact !== null && normalized(row.promptText) !== exact) continue;
       check(
         row.conversationId == null || id(row.conversationId) === id(session.id),
         '任务与当前会话不匹配。',

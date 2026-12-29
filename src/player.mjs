@@ -4,7 +4,13 @@ import { mediaOrigin, playback, noPlayback } from './playback.mjs';
 const uri = 'ui://sparkprogram/player.html';
 const mimeType = 'text/html;profile=mcp-app';
 const _meta = { ui: { csp: { resourceDomains: [mediaOrigin] } } };
-export const playerTools = ['spark_submit', 'spark_delivery', 'spark_task', 'spark_canvas_node'];
+export const playerTools = [
+  'spark_submit',
+  'spark_delivery',
+  'spark_task',
+  'spark_canvas_node',
+  'spark_paragraph',
+];
 export const playerMeta = { ui: { resourceUri: uri } };
 export const showFirst =
   '只在原对话立即展示。不要先下载、抽帧、转码或分析画面，等用户提出修改意见后再看画面。禁止转发。';

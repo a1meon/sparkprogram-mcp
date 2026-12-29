@@ -15,5 +15,6 @@ inbox/*
 downloads/
 chrome-profile/
 api-session.json*
+paragraph-*.json*
 *.har
 spark-request-shapes*.json

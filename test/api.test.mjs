@@ -9,6 +9,8 @@ import { mediaOrigin } from '../src/playback.mjs';
 import { selectVideo, videoRequest, models } from '../src/api-models.mjs';
 import { tools } from '../src/tools.mjs';
 import { tmpdir } from 'node:os';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { toolResponse } from '../src/delivery.mjs';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 
@@ -131,7 +133,7 @@ test('no login returns the native sign-in instructions, and unsupported modes fa
   }
 });
 
-function offline() {
+function offline(paragraphs) {
   const state = {
     sessions: [{ id: '1', title: '样片', tags: [{ id: '12' }] }],
     project: { ...project },
@@ -251,7 +253,7 @@ function offline() {
     state.downloads++;
     return { path: join(tmpdir(), 'demo.mp4'), bytes: 12 };
   };
-  const api = new ApiRuntime('A', http, q, { upload: async () => [], save });
+  const api = new ApiRuntime('A', http, q, { upload: async () => [], save }, paragraphs);
   const run = async (name, a = {}) => api.call(name, tools[name].schema.parse(a));
   return { api, http, q, state, run };
 }
@@ -330,6 +332,189 @@ test('missing parameters gate, tag recheck and single-use submission prevent dup
   assert.deepEqual(writes[0].body.content, [{ type: 'text', text: '海岸' }]);
 });
 const signed = (key) => mediaOrigin + '/' + key + '?Expires=4102444800&OSSAccessKeyId=example&Signature=mock';
+
+const paragraphId = 'SD-K7M2QX';
+test('a pasted director block separates body, ID and seconds, never consumes shot times or a previous ID', async () => {
+  const text = '镜头1｜海浪拍岸，第4秒灯灭。';
+  const block = [
+    '```text',
+    text,
+    '```',
+    '段落ID：SD-K7M2QX',
+    '承接：SD-AB2345',
+    '参数建议：16:9 · 8 秒（页面设置，不在提示词里）',
+    '交接卡：持续5秒',
+  ].join('\n');
+  const args = { model: video.model, resolution: '720p', tag, prompt: block };
+  for (const canvas of [true, false]) {
+    const { run, state } = offline();
+    const tool = canvas ? 'spark_canvas_prepare' : 'spark_prepare';
+    const input = { ...args, ...(canvas ? { ...board, nodeId: 'n2' } : {}) };
+    const pending = await run(tool, input);
+    assert.deepEqual(
+      pending.questions.map((q) => q.key),
+      ['ratio'],
+    );
+    const draft = await run(tool, { ...input, ratio: '16:9' });
+    assert.equal(draft.paragraphId, paragraphId);
+    assert.equal(draft.prompt, text);
+    assert.equal(draft.settings.duration, 8);
+    assert.doesNotMatch(JSON.stringify(state.calls), /K7M2QX|AB2345|交接卡/);
+  }
+  const { run, state } = offline();
+  await assert.rejects(run('spark_prepare', { ...args, prompt: block + '\n' + block }), /多段/);
+  await assert.rejects(run('spark_prepare', { ...args, paragraphId: 'SD-AB2345' }), /段落 ID/);
+  assert.equal(state.calls.length, 0);
+});
+async function paragraphFixture(t) {
+  const { ParagraphStore } = await import('../src/paragraphs.mjs');
+  const dir = await mkdtemp(join(tmpdir(), 'spark-paragraph-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const store = () => new ParagraphStore(dir);
+  return { dir, store, ...offline(store()) };
+}
+test('paragraph receipts survive a new connection without polluting prompts, reusing URLs or switching sessions', async (t) => {
+  const { run, state, dir, store } = await paragraphFixture(t);
+  const { duration, capability, ...settings } = video;
+  const draft = await run('spark_prepare', {
+    tag,
+    ...settings,
+    prompt: '第4秒灯灭',
+    paragraphId: 'sd-k7m2qx',
+    suggestedDuration: 8,
+  });
+  assert.equal(draft.paragraphId, paragraphId);
+  assert.deepEqual(await readdir(dir), []);
+  const review = await run('spark_review', { tag, session: '样片' });
+  assert.equal(review.paragraphId, paragraphId);
+  const submitted = await run('spark_submit', {
+    ticket: review.ticket,
+    tag,
+    confirmSpend: true,
+    autoDeliver: false,
+  });
+  assert.equal(submitted.paragraphId, paragraphId);
+  assert.equal(submitted.paragraphLinked, true);
+  assert.doesNotMatch(JSON.stringify(state.calls), /K7M2QX|paragraphId|suggestedDuration/i);
+  const files = await readdir(dir);
+  assert.equal(files.length, 1);
+  const saved = await readFile(join(dir, files[0]), 'utf8');
+  assert.ok(saved.includes(taskId));
+  assert.doesNotMatch(saved, /第4秒|test-only|Signature|private|seedance|https:/i);
+  const again = offline(store());
+  again.state.live = { videoPlayUrl: signed(receipt.ossVideoObjectKey) };
+  const args = { paragraphId, preview: 'online' };
+  const result = await again.run('spark_paragraph', args);
+  assert.equal(result.id, taskId);
+  assert.equal(result.state, 'playable');
+  assert.equal(again.state.calls.length, 1);
+  assert.equal(again.api.current, undefined);
+  const output = toolResponse(result, {
+    capabilities: {
+      extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: ['text/html;profile=mcp-app'] } },
+    },
+  });
+  assert.equal(output.structuredContent.display, 'inline');
+  assert.doesNotMatch(JSON.stringify(output.structuredContent), /Signature|private/);
+  assert.equal(again.state.downloads, 0);
+  again.state.live.conversationId = '13';
+  await assert.rejects(again.run('spark_paragraph', args), /不匹配/);
+  for (const diff of [{ uid: '555' }, { spaceId: '555' }]) {
+    again.http.session = { ...credentials, ...diff };
+    assert.equal((await again.run('spark_paragraph', args)).state, 'not_found');
+  }
+});
+
+test('all takes are retained, only a linked task can be played, including a replaced canvas result', async (t) => {
+  const { run, state, http, q, store } = await paragraphFixture(t);
+  const args = {
+    tag,
+    paragraphId,
+    prompt: '潮汐',
+    model: video.model,
+    ratio: '16:9',
+    resolution: '720p',
+    suggestedDuration: 10,
+  };
+  const first = await run('spark_prepare', args);
+  await run('spark_submit', { ticket: first.ticket, tag, confirmSpend: true, autoDeliver: false });
+  const second = await run('spark_canvas_prepare', { ...args, ...board, nodeId: 'n2' });
+  assert.equal(second.paragraphId, paragraphId);
+  assert.doesNotMatch(JSON.stringify(state.page), /K7M2QX|paragraphId|suggestedDuration/);
+  const other = '8888888888888888888';
+  http.post = async () => ({ taskId: other });
+  const before = http.get;
+  http.get = async (path, ...rest) =>
+    path === base + 'task/' + other
+      ? { taskId: other, status: 'succeeded', result: { url: 'private/new.mp4' } }
+      : before(path, ...rest);
+  const submit = await run('spark_submit', { ticket: second.ticket, tag, confirmSpend: true });
+  const progress = await q.read('A', { deliveryId: submit.deliveryId, waitSeconds: 0 });
+  assert.equal(progress.paragraphId, paragraphId);
+  assert.ok(Number.isFinite(Date.parse(progress.updatedAt)));
+  const done = await q.read('A', { deliveryId: submit.deliveryId, waitSeconds: 1 });
+  assert.equal(done.paragraphId, paragraphId);
+  assert.equal(submit.paragraphLinked, true);
+  const again = offline(store());
+  const options = { paragraphId, preview: 'online' };
+  const all = await again.run('spark_paragraph', options);
+  assert.equal(all.state, 'multiple');
+  assert.deepEqual(
+    all.versions.map((v) => v.taskId),
+    [other, taskId],
+  );
+  await assert.rejects(again.run('spark_paragraph', { ...options, taskId: '77' }), /不属于/);
+  assert.equal(again.state.calls.length, 0);
+  again.http.get = async (path) => {
+    assert.ok(path === base + 'task/' + other || path === base + 'video-generation/task/' + other);
+    return path === base + 'task/' + other
+      ? { taskId: other, status: 'succeeded', result: { url: 'private/new.mp4' } }
+      : {
+          taskId: other,
+          status: 'succeeded',
+          ossVideoObjectKey: 'private/new.mp4',
+          videoPlayUrl: signed('private/new.mp4'),
+        };
+  };
+  assert.equal((await again.run('spark_paragraph', { ...options, taskId: other })).state, 'playable');
+  assert.equal((await again.run('spark_paragraph', { ...options, latest: true })).id, other);
+});
+
+test('uncertain submissions create no association, and a local index failure never loses a paid receipt', async (t) => {
+  const { run, state, dir } = await paragraphFixture(t);
+  const generate = async (submit) => {
+    const draft = await submit('spark_prepare', { tag, ...video, paragraphId, prompt: '浪花' });
+    return submit('spark_submit', { ticket: draft.ticket, tag, confirmSpend: true, autoDeliver: false });
+  };
+  state.disconnect = true;
+  assert.equal((await generate(run)).submission, 'unknown');
+  assert.deepEqual(await readdir(dir), []);
+  const broken = offline({
+    record: async () => {
+      throw Error('secret');
+    },
+  });
+  const result = await generate(broken.run);
+  assert.equal(result.id, taskId);
+  assert.equal(result.paragraphLinked, false);
+  assert.equal(result.retry, false);
+  assert.match(result.warning, /段落/);
+  assert.doesNotMatch(result.warning, /secret/);
+  assert.equal(broken.state.calls.filter((c) => c.method === 'POST').length, 1);
+});
+
+test('legacy ledger search uses the full exact prompt only, never silently links a candidate', async (t) => {
+  const { run, state, dir } = await paragraphFixture(t);
+  const lookup = (ledgerPrompt) => run('spark_paragraph', { paragraphId, ledgerPrompt, session: '样片' });
+  assert.equal((await lookup('浪')).state, 'not_found');
+  const found = await lookup('浪花');
+  assert.equal(found.match, 'prompt');
+  assert.equal(found.id, taskId);
+  assert.equal(found.state, 'ready');
+  assert.deepEqual(await readdir(dir), []);
+  assert.ok(state.calls.every((c) => c.method === 'GET'));
+  assert.doesNotMatch(JSON.stringify(state.calls), /浪花/);
+});
 
 test('online by default, bypasses a blocked shared queue and refreshes without download or resubmit', async () => {
   const { run, state, q } = offline();
@@ -467,16 +652,117 @@ test('canvas read-back must preserve settings and references before confirmation
   }
 });
 
-test('missing capability requires a choice even when a model has only one option', async () => {
+test('all models default to reference, and only missing parameters need a choice', async () => {
   const { http } = offline();
   const list = await models(http);
-  const result = selectVideo(list, { model: list.find((item) => item.draft).label });
-  assert.deepEqual(result.pending.questions[0].options, ['全能参考']);
-  assert.equal(result.pending.questions[0].key, 'capability');
-  assert.deepEqual(
-    result.pending.questions.map((q) => q.key),
-    ['capability', 'resolution', 'ratio', 'duration'],
+  for (const { label: model } of list) {
+    const keys = (args) => selectVideo(list, { model, ...args }).pending.questions.map((q) => q.key);
+    assert.deepEqual(keys({}), ['resolution', 'ratio', 'duration']);
+    assert.deepEqual(keys({ suggestedDuration: 8 }), ['resolution', 'ratio']);
+    assert.deepEqual(keys({ suggestedDuration: 31 }), ['resolution', 'ratio', 'duration']);
+    assert.deepEqual(keys({ suggestedDuration: 6.5 }), ['resolution', 'ratio', 'duration']);
+    assert.deepEqual(keys({ prompt: '第5秒灯灭。镜头持续8秒。' }), ['resolution', 'ratio', 'duration']);
+  }
+  const input = { model: video.model, resolution: '720p', suggestedDuration: 8 };
+  const edit = selectVideo(list, { ...input, capability: '视频编辑' }).settings;
+  assert.equal(edit.duration, -1);
+  assert.equal(edit.ratio, 'adaptive');
+  const extend = selectVideo(list, { ...input, capability: '视频延长' }).settings;
+  assert.equal(extend.duration, 8);
+  assert.equal(extend.capability, '视频延长');
+});
+
+test('director duration is preserved through model selection, review and the actual payload', async () => {
+  const { run, state } = offline();
+  const { withSelections } = await import('../src/parameters.mjs');
+  const rounds = [];
+  const server = {
+    getClientCapabilities: () => ({ elicitation: { form: {} } }),
+    elicitInput: async ({ requestedSchema }) => {
+      rounds.push(requestedSchema.required);
+      return {
+        action: 'accept',
+        content: rounds.length === 1 ? { model: video.model } : { resolution: '720p', ratio: '16:9' },
+      };
+    },
+  };
+  const tool = 'spark_prepare';
+  const draft = await withSelections(
+    server,
+    tool,
+    { tag, prompt: '第5秒灯灭', suggestedDuration: 9 },
+    (args) => run(tool, args),
+    { signal: new AbortController().signal },
   );
+  assert.deepEqual(rounds, [['model'], ['resolution', 'ratio']]);
+  assert.deepEqual(draft.settings, { ...video, duration: 9 });
+  assert.ok(!state.calls.some((c) => c.method === 'POST'));
+  const review = await run('spark_review', { tag, session: '样片' });
+  assert.deepEqual(review.settings, draft.settings);
+  await run('spark_submit', { tag, ticket: review.ticket, confirmSpend: true, autoDeliver: false });
+  const { body } = state.calls.find((c) => c.method === 'POST');
+  assert.equal(body.duration, 9);
+  assert.equal(body.suggestedDuration, undefined);
+  assert.equal(body.omni_reference_task_type, undefined);
+  assert.equal(body.content[0].text, '第5秒灯灭');
+});
+
+test('explicit duration wins, invalid suggestions only ask for valid alternatives before writing', async () => {
+  for (const canvas of [false, true]) {
+    const { run, state } = offline();
+    const tool = canvas ? 'spark_canvas_prepare' : 'spark_prepare';
+    const args = {
+      ...(canvas ? { ...board, nodeId: 'n2' } : {}),
+      tag,
+      prompt: '海岸',
+      model: video.model,
+      resolution: '720p',
+      ratio: '16:9',
+    };
+    const result = await run(tool, { ...args, suggestedDuration: 35 });
+    assert.deepEqual(
+      result.questions.map((q) => q.key),
+      ['duration'],
+    );
+    assert.equal(result.questions[0].options.at(-1), 30);
+    assert.ok(state.calls.every((c) => c.method === 'GET'));
+    const draft = await run(tool, { ...args, duration: 5, suggestedDuration: 9 });
+    assert.deepEqual(draft.settings, { ...video, duration: 5 });
+  }
+});
+
+test('canvas defaults to reference even after another mode, and supports explicit special modes', async () => {
+  for (const capability of [undefined, '视频编辑', '视频延长', '首尾帧']) {
+    const { run, state } = offline();
+    const data = state.page.data.nodes[1].data;
+    data.imageReferenceMode = 'video_edit';
+    const frames = capability === '首尾帧';
+    data.references = frames
+      ? [
+          { kind: 'image', url: '1.png' },
+          { kind: 'image', url: '2.png' },
+        ]
+      : [{ kind: 'video', url: '1.mp4' }];
+    const args = {
+      ...board,
+      nodeId: 'n2',
+      tag,
+      prompt: '海岸',
+      model: video.model,
+      resolution: '720p',
+      suggestedDuration: 9,
+      capability,
+    };
+    if (!capability || frames) args.ratio = '16:9';
+    const draft = await run('spark_canvas_prepare', args);
+    assert.equal(draft.settings.capability, capability ?? '全能参考');
+    assert.equal(draft.settings.duration, capability === '视频编辑' ? -1 : 9);
+    assert.equal(
+      state.page.data.nodes[1].data.imageReferenceMode,
+      { 视频编辑: 'video_edit', 视频延长: 'video_extend', 首尾帧: 'first_last_frame' }[capability] ??
+        'reference_image',
+    );
+  }
 });
 
 test('preparation overlaps independent reads, but submit checks fresh labels again', async () => {

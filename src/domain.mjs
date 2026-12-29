@@ -14,6 +14,7 @@ export const directTools = new Set([
   'spark_switch_session',
   'spark_tasks',
   'spark_task',
+  'spark_paragraph',
   'spark_assets',
   'spark_canvas_projects',
   'spark_canvas_open',

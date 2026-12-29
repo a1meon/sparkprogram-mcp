@@ -20,7 +20,7 @@ export class Deliveries {
     this.interval = interval;
     this.lifetime = lifetime;
   }
-  start(client, probe, key, { independent = false } = {}) {
+  start(client, probe, key, { independent = false, paragraphId } = {}) {
     const started = Date.now();
     const run = independent ? (fn) => fn() : this.enqueue;
     const deliveryId = randomUUID();
@@ -29,6 +29,8 @@ export class Deliveries {
       key,
       deliveryId,
       state: 'waiting',
+      paragraphId,
+      updatedAt: new Date(started).toISOString(),
       done: false,
       deadline: Date.now() + this.lifetime,
     };
@@ -62,6 +64,7 @@ export class Deliveries {
           this.finish(job, result);
         } else {
           job.state = result.state;
+          job.updatedAt = new Date().toISOString();
           // Keep queues inexpensive. During active generation, shorten the
           // gap until the next status check. Never overlap two polls.
           const running = job.state === 'running' && Date.now() - started < 120000;
@@ -114,9 +117,10 @@ export class Deliveries {
         clearTimeout(timer);
       }
     }
+    const context = { deliveryId, ...(job.paragraphId ? { paragraphId: job.paragraphId } : {}) };
     return job.done
-      ? { deliveryId, done: true, retry: false, ...job.result }
-      : { deliveryId, done: false, state: job.state, next };
+      ? { ...context, done: true, retry: false, ...job.result }
+      : { ...context, done: false, state: job.state, updatedAt: job.updatedAt, next };
   }
 }
 

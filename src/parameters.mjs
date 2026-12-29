@@ -1,5 +1,38 @@
 import { check } from './domain.mjs';
 
+// A director may hand off one complete fenced response. Only read its footer,
+// never timecodes, dialogue, previous IDs, or numbers inside the prompt.
+export function directorInput(args) {
+  const input = args.prompt.trim();
+  if (!input.startsWith('```')) return args;
+  const block = /^```(?:text)?[ \t]*\r?\n([\s\S]*?)\r?\n```[ \t]*\r?\n([\s\S]+)$/i.exec(input);
+  if (!block) return args;
+  const [, body, footer] = block;
+  const ids = [...footer.matchAll(/^段落\s*ID[ \t]*[：:][ \t]*(SD-[A-Z0-9]{6})[ \t]*\r?$/gim)];
+  if (!ids.length) return args;
+  const lines = footer
+    .split(/\r?\n/)
+    .filter((line) => line.startsWith('参数建议：') || line.startsWith('参数建议:'));
+  check(
+    ids.length === 1 && lines.length <= 1 && !footer.includes('```'),
+    '检测到多段导演输出，请按段落 ID 分别准备，不能合并生成。',
+  );
+  const paragraphId = ids[0][1].toUpperCase();
+  check(!args.paragraphId || args.paragraphId === paragraphId, '段落 ID 与本段导演输出不一致，请核对。');
+  check(body.trim(), '段落提示词不能为空。');
+  const match = lines[0]?.match(
+    /^参数建议[：:]\s*(?:[^·秒\n]+·\s*)?(\d+(?:\.\d+)?)\s*秒\s*(?:[（(].*[）)])?\s*$/,
+  );
+  const seconds = match ? Number(match[1]) : undefined;
+  return {
+    ...args,
+    prompt: body,
+    paragraphId,
+    suggestedDuration:
+      args.suggestedDuration ?? (Number.isFinite(seconds) && seconds > 0 ? seconds : undefined),
+  };
+}
+
 const titles = {
   model: '模型',
   capability: '模型能力',

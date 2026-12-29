@@ -21,6 +21,8 @@ import {
 import { models, selectVideo, modelChoices, validateMedia, videoRequest } from './api-models.mjs';
 import { kinds, upload, saveMedia } from './api-media.mjs';
 import { previewTask, taskPlayback } from './playback.mjs';
+import { ParagraphStore, lookupParagraph } from './paragraphs.mjs';
+import { directorInput } from './parameters.mjs';
 import {
   canvas,
   canvasAction,
@@ -32,11 +34,18 @@ import {
 
 // One state per MCP connection. Only scoped playback URLs can reach the renderer.
 export class ApiRuntime {
-  constructor(client, api, deliveries, media = { upload, save: saveMedia }) {
+  constructor(
+    client,
+    api,
+    deliveries,
+    media = { upload, save: saveMedia },
+    paragraphs = new ParagraphStore(),
+  ) {
     this.client = client;
     this.api = api;
     this.deliveries = deliveries;
     this.media = media;
+    this.paragraphs = paragraphs;
     this.tickets = new Tickets();
     this.keys = new Map();
   }
@@ -141,6 +150,7 @@ export class ApiRuntime {
     const request = videoRequest(m, settings, build.canonical, files, { conversationId: id(session.id) });
     const result = {
       ...publicPlan(build),
+      ...(a.paragraphId ? { paragraphId: a.paragraphId } : {}),
       session: session.title,
       tag,
       settings,
@@ -189,6 +199,17 @@ export class ApiRuntime {
       tag: draft.result.tag,
       session: draft.result.session,
     };
+    // A local write failure must never conceal an accepted generation or cause a second POST.
+    if (draft.result.paragraphId) {
+      result.paragraphId = draft.result.paragraphId;
+      try {
+        await this.paragraphs.record(api.session, result.paragraphId, taskId, draft.request.body);
+        result.paragraphLinked = true;
+      } catch {
+        result.paragraphLinked = false;
+        result.warning = '任务已创建，但本机未能保存段落关联。请保留任务 ID，禁止重新提交。';
+      }
+    }
     let key,
       sync = onCanvas;
     if (onCanvas) {
@@ -199,7 +220,7 @@ export class ApiRuntime {
         await markSubmitted(api, board, draft.args.nodeId, taskId);
       } catch {
         sync = false;
-        result.warning = '任务已创建，但画布写回未确认，请核对原节点，不要重提。';
+        result.warning = (result.warning ?? '') + '任务已创建，但画布写回未确认，请核对原节点，不要重提。';
       }
     } else this.draft = null;
     const deliver = draft.isVideo && a.autoDeliver;
@@ -220,7 +241,7 @@ export class ApiRuntime {
         !task.result?.url &&
         missingUrl++ < 2
       )
-        return { state: 'waiting' };
+        return { state: 'preparing_preview' };
       const preview =
         state === 'ready' && deliver && a.deliveryMode !== 'download'
           ? previewTask(api, task, onCanvas ? task.result?.url : undefined)
@@ -239,11 +260,16 @@ export class ApiRuntime {
       const file = await this.media.save(api, videoSource(task), 'task-' + taskId);
       return { state: 'saved', ...file, warning };
     };
-    const receipt = this.deliveries.start(this.client, poll, key, { independent: !onCanvas });
+    const receipt = this.deliveries.start(this.client, poll, key, {
+      independent: !onCanvas,
+      paragraphId: result.paragraphId,
+    });
     return deliver ? { ...result, ...receipt } : result;
   }
   async call(tool, a) {
     const api = this.api;
+    if (tool === 'spark_prepare' || tool === 'spark_canvas_prepare') a = directorInput(a);
+    if (tool === 'spark_paragraph') return lookupParagraph(api, this.paragraphs, a, this.current);
     if (['spark_tags', 'spark_binding', 'spark_new_session', 'spark_bind'].includes(tool))
       return this.bind(tool, a);
     if (tool === 'spark_sessions' || tool === 'spark_switch_session') {

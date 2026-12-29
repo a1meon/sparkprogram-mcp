@@ -65,16 +65,7 @@ export function modelChoices(list, model) {
 export function selectVideo(list, a, session) {
   if (!a.model) return { pending: askParameters({ model: list.map((m) => m.label) }, a, session) };
   const { m, choices } = modelChoices(list, a.model);
-  if (!a.capability) {
-    // Editing and extending use different fields. For reference-only models
-    // ask for all missing options together, including the capability itself.
-    const fields =
-      choices.capability.length === 1 && choices.capability[0] === '全能参考'
-        ? choices
-        : { capability: choices.capability };
-    return { pending: askParameters(fields, a, session) };
-  }
-  const capability = a.capability;
+  const capability = a.capability ?? '全能参考';
   check(m.capability.includes(capability), '模型不支持所选能力。');
   delete choices.capability;
   const edit = capability === '视频编辑',
@@ -85,13 +76,26 @@ export function selectVideo(list, a, session) {
     !((edit || extend) && a.ratio) && !(edit && a.duration),
     '编辑和延长模式使用自适应比例，编辑时长由原片决定，请勿指定冲突的参数。',
   );
-  const pending = askParameters(choices, a, session);
-  if (pending) return { pending };
+  const suggested = !edit && a.duration == null && a.suggestedDuration != null;
+  const validSuggestion =
+    suggested &&
+    Number.isInteger(a.suggestedDuration) &&
+    a.suggestedDuration >= m.duration.min &&
+    a.suggestedDuration <= m.duration.max;
+  const duration = validSuggestion ? a.suggestedDuration : a.duration;
+  const pending = askParameters(choices, { ...a, duration }, session);
+  if (pending) {
+    if (suggested && !validSuggestion) {
+      const question = pending.questions.find((q) => q.key === 'duration');
+      question.title = '建议的 ' + a.suggestedDuration + ' 秒不适用于该模型，请选择时长（秒）';
+    }
+    return { pending };
+  }
   const resolution = compact(a.resolution);
   check(
     m.resolution.includes(resolution) &&
       (!a.ratio || ratios.includes(a.ratio)) &&
-      (edit || (a.duration >= m.duration.min && a.duration <= m.duration.max)),
+      (edit || (duration >= m.duration.min && duration <= m.duration.max)),
     '所选分辨率、比例或时长不适用于该模型。',
   );
   return {
@@ -101,7 +105,7 @@ export function selectVideo(list, a, session) {
       capability,
       resolution,
       ratio: a.ratio ?? 'adaptive',
-      duration: edit ? -1 : a.duration,
+      duration: edit ? -1 : duration,
     },
   };
 }

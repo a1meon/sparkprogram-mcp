@@ -1,6 +1,6 @@
 # SparkAI 网站请求与返回字段
 
-**SparkProgram MCP 0.8.0 仅通过接口访问 SparkAI。** 登录使用本机独立窗口，生成、进度查询和画布读写直接请求服务端，不启动浏览器。工具列表及参数示例见 [README](https://github.com/a1meon/sparkprogram-mcp#readme)。
+**SparkProgram MCP 0.9.0 仅通过接口访问 SparkAI。** 登录使用本机独立窗口，生成、进度查询和画布读写直接请求服务端，不启动浏览器。工具列表及参数示例见 [README](https://github.com/a1meon/sparkprogram-mcp#readme)。
 
 ## MCP 常用操作与接口
 
@@ -11,9 +11,20 @@
 | 选择标签 | `GET /sys/v1/ai/conversation-tag/enabled-list` 返回项目树 | `spark_tags` 列出选项，缺少或无法唯一确定标签时先询问用户 |
 | 提交视频 | `POST /sys/v1/ai/video-generation/task` 返回 `taskId` | `spark_submit` 仅在标签一致且用户确认消耗额度后提交一次 |
 | 查询进度 | 普通视频用 `GET /sys/v1/ai/video-generation/task/{id}`，画布用 `GET /sys/v1/ai/task/{id}` | 后台按任务 ID 查询，`spark_delivery` 向原连接回传结果 |
+| 按段落 ID 查视频 | 本机按账号、空间和段落 ID 找到任务，再调用对应的进度接口 | `spark_paragraph` 可独立查找普通视频与画布视频。每次播放重新核对站点返回的临时地址。 |
 | 画布读写 | 对 `/sys/v1/canvases/{id}` 使用 `GET` 读取画布，使用 `PUT` 提交 `data` 与 `version` | 只操作已同步的画布，版本冲突时停止写入，提示重新读取 |
 
 任务完成后，MCP 将与原结果匹配的有效临时地址交给对话播放器。`display: "unavailable"` 表示客户端未声明支持内嵌播放，`state: "no_preview"` 表示未获取有效播放地址。两种情况都不会打开外部网页、自动下载或重新生成。
+
+等待期间，`spark_delivery` 在未完成的回执中返回当前 `state`、`updatedAt` 和可选的 `paragraphId`。预览区使用这些字段显示简短状态，首帧就绪后切换为视频。播放器不会额外轮询 SparkAI 或估算完成百分比。
+
+## 导演 Skill 与 MCP 参数
+
+`spark_prepare` 和 `spark_canvas_prepare` 接受可选的 `paragraphId` 和 `suggestedDuration`。这两个字段仅供 MCP 处理。服务端生成请求只包含解析后的 `duration` 和正常的提示词、素材、模型及归属参数。用户指定秒数优先，缺省时采用本段建议的有效整数秒。全能参考为默认模式，视频编辑时长由原片决定。
+
+`spark_submit` 收到任务 ID 后，将本段关联保存到本机，返回 `paragraphId` 和 `paragraphLinked`。如本地保存失败，任务仍然有效，按原任务 ID 查询，禁止重复提交。提交结果未知时不建立关联。
+
+`spark_paragraph` 优先返回 `match: "paragraphId"`。同段有多次生成时，`state: "multiple"` 的 `versions` 列出任务 ID、时间与来源，传入 `taskId` 选择版本或用 `latest: true` 选择最新一次。查无记录时返回 `state: "not_found"`。可选的 `ledgerPrompt` 仅用于在本地与原会话历史比对，结果标为 `match: "prompt"`，不会写回关联或上传账本。示例见 [使用说明](https://github.com/a1meon/sparkprogram-mcp#readme)。
 
 ## 清单来源与范围
 
@@ -228,6 +239,6 @@
 
 MCP 上传素材时使用对象存储 SDK 直接 PUT，小文件一次上传，大文件可能有初始化、分片与合并请求。播放、封面和下载使用对象存储 GET 或媒体地址，返回媒体字节或响应头。这些地址随素材和授权动态变化，不能由静态代码列出每次访问的具体 URL。
 
-清单涵盖页面可见的调用定义。MCP 保持原 29 个工具，未开放批量删除等额外操作。已接入直连的部分包括登录、模块及模型、项目标签、会话、普通视频与图片任务、作品读取、画布读写、素材上传、进度查询和下载。从 0.8.0 起 MCP 只走接口，部分特殊人像引用、网页上未同步的草稿及未识别的存储域名暂不支持，不会调用浏览器。
+清单涵盖页面可见的调用定义。MCP 提供 30 个工具，未开放批量删除等额外操作。已接入直连的部分包括登录、模块及模型、项目标签、会话、普通视频与图片任务、作品读取、画布读写、素材上传、进度查询和下载。从 0.8.0 起 MCP 只走接口，部分特殊人像引用、网页上未同步的草稿及未识别的存储域名暂不支持，不会调用浏览器。
 
 本次静态核对的入口包括 [主页面脚本](https://ai.sparkprogram.cn/static/js/main-CZCkUV8m.js)、[网关客户端](https://ai.sparkprogram.cn/static/js/alova-clients-BPZm-v6l.js)、[会话](https://ai.sparkprogram.cn/static/js/ai-conversation-D30ztePe.js)、[任务](https://ai.sparkprogram.cn/static/js/video-generation-awaiting-Ck7BMnX2.js)、[生成参数](https://ai.sparkprogram.cn/static/js/use-generate-page-footer-layout-mode-CDc62DW6.js)、[作品](https://ai.sparkprogram.cn/static/js/assets-BufCct7O.js)、[画布编辑器](https://ai.sparkprogram.cn/static/js/editor-CPlv8GG0.js)、[画布数据](https://ai.sparkprogram.cn/static/js/modules-D2omyeG8.js)、[项目](https://ai.sparkprogram.cn/static/js/card.create-DyJ91P6U.js)、[反馈](https://ai.sparkprogram.cn/static/js/badcase-result-modal-CTYCboVr.js)和[对象存储](https://ai.sparkprogram.cn/static/js/date-Bso8pEZy.js)。网站更新后文件名和字段可能变化。

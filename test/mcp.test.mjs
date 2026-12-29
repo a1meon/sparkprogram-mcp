@@ -21,7 +21,16 @@ test('SDK client initializes over stdio and discovers declared tools', async (t)
   assert.match(client.getInstructions(), /spark_delivery/);
   assert.match(client.getInstructions(), /needs_parameters/);
   assert.match(client.getInstructions(), /spark_update/);
+  assert.match(client.getInstructions(), /suggestedDuration/);
+  assert.match(client.getInstructions(), /spark_paragraph/);
+  for (const name of ['spark_prepare', 'spark_canvas_prepare']) {
+    const input = list.tools.find((t) => t.name === name).inputSchema;
+    assert.ok(input.properties.suggestedDuration && input.properties.paragraphId);
+    assert.ok(!input.required.includes('capability'));
+    assert.match(input.properties.capability.description, /全能参考/);
+  }
   const app = list.tools.find((x) => x.name === 'spark_delivery')._meta.ui;
+  assert.deepEqual(list.tools.find((t) => t.name === 'spark_paragraph')._meta.ui, app);
   const [view] = (await client.readResource({ uri: app.resourceUri })).contents;
   assert.equal(view.mimeType, 'text/html;profile=mcp-app');
   assert.deepEqual(view._meta.ui.csp.resourceDomains, [

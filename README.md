@@ -6,6 +6,8 @@ SparkProgram MCP 让智能体直接调用 [SparkAI](https://ai.sparkprogram.cn/)
 
 这是非官方项目，支持 Windows 和 macOS，可接入 Codex、Claude Code 和 Claude Desktop。
 
+**0.9.0 支持提示词导演 Skill**。视频默认使用全能参考，有可用的本段建议秒数时直接采用。生成后可以用段落 ID 查找和播放视频。
+
 **首次注册成功后，macOS 和 Windows 会自动弹出独立的登录窗口。** 在窗口中输入 SparkAI 账号和密码，验证并保存会话后窗口自动关闭。无需把密码发给智能体。
 
 视频生成完成后，支持 [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview) 的客户端可以直接在对话中播放。播放器从 SparkAI 对象存储读取视频，无需先下载完整文件。其他客户端会收到完成提示，可按需下载。
@@ -24,7 +26,7 @@ SparkProgram MCP 让智能体直接调用 [SparkAI](https://ai.sparkprogram.cn/)
 
 ## 一句话使用
 
-> 用 SparkProgram MCP 自动上传素材、填写提示词并绑定素材，请我选择未指定的项目标签和参数，等我确认后生成视频，完成后直接在本对话播放。
+> 用 SparkProgram MCP 自动上传并绑定素材，按导演 Skill 的提示词和建议秒数使用全能参考，缺少的标签和其他参数让我点选，确认后生成视频并在本对话播放。
 
 ## 一句话更新
 
@@ -34,7 +36,7 @@ SparkProgram MCP 让智能体直接调用 [SparkAI](https://ai.sparkprogram.cn/)
 
 若旧版没有此工具，请智能体按下文“开发、更新与卸载”完成首次升级。已有任务请先等视频回传，升级后重新加载 MCP 或重启客户端。
 
-**从旧版升级到 0.8.0** 时可继续使用有效的本机 API 会话。以前只在网页登录过的用户，请通过独立登录窗口登录一次。旧流程请移除 `mode: "browser"` 和 `preview: "page"`，需要在线播放时传 `preview: "online"`。遇到接口报错或功能不支持，智能体应说明原因，不要打开浏览器或改用网页操作。
+**升级到 0.8.0 或更高版本** 时可继续使用有效的本机 API 会话。以前只在网页登录过的用户，请通过独立登录窗口登录一次。旧流程请移除 `mode: "browser"` 和 `preview: "page"`，需要在线播放时传 `preview: "online"`。遇到接口报错或功能不支持，智能体应说明原因，不要打开浏览器或改用网页操作。
 
 ## 安装步骤
 
@@ -77,7 +79,7 @@ npm ci --ignore-scripts
 
 ### 3. 在客户端确认
 
-保留仓库和 `node_modules`。重启客户端或新开会话，请智能体列出 `sparkprogram` 的 29 个工具并调用 `spark_health`。返回值中的 `os`、`platform`、`supportedModes` 和 `videoDisplay` 可用于确认当前运行环境。如果暂时无法重载客户端，请区分本机服务自检与客户端内验证。
+保留仓库和 `node_modules`。重启客户端或新开会话，请智能体列出 `sparkprogram` 的 30 个工具并调用 `spark_health`。返回值中的 `os`、`platform`、`supportedModes` 和 `videoDisplay` 可用于确认当前运行环境。如果暂时无法重载客户端，请区分本机服务自检与客户端内验证。
 
 | 位置或设置 | Windows | macOS |
 | --- | --- | --- |
@@ -117,10 +119,39 @@ Windows 路径在 JSON 中可用正斜杠，例如 `D:/创作素材/参考图 01
 
 1. 已登录时直接调用所需的查询工具、`spark_new_session` 或 `spark_prepare`，服务会自动连接。只有检查登录、切换账号等需要时才先调用 `spark_open`。
 2. 标签不明确时用 `spark_tags` 列出一级项目。选定后传 `primary` 读取对应二级选项。可用 `spark_new_session` 创建已打标签的会话。单独检查绑定时可用 `spark_binding`。
-3. 直接用 `spark_prepare` 核对标签、检查本地素材、设置参数、上传并核验引用。仅需离线检查时用 `spark_plan`。**用户没有提供的参数请留空，不能代填默认值。** 模型只支持全能参考时，可在同一表单选择能力、分辨率、比例和时长。上传会把文件发送至网站，可能保留素材记录。
+3. 直接用 `spark_prepare` 核对标签、检查本地素材、设置参数、上传并核验引用。仅需离线检查时用 `spark_plan`。视频默认全能参考，自动采用有效的本段建议秒数。其他未指定的参数留空，按实际返回的选项询问。上传会把文件发送至网站，可能保留素材记录。
 4. 展示会话或画布、项目标签、模型、参数、提示词和素材清单。**用户明确同意本次消耗额度后**，只可由原客户端在 10 分钟内调用一次 `spark_submit`，传入原 `ticket`、相同 `tag` 与 `confirmSpend: true`。该参数是客户端的确认声明，服务无法独立判断谁发出了同意。
 5. 遇到 `unknown`、断线或超时，先用 `spark_tasks` 或 `spark_canvas_graph` 核对结果，不可直接重试。普通生成草稿仍存在且确认未提交时可用 `spark_review` 重新核对，无需再次上传。
 6. 观察到新视频任务后自动跟踪，完成后立即在原对话展示。修改提示词重做时仍须确认项目标签与本次额度。手动查询和下载可用 `spark_task`、`spark_download`，19 位任务 ID 始终保留为字符串。
+
+### 搭配提示词导演 Skill
+
+普通视频和画布视频遵循同一套规则。智能体从当前段落读取提示词正文、段落 ID 和参数建议，无需修改 Skill。
+
+| 参数 | 处理方式 |
+| --- | --- |
+| 时长 | 用户明确指定的 `duration` 优先。否则把本段建议秒数传给 `suggestedDuration`，模型支持就直接使用。没有唯一建议或超出模型范围时再给出选项，不取整、不截短。视频编辑沿用源视频时长。 |
+| 参考模式 | 省略 `capability` 即使用全能参考，不再询问。用户明确要求时传视频编辑、视频延长，画布还可指定首尾帧。需要保留节点原有的特殊模式时也要明确传入。 |
+| 段落 ID | 把 Skill 输出的本段 ID 传给 `paragraphId`。不用承接 ID，不把 ID 写进提示词。没有 ID 时仍可正常生成。 |
+| 其他参数 | 仍须核对项目标签，未指定的模型、分辨率和比例按需点选。只有用户确认本次额度消耗后才能提交。 |
+
+例如导演给出「参数建议：16:9 · 8 秒」时，用 `suggestedDuration: 8`。用户只授权自动采用秒数，不能据此代选比例。多段分别准备，每段使用自己的 ID 和秒数。也可以把单段完整输出传入 `prompt`，MCP 会识别文本代码块后独立成行的「段落ID」和「参数建议」，只把代码块正文用于生成。
+
+### 通过段落 ID 找视频
+
+> 播放 SD-K7M2QX 最新生成的那条视频。
+
+> 列出 SD-K7M2QX 的所有版本，让我选择播放哪一条。
+
+智能体调用 `spark_paragraph`，直接查询原任务，无需切换会话或重新打开画布。
+
+```json
+{"paragraphId":"SD-K7M2QX","latest":true,"preview":"online"}
+```
+
+- 单个版本可直接查进度或播放。多个版本按提交时间从新到旧列出，选定后传入 `taskId`。只在用户要求最新一次时传 `latest: true`。修订提示词产生的新 ID 单独查询。
+- 只有 SparkAI 返回任务 ID 后才记录关联。关联保存在本机 MCP 私有目录的 `paragraph-*.json`，按账号、空间和段落 ID 隔离，重启后可用。记录仅含任务 ID、时间和会话或画布定位信息，不记录提示词、登录令牌或播放地址。不会改写 Skill 账本，也不会同步到其他电脑。
+- 旧任务或换机后如返回 `not_found`，智能体可从当前项目 `seedance_ledger/<段落ID>.json` 读取该段的 `prompt`，用 `ledgerPrompt` 和原会话全名 `session` 在本地全文比对普通视频历史。可增大 `scrolls` 查找更早的记录。返回 `match: "prompt"` 的结果仅供核对，不自动建立关联。旧画布任务没有本机关联时，请按项目、分画布和原节点查找。
 
 ### 点选参数
 
@@ -129,6 +160,8 @@ Windows 路径在 JSON 中可用正斜杠，例如 `D:/创作素材/参考图 01
 ### 视频回传到原对话
 
 **先把视频给用户看。** 取得结果后立即展示，不要先下载、抽帧、转码或检查画面。等用户提出修改意见后再分析画面。不转发到其他对话，不发送桌面通知。
+
+支持内嵌播放器的客户端会在等待时显示单行状态栏，标明提交、排队、生成或加载状态。有段落 ID 时显示在右侧。悬停可查看回执更新时间或说明。首帧就绪后显示视频。部分客户端将每次查询保留为独立消息，以最后一条回执为准。
 
 - `spark_submit` 默认使用 `autoDeliver: true` 和 `deliveryMode: "online"`。仅在用户明确要求本地保存时传 `deliveryMode: "download"`。用户要求停止自动跟踪时才设置 `autoDeliver: false`。
 - 提交成功后立即返回任务回执，后台跟踪进度。收到 `deliveryId` 且 `done: false` 时，保持本轮对话运行，立即调用 `spark_delivery` 直至 `done: true`。每次默认最多等 30 秒，结果到达就返回，不额外休眠。前两分钟内的生成中任务约每秒检查一次，排队或长任务约每 2 秒一次。最长跟踪两小时。平台排队和模型渲染用时取决于 SparkAI。
@@ -145,8 +178,8 @@ Windows 路径在 JSON 中可用正斜杠，例如 `D:/创作素材/参考图 01
   "session": "海边清晨",
   "tag": { "primary": "已确认的一级项目全名", "secondary": "已确认的二级项目全名" },
   "model": "Seedance2.0",
-  "capability": "全能参考",
-  "duration": 4,
+  "paragraphId": "SD-K7M2QX",
+  "suggestedDuration": 8,
   "resolution": "720p",
   "ratio": "16:9",
   "prompt": "参考@{海岸}的构图，雾从水面缓慢散开。环境声参考@音频1。",
@@ -171,7 +204,7 @@ Windows 路径在 JSON 中可用正斜杠，例如 `D:/创作素材/参考图 01
 
 - 用 `spark_canvas_graph` 读取节点 ID、类型、位置、媒体状态和连线。用 `spark_canvas_node` 选中节点并查看参数。
 - `spark_canvas_add_node` 添加文本、图片或视频节点。`spark_canvas_connect` 连接节点。通过带版本号的画布保存请求写入。版本冲突时停止并要求重新读取，不覆盖并发修改。避免同时在网页里编辑同一张画布。
-- `spark_canvas_prepare` 在已有图片或视频节点填写提示词。缺失参数按接口支持的选项询问，视频支持模型、时长、比例及分辨率，图片可选择比例与张数。画布目前复用已连接且可识别的素材，批量上传本地文件用 `spark_prepare`。提交仍需核对项目标签并调用 `spark_submit`。
+- `spark_canvas_prepare` 在已有图片或视频节点填写提示词。视频支持导演建议秒数和段落 ID，默认使用全能参考。图片仍按需选择比例、画质与张数。画布目前复用已连接且可识别的素材，批量上传本地文件用 `spark_prepare`。提交仍需核对项目标签并调用 `spark_submit`。
 - `spark_canvas_download` 从选中节点下载作品。当前版本面向已有画布项目，没有项目删除、批量重排或自动创建新画布项目的工具。
 
 ## 工具清单
@@ -183,6 +216,7 @@ Windows 路径在 JSON 中可用正斜杠，例如 `D:/创作素材/参考图 01
 | 可选标签、当前绑定、修改绑定 | `spark_tags` · `spark_binding` · `spark_bind` |
 | 新建、列出、切换会话 | `spark_new_session` · `spark_sessions` · `spark_switch_session` |
 | 准备、复核、提交、等待视频回传 | `spark_prepare` · `spark_review` · `spark_submit` · `spark_delivery` |
+| 按导演段落 ID 查询版本、进度和播放视频 | `spark_paragraph` |
 | 查询历史、任务详情、视频下载 | `spark_tasks` · `spark_task` · `spark_download` |
 | 作品列表、详情、下载 | `spark_assets` · `spark_asset` · `spark_asset_download` |
 | 画布项目、打开、节点图、节点详情 | `spark_canvas_projects` · `spark_canvas_open` · `spark_canvas_graph` · `spark_canvas_node` |

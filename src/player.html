@@ -10,12 +10,112 @@
     />
     <title>SparkAI 视频</title>
     <style>
+      :root {
+        color-scheme: light dark;
+        --surface: rgba(0, 0, 0, 0.035);
+        --ink: #242426;
+        --muted: #737377;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --surface: rgba(255, 255, 255, 0.06);
+          --ink: #ededee;
+          --muted: #a1a1a6;
+        }
+      }
       body {
         margin: 0;
-        color-scheme: light dark;
+        color: var(--ink);
         font:
-          14px/1.5 system-ui,
+          14px/20px system-ui,
+          'PingFang SC',
+          'Microsoft YaHei',
           sans-serif;
+      }
+      [hidden],
+      #badge:empty,
+      video:not([src]) {
+        display: none !important;
+      }
+      #card {
+        display: flex;
+        align-items: center;
+        gap: 11px;
+        padding: 16px 18px;
+        border-radius: 12px;
+        background: var(--surface);
+      }
+      #status {
+        font-weight: 500;
+      }
+      #badge {
+        margin-left: auto;
+        color: var(--muted);
+        font:
+          12px/18px ui-monospace,
+          'SFMono-Regular',
+          Consolas,
+          monospace;
+        letter-spacing: 0.025em;
+        white-space: nowrap;
+      }
+      #detail {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+      }
+      [data-tone='notice'] #detail {
+        position: static;
+        display: block;
+        width: auto;
+        height: auto;
+        clip-path: none;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      svg {
+        flex: 0 0 17px;
+      }
+      svg path {
+        display: none;
+      }
+      [data-tone='busy'] circle {
+        opacity: 0.15;
+      }
+      [data-tone='busy'] .arc,
+      [data-tone='normal'] .tick,
+      [data-tone='queued'] .hands,
+      [data-tone='notice'] .alert {
+        display: inline;
+      }
+      @media (prefers-reduced-motion: no-preference) {
+        [data-tone='busy'] svg {
+          animation: spin 1.15s linear infinite;
+        }
+        [data-tone='busy'][data-receipt='true'] svg {
+          animation-iteration-count: 4;
+        }
+        @keyframes spin {
+          to {
+            transform: rotate(360deg);
+          }
+        }
+      }
+      @media (max-width: 360px) {
+        #card {
+          padding: 13px;
+          gap: 9px;
+        }
+        #badge {
+          font-size: 11px;
+        }
+      }
+      @media (max-width: 260px) {
+        #badge {
+          display: none;
+        }
       }
       video {
         display: block;
@@ -24,15 +124,42 @@
         border-radius: 12px;
         background: #000;
       }
-      video:not([src]) {
-        display: none;
-      }
-      p {
-        margin: 0;
+      #card:not([hidden]) + video {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 1px;
+        height: 1px;
+        opacity: 0;
+        pointer-events: none;
       }
     </style>
   </head>
   <body>
+    <section id="card" role="status" aria-live="polite" aria-atomic="true" data-tone="busy">
+      <svg
+        aria-hidden="true"
+        width="17"
+        height="17"
+        viewBox="0 0 20 20"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.65"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      >
+        <circle cx="10" cy="10" r="8.4" />
+        <path class="arc" d="M10 1.6a8.4 8.4 0 0 1 8.4 8.4" />
+        <path class="hands" d="M10 5.5V10l3 1.7" />
+        <path class="tick" d="m6.4 10.1 2.3 2.3 5-5" />
+        <path class="alert" d="M10 6v4.5m0 3.1v.1" />
+      </svg>
+      <div>
+        <span id="status">正在获取任务状态</span>
+        <span id="detail">等待 SparkAI 返回结果</span>
+      </div>
+      <span id="badge"></span>
+    </section>
     <video
       aria-label="SparkAI 生成视频"
       controls
@@ -42,21 +169,86 @@
       loop
       controlslist="nodownload"
     ></video>
-    <p role="status"></p>
     <script>
       const video = document.querySelector('video');
-      const statusLine = document.querySelector('p');
+      const card = document.querySelector('#card');
+      const statusLine = document.querySelector('#status');
+      const detail = document.querySelector('#detail');
+      const badge = document.querySelector('#badge');
       const send = (message) => window.parent.postMessage({ jsonrpc: '2.0', ...message }, '*');
       let ready = false;
+      const show = (title, message, tone = 'normal') => {
+        statusLine.textContent = title;
+        detail.textContent = message;
+        card.title = message;
+        card.dataset.tone = tone;
+        card.dataset.receipt = 'false';
+        card.hidden = false;
+      };
+      const setBadge = (value) => {
+        badge.textContent = typeof value === 'string' && /^SD-[A-Z0-9]{6}$/.test(value) ? value : '';
+      };
+      const receipt = (result) => {
+        const { state, submission, display, updatedAt } = result;
+        if (submission === 'unknown')
+          return show('提交结果未确认', '请先查询原任务，避免重复生成。', 'notice');
+        if (display === 'unavailable') return show('视频已生成', '当前客户端无法内嵌播放，可按需保存视频。');
+        const notices = {
+          failed: ['视频生成失败', '请查看原任务的失败原因。'],
+          cancelled: ['任务已取消', '本次任务已结束。'],
+          timeout: ['等待超时', '可以继续查询原任务，无需重新提交。'],
+          stopped: ['已停止跟踪', '请查询原任务，核对生成结果。'],
+          expired: ['任务已过期', '请在作品记录中核对原视频。'],
+          no_preview: ['暂时无法预览', '可以说“刷新播放链接”来重新获取视频。'],
+          not_found: ['未找到段落记录', '请核对段落 ID 或原会话。'],
+        };
+        if (Object.hasOwn(notices, state)) return show(...notices[state], 'notice');
+        if (state === 'saved') return show('视频已保存', '成片已保存到本机。');
+        if (state === 'multiple') return show('找到多个版本', '选择要播放的版本，或说“播放最新版”。');
+        if (state === 'ready') return show('视频已生成', '说“播放这条视频”即可预览。');
+        const phases = { queued: '视频排队中', running: '视频生成中', preparing_preview: '正在准备视频预览' };
+        if (
+          Object.hasOwn(phases, state) ||
+          submission === 'observed' ||
+          result.done === false ||
+          state === 'waiting'
+        ) {
+          const title = Object.hasOwn(phases, state)
+            ? phases[state]
+            : state === 'unknown'
+              ? '正在查询进度'
+              : '任务已提交';
+          const time = new Date(updatedAt);
+          const stamp = Number.isFinite(time.getTime())
+            ? time.toLocaleTimeString('zh-CN', { hour12: false }) + ' 更新'
+            : '';
+          const hint = result.deliveryId ? '正在等待成片回传' : '可继续查询任务状态';
+          // Keep the measurement time in the tooltip for retained receipts.
+          const tone = state === 'queued' ? 'queued' : state === 'waiting' || !state ? 'normal' : 'busy';
+          show(title, stamp || hint, tone);
+          card.dataset.receipt = 'true';
+          return;
+        }
+        if (result.nodeId) return show('画布节点已读取', '已获取节点信息。');
+        show('已获取任务信息', '请在对话中查看详情。');
+      };
       const clear = () => {
+        video.tabIndex = -1;
         video.pause();
         video.removeAttribute('src');
         video.load();
       };
       const error = () => {
         clear();
-        statusLine.textContent = '暂时无法播放。请在对话中说“刷新播放链接”，或按需保存视频。';
+        show('暂时无法播放', '可以说“刷新播放链接”，或按需保存视频。', 'notice');
       };
+      const reveal = () => {
+        if (!ready || !video.hasAttribute('src')) return;
+        video.tabIndex = 0;
+        card.hidden = true;
+      };
+      video.addEventListener('loadeddata', reveal);
+      video.addEventListener('canplay', reveal);
       video.addEventListener('error', () => {
         if (video.hasAttribute('src')) error();
       });
@@ -82,11 +274,24 @@
           send({ id: data.id, result: {} });
           return;
         }
+        if (data.method === 'ui/notifications/tool-input') {
+          clear();
+          const input = data.params?.arguments || {};
+          setBadge(input.paragraphId);
+          if (input.ticket) return show('正在提交任务', '等待 SparkAI 确认提交', 'busy');
+          if (input.deliveryId) return show('正在等待视频回传', '成片就绪后将在对话中显示', 'busy');
+          return show('正在获取任务状态', '等待 SparkAI 返回结果', 'busy');
+        }
+        if (data.method === 'ui/notifications/tool-cancelled') {
+          clear();
+          return show('本次操作已取消', '已提交的任务可继续查询。', 'notice');
+        }
         if (data.method !== 'ui/notifications/tool-result') return;
         clear();
-        statusLine.textContent = '';
         const result = data.params?.structuredContent;
-        if (result?.display !== 'inline') return;
+        setBadge(result?.paragraphId);
+        if (!result || data.params?.isError) return show('本次操作未完成', '请核对对话中的提示。', 'notice');
+        if (result.display !== 'inline') return receipt(result);
         try {
           const url = new URL(data.params._meta['sparkprogram/video']);
           if (
@@ -97,6 +302,7 @@
             !(Number(url.searchParams.get('Expires')) * 1000 > Date.now())
           )
             return error();
+          show('正在加载视频', '首帧就绪后即可播放', 'busy');
           video.src = url.href;
         } catch {
           error();
@@ -107,7 +313,7 @@
         method: 'ui/initialize',
         params: {
           protocolVersion: '2026-01-26',
-          appInfo: { name: 'sparkprogram-player', version: '1.0.0' },
+          appInfo: { name: 'sparkprogram-player', version: '1.1.0' },
           appCapabilities: {},
         },
       });
