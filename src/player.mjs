@@ -19,7 +19,7 @@ export const playerTools = [
 ];
 export const playerMeta = { ui: { resourceUri: uri } };
 export const showFirst =
-  '仅用 SparkProgram 专属播放器在原对话立即展示。禁止使用普通播放器、文件链接或下载来代替。等用户提出修改意见后再分析画面。禁止转发。';
+  '仅用 SparkProgram 专属播放器在原对话立即展示。禁止使用普通播放器、文件链接或下载来代替。禁止转发。';
 
 export function supportsPlayer(capabilities) {
   const formats = capabilities?.extensions?.['io.modelcontextprotocol/ui']?.mimeTypes;

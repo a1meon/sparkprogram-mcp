@@ -33,7 +33,7 @@ export class Deliveries {
     this.interval = interval;
     this.lifetime = lifetime;
   }
-  start(client, probe, key, { independent = false, paragraphId, deliveryId = randomUUID(), changed: notify } = {}) {
+  start(client, probe, key, { independent = false, paragraphId, segmentName, announce = true, deliveryId = randomUUID(), changed: notify } = {}) {
     const started = Date.now();
     const run = independent ? (fn) => fn() : this.enqueue;
     const job = {
@@ -44,6 +44,9 @@ export class Deliveries {
       deliveryId,
       state: 'waiting',
       paragraphId,
+      segmentName,
+      // Told to the agent, or never meant to be.
+      reported: !announce,
       updatedAt: new Date(started).toISOString(),
       done: false,
       deadline: Date.now() + this.lifetime,
@@ -113,8 +116,10 @@ export class Deliveries {
   }
   supersede(key) {
     for (const job of this.#jobs.values()) {
-      if (job.key === key)
+      if (job.key === key) {
+        job.reported = true;
         this.finish(job, { state: 'stopped', message: '该节点已开始新的提交，停止回传旧结果。' });
+      }
     }
   }
   has(deliveryId, client) {
@@ -124,6 +129,19 @@ export class Deliveries {
   // Call only after the receipt proved the same account and space.
   adopt(deliveryId, client) {
     this.#jobs.get(deliveryId)?.clients.add(client);
+  }
+  // Several segments can render at once. One finished segment must never make
+  // the agent forget the rest.
+  remaining(client, except) {
+    return [...this.#jobs.values()]
+      .filter((job) => job !== except && !job.reported && job.clients.has(client))
+      .slice(0, 20)
+      .map((job) => ({
+        deliveryId: job.deliveryId,
+        ...(job.segmentName ? { segmentName: job.segmentName } : {}),
+        ...(job.paragraphId ? { paragraphId: job.paragraphId } : {}),
+        state: job.done ? job.result.state : job.state,
+      }));
   }
   stateOf(deliveryId) {
     const job = this.#jobs.get(deliveryId);
@@ -154,12 +172,15 @@ export class Deliveries {
     }
     if (watchState) job.cardUntil = job.done ? Infinity : Date.now() + 3000;
     const context = { deliveryId, ...(job.paragraphId ? { paragraphId: job.paragraphId } : {}) };
+    if (job.done && !watchState) job.reported = true;
+    const remaining = job.done && !watchState ? this.remaining(client, job) : [];
     return job.done
       ? {
           ...context,
           done: true,
           retry: false,
           ...job.result,
+          ...(remaining.length ? { remaining } : {}),
           ...(job.cardUntil > Date.now() ? { cardActive: true } : {}),
         }
       : { ...context, done: false, state: job.state, updatedAt: job.updatedAt, next };
@@ -172,14 +193,18 @@ export async function firstDelivery(submission, read) {
   // running; waiting for rendering belongs to spark_delivery, not submit.
   try {
     const status = playerOnly(await read({ deliveryId: submission.deliveryId, waitSeconds: 0 }));
-    return { ...submission, ...status, next: status.next ?? '回传已停止，请核对原任务，禁止重新提交。' };
+    return {
+      ...submission,
+      ...status,
+      next: submission.unsubmitted ? submission.next : (status.next ?? '回传已停止，请核对原任务，禁止重新提交。'),
+    };
   } catch {
     return submission;
   }
 }
 
 export function toolResponse(input, options) {
-  const { _playback, cardActive, ...result } = playerOnly(input);
+  const { _playback, _image, cardActive, ...result } = playerOnly(input);
   let _meta = result.state === 'playable' ? renderPlayer(result, _playback, options) : undefined;
   if (_meta && options?.tool === 'spark_delivery' && !options.watchState) {
     _meta = undefined;
@@ -188,6 +213,16 @@ export function toolResponse(input, options) {
       ? '原卡正在接收成片，不要重复打开或再次提交。'
       : '原卡未连接。立即用本次 deliveryId 调用一次 spark_replay，不重新生成。';
   }
+  // The user sees every film first. Only then does the agent look at it.
+  const fresh = ['spark_submit', 'spark_delivery', 'spark_replay'].includes(options?.tool) && !options.watchState;
+  if (result.remaining?.length)
+    result.next =
+      (result.next ?? '') +
+      '还有 ' + result.remaining.length + ' 段未回传，继续对 remaining 里的 deliveryId 逐个调用 spark_delivery。全部回传后再逐段看片。';
+  else if (fresh && ['inline', 'original_card'].includes(result.display) && !result.unsubmitted)
+    result.next = (result.next ?? '') + '用户已能观看。接着用 spark_watch 传 taskId 看本次回传的每一段，说出问题。看过的不重复看。';
   const content = [{ type: 'text', text: JSON.stringify(result) }];
+  // Some clients ignore pictures when structured data is present.
+  if (_image) return { content: [...content, { type: 'image', data: _image, mimeType: 'image/jpeg' }] };
   return { content, structuredContent: result, ...(_meta ? { _meta } : {}) };
 }

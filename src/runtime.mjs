@@ -16,9 +16,9 @@ export class Runtime {
   }
   async call(client, tool, input, disconnected) {
     const execute = () => (disconnected?.() ? undefined : this.#execute(client, tool, input));
-    // Fullscreen reads one task and then waits for the film. It must neither
-    // wait for, nor hold up, other requests from the same card.
-    if (['spark_delivery', 'spark_health', 'spark_cut_fullscreen'].includes(tool)) return execute();
+    // Fullscreen and frame reads look up one task and then wait for the film.
+    // They must neither wait for, nor hold up, other requests from the client.
+    if (['spark_delivery', 'spark_health', 'spark_cut_fullscreen', 'spark_watch'].includes(tool)) return execute();
     // Protect draft and session changes within one connection. Reserve the
     // shared queue for submissions and versioned canvas mutations.
     const previous = this.pending.get(client) ?? Promise.resolve();
@@ -94,6 +94,7 @@ export class Runtime {
     if (
       tool === 'spark_open' ||
       tool === 'spark_paragraph' ||
+      tool === 'spark_watch' ||
       tool === 'spark_resume' ||
       tool.startsWith('spark_cut_') ||
       (!active && directTools.has(tool))

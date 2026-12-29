@@ -298,6 +298,11 @@ export async function loadTake(api, store, a) {
   check(result.state === 'playable', '选中的视频暂无有效播放地址。');
   return result;
 }
+// Cut points that the user corrected in the player win over the prompt's plan.
+export async function savedShots(store, session, taskId) {
+  const saved = await readPrivate(timelineFile(store, session, taskId), timelineSchema).catch(() => null);
+  return saved?.taskId === taskId ? saved.shotStarts : undefined;
+}
 const jobs = new WeakMap();
 export async function cutAction(
   api,

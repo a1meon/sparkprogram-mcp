@@ -7,17 +7,19 @@ import { check } from './domain.mjs';
 import { workerEnvironment } from './platform.mjs';
 
 const failure = '无法打开本机全屏播放器。';
-export async function fullscreenCommand(platform = process.platform, systemRoot = process.env.SystemRoot) {
+export async function nativeCommand(name, platform = process.platform, systemRoot = process.env.SystemRoot) {
   const native = new URL('../scripts/native/', import.meta.url);
   if (platform === 'darwin')
-    return ['/usr/bin/osascript', ['-l', 'JavaScript', fileURLToPath(new URL('fullscreen-mac.js', native))]];
-  check(platform === 'win32' && systemRoot, failure);
-  const script = await readFile(new URL('fullscreen-windows.ps1', native), 'utf8');
+    return ['/usr/bin/osascript', ['-l', 'JavaScript', fileURLToPath(new URL(name + '-mac.js', native))]];
+  check(platform === 'win32' && systemRoot, '当前系统没有可用的视频组件。');
+  const script = await readFile(new URL(name + '-windows.ps1', native), 'utf8');
   return [
     win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
     ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-Command', script],
   ];
 }
+
+export const fullscreenCommand = (...system) => nativeCommand('fullscreen', ...system);
 
 // Never place a signed media URL in a command, a log or a file. Only
 // acknowledge the launch once the native helper has opened the movie.

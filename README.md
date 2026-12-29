@@ -79,7 +79,7 @@ npm ci --ignore-scripts
 
 ### 3. 在客户端确认
 
-保留仓库和 `node_modules`。重启客户端或新开会话，请智能体调用 `spark_health`。服务注册 42 个工具，其中 10 个供播放器使用，支持应用可见性设置的客户端会给智能体列出 32 个。返回值中的 `os`、`platform`、`supportedModes` 和 `videoDisplay` 可用于确认当前运行环境。如果暂时无法重载客户端，请区分本机服务自检与客户端内验证。
+保留仓库和 `node_modules`。重启客户端或新开会话，请智能体调用 `spark_health`。服务注册 43 个工具，其中 10 个供播放器使用，支持应用可见性设置的客户端会给智能体列出 33 个。返回值中的 `os`、`platform`、`supportedModes` 和 `videoDisplay` 可用于确认当前运行环境。如果暂时无法重载客户端，请区分本机服务自检与客户端内验证。
 
 | 位置或设置 | Windows | macOS |
 | --- | --- | --- |
@@ -127,9 +127,22 @@ Windows 路径在 JSON 中可用正斜杠，例如 `D:/创作素材/参考图 01
 1. 已登录时直接调用所需的查询工具、`spark_new_session` 或 `spark_prepare`，服务会自动连接。只有检查登录、切换账号等需要时才先调用 `spark_open`。
 2. 标签已确定时直接沿用。首次识别用 `spark_tags`，传 `primary` 可读取二级选项。`spark_new_session` 创建带标签的会话，`spark_binding` 单独检查绑定。
 3. 直接用 `spark_prepare` 核对标签、检查本地素材、设置参数、上传并核验引用。仅需离线检查时用 `spark_plan`。视频默认全能参考，自动采用有效的本段建议秒数。其他未指定的参数留空，按实际返回的选项询问。上传会把文件发送至网站，可能保留素材记录。
-4. 展示会话或画布、项目标签、模型、参数、提示词和素材清单。**用户明确同意本次消耗额度后**，只可由原客户端在 10 分钟内调用一次 `spark_submit`，传入原 `ticket`、相同 `tag` 与 `confirmSpend: true`。该参数是客户端的确认声明，服务无法独立判断谁发出了同意。
+4. 展示会话或画布、项目标签、模型、参数、提示词和素材清单。**用户明确同意本次消耗额度后**，每段只可由原客户端在 10 分钟内调用一次 `spark_submit`，传入原 `ticket`、相同 `tag` 与 `confirmSpend: true`。该参数是客户端的确认声明，服务无法独立判断谁发出了同意。
 5. 遇到 `unknown`、断线或超时，先用 `spark_tasks` 或 `spark_canvas_graph` 核对结果，不可直接重试。普通生成草稿仍存在且确认未提交时可用 `spark_review` 重新核对，无需再次上传。
 6. 观察到新视频任务后自动跟踪，完成后立即在原对话展示。修改同段提示词后沿用项目标签，只需重新确认本次额度。手动查询和下载可用 `spark_task`、`spark_download`，19 位任务 ID 始终保留为字符串。
+
+### 一次生成多段
+
+- 每段各自保留草稿和确认凭据，准备下一段不会让前一段作废。全部准备好后可以一次确认总额度，再逐段提交。每张凭据仍然只能提交一次。
+- 改写同一段需要用户同意覆盖，旧凭据随即失效。段落 ID 不同但片段名相同，也按同一段处理。
+- 某一段完成时，回执会用 `remaining` 列出还没回传的其他段。
+
+### 放进哪个会话
+
+- **同一项目、同一集：** 自动放进同一个会话。集数取自二级标签、片段名（如 `示例8-5-1` 是第 8 集）和会话标题。
+- **明确是新的一集，或项目还没有会话：** 传了 `newSession` 时直接新建。
+- **分不清：** 先问用户沿用哪个会话还是新建，选定前不创建、不上传。
+- **用户明确要求另建：** 传 `separateSession: true`。
 
 ### 搭配提示词导演 Skill
 
@@ -222,6 +235,16 @@ Windows 路径在 JSON 中可用正斜杠，例如 `D:/创作素材/参考图 01
 
 这些操作由卡片按钮触发。客户端需要允许内嵌应用调用本服务的工具。若仅支持显示，仍可播放、切分和在当前卡片临时标记，无法跨版本、持久保存或导出。客户端本身可能要求批准本地文件操作。
 
+### 回传后自动看片
+
+1. 视频生成好，先在播放器里给你看。
+2. 智能体接着用 `spark_watch` 看一遍，直接说出这段的问题。
+3. 你提修改意见后，智能体马上按意见给修改稿，不用重新看片，也不会问要不要顺带改它发现的问题。重新生成前仍会确认额度。
+
+- **默认在线看：** 用系统自带的视频组件从在线地址取几帧，拼成一张带秒数和镜头号的图，不保存文件。可以只看某个镜头或某段时间。
+- **需要本地文件时：** 智能体的视频工具只能读本地文件，或在线取帧失败时，自动存到系统临时目录，一天后清理。不会放进你的下载目录。
+- 拼图不含声音。平时预览和回传仍然不下载。
+
 ### 下载与导出
 
 只有用户明确要求把指定作品保存到本机，智能体才能单独调用 `spark_download`（会话）、`spark_canvas_download`（画布）或 `spark_asset_download`（作品库），并为这次调用传 `confirmDownload: true`。缺少确认会直接拒绝。该字段是客户端对用户意图的声明，MCP 无法直接读取聊天记录。即使用户同时要求生成和下载，也要先完成专属播放器回传，再单独保存。
@@ -287,6 +310,7 @@ macOS 和 Windows 会在所选本机文件夹内新建独立的 `SparkAI-…` �
 | 准备、复核、提交、等待视频回传、按回执重播、恢复任务 | `spark_prepare` · `spark_review` · `spark_submit` · `spark_delivery` · `spark_replay` · `spark_resume` |
 | 播放器专用，读取选片、切换版本、命名、保存切点和清单、导出和进度 | `spark_cut_list` · `spark_cut_play` · `spark_cut_fullscreen` · `spark_cut_opinions` · `spark_cut_name` · `spark_cut_timeline` · `spark_cut_edit` · `spark_cut_export` · `spark_cut_status` · `spark_cut_reveal` |
 | 按导演段落 ID 查询版本、进度和播放视频 | `spark_paragraph` |
+| 看成片画面、找问题 | `spark_watch` |
 | 查询历史、任务详情、视频下载 | `spark_tasks` · `spark_task` · `spark_download` |
 | 作品列表、详情、下载 | `spark_assets` · `spark_asset` · `spark_asset_download` |
 | 画布项目、打开、节点图、节点详情 | `spark_canvas_projects` · `spark_canvas_open` · `spark_canvas_graph` · `spark_canvas_node` |

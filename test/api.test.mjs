@@ -42,6 +42,7 @@ test('logged-in model query can start directly without first listing unrelated c
 
 test('a new session can connect directly but still validates the exact label before and after creation', async (t) => {
   const calls = [];
+  let made = false;
   t.mock.method(globalThis, 'fetch', async (url, opts) => {
     const route = opts.method + ' ' + url.pathname;
     calls.push(route);
@@ -51,14 +52,20 @@ test('a new session can connect directly but still validates the exact label bef
     if (route === 'POST ' + conv) {
       assert.deepEqual(JSON.parse(opts.body).tagIds, ['12']);
       result = '77';
+      made = true;
     }
-    if (route === 'GET ' + conv + '/page') result = [{ id: '77', title: '样片', tags: [{ id: '12' }] }];
+    if (route === 'GET ' + conv + '/page') result = made ? [{ id: '77', title: '样片', tags: [{ id: '12' }] }] : [];
     return Response.json({ status: 200, result });
   });
   const runtime = new Runtime({ read: async () => credentials });
   const res = await runtime.call('test', 'spark_new_session', { title: '样片', tag });
   assert.equal(res.tag.secondary, tag.secondary);
-  assert.deepEqual(calls, ['GET ' + conv + '-tag/enabled-list', 'POST ' + conv, 'GET ' + conv + '/page']);
+  assert.deepEqual(calls, [
+    'GET ' + conv + '-tag/enabled-list',
+    'GET ' + conv + '/page',
+    'POST ' + conv,
+    'GET ' + conv + '/page',
+  ]);
 });
 const tag = { primary: '合成项目', secondary: '第二集' };
 const video = { model: '离线模型', capability: '全能参考', duration: 6, ratio: '16:9', resolution: '720p' };
@@ -295,7 +302,7 @@ test('API conversation, binding and asset pagination preserve labels, IDs and pr
     '第三集',
   ]);
   await assert.rejects(run('spark_new_session', { title: '新建', tag: { primary: tag.primary } }), /二级/);
-  assert.equal((await run('spark_new_session', { title: '新建', tag })).tag.secondary, tag.secondary);
+  assert.equal((await run('spark_new_session', { title: '新建', tag, separateSession: true })).tag.secondary, tag.secondary);
   assert.equal(
     (await run('spark_bind', { tag: { ...tag, secondary: '第三集' }, confirmChange: true })).tag.secondary,
     '第三集',
