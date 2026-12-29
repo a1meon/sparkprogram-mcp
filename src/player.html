@@ -237,6 +237,7 @@
         --green: #147653;
         --amber: #99620f;
         --drop: #a05248;
+        --accent: #3168c9;
         font-variant-numeric: tabular-nums;
       }
       @media (prefers-color-scheme: dark) {
@@ -244,6 +245,7 @@
           --green: #74d4ad;
           --amber: #ebba70;
           --drop: #df968d;
+          --accent: #87b5fc;
         }
       }
       * {
@@ -280,7 +282,6 @@
         padding: 0 9px;
         border-radius: 8px;
         cursor: pointer;
-        transition: background-color 0.14s;
       }
       #deck button:hover:enabled,
       #deck select:hover:enabled {
@@ -373,9 +374,72 @@
       #deck #trim .line:first-child {
         min-height: 33px;
       }
-      #deck #trim #cutDrag {
+      /* The centre of a 10px native thumb travels from 5px to width - 5px. */
+      #deck .ruler {
+        position: relative;
         flex: 1;
-        min-width: 20px;
+        min-width: 24px;
+        height: 24px;
+      }
+      #deck .ruler input[type='range'] {
+        width: 100%;
+        padding: 0;
+        display: block;
+      }
+      #deck .ticks {
+        position: absolute;
+        inset: 0 5px;
+        pointer-events: none;
+      }
+      #seekMarks span {
+        position: absolute;
+        top: 3px;
+        height: 6px;
+        width: 1.5px;
+        transform: translateX(-50%);
+        background: var(--muted);
+        border-radius: 1px;
+      }
+      #deck #trim .ruler {
+        margin: 0 9px;
+      }
+      #deck #trim #cutMarkers button {
+        position: absolute;
+        pointer-events: auto;
+        top: -5px;
+        transform: translateX(-50%);
+        min-height: 14px;
+        padding: 0;
+        width: 15px;
+        background: transparent;
+        color: var(--muted);
+        align-items: flex-end;
+      }
+      #cutMarkers button::before {
+        content: '';
+        width: 3px;
+        height: 8px;
+        border-radius: 2px;
+        background: currentColor;
+      }
+      #deck #trim #cutMarkers button:is([aria-pressed='true'], :hover, :focus-visible) {
+        color: var(--accent);
+        z-index: 1;
+      }
+      #cutMarkers button[aria-pressed='true']::before {
+        width: 7px;
+        height: 10px;
+        border-radius: 2px 2px 4px 4px;
+      }
+      #deck #cutDrag::-webkit-slider-thumb {
+        background: var(--accent);
+      }
+      #deck #cutDrag::-moz-range-thumb {
+        background: var(--accent);
+      }
+      #deck #cutDuration {
+        font-size: 11px;
+        white-space: nowrap;
       }
       #deck #trim button,
       #deck #trim select {
@@ -399,9 +463,6 @@
       #deck #cutTime[aria-invalid='true'] {
         outline: 1px solid var(--drop);
       }
-      #deck #seek {
-        flex: 1;
-      }
       #deck #volume {
         width: 58px;
         margin-right: 6px;
@@ -412,6 +473,7 @@
         min-width: 73px;
       }
       #deck #toggle,
+      #deck #exportQuick,
       #deck #sound,
       #deck #full {
         width: 30px;
@@ -608,55 +670,114 @@
       #deck #tray:has(#ideas:not([hidden])) > :not(#ideas) {
         display: none;
       }
-      #deck #ideas {
+      #deck :is(#ideas, #alert) {
         display: flex;
         flex-direction: column;
         min-height: 0;
         height: 100%;
-        gap: 4px;
+        gap: 9px;
+        padding: 4px;
+        overflow: auto;
+        overscroll-behavior: contain;
+        scrollbar-width: thin;
       }
-      #deck #ideas .strip {
+      #deck :is(#ideas, #alert) .strip {
+        flex-shrink: 0;
+        padding: 0;
         margin: 0;
+        gap: 6px;
+        font-weight: 600;
+      }
+      #deck .panelIcon {
+        display: inline-flex;
+        padding-left: 3px;
+      }
+      #deck .panelIcon svg {
+        width: 16px;
+        height: 16px;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      #deck #ideaIcon {
+        color: var(--accent);
       }
       #deck #ideas textarea {
-        min-height: 38px;
-        flex: 1 1 74px;
+        flex: 1 1 84px;
+        min-height: 42px;
         width: 100%;
         resize: none;
-        border: 0;
-        border-radius: 7px;
+        outline: none;
+        border: 1px solid var(--line);
+        box-shadow: 0 1px 2px #00000005;
+        border-radius: 9px;
         background: Canvas;
-        color: inherit;
-        padding: 6px 8px;
-        font: 12px/1.5 system-ui;
+        color: var(--ink);
+        padding: 9px 10px;
+        font: 12px/1.6 system-ui;
         user-select: text;
+        scrollbar-width: thin;
+      }
+      #deck #ideas textarea:focus {
+        border-color: color-mix(in srgb, var(--accent) 62%, transparent);
+        box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 9%, transparent);
+      }
+      #deck #ideas textarea::placeholder {
+        color: var(--muted);
       }
       #deck #ideas button {
         min-height: 25px;
         font-size: 11px;
       }
-      #deck #draftState {
+      #deck #draftState,
+      #deck #exportContext {
         font-size: 10px;
         font-weight: 400;
         color: var(--muted);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      #deck #ideaTitle,
+      #deck #alert strong {
+        white-space: nowrap;
+        font-weight: 600;
       }
       #deck #ideaRows {
-        flex: 1 1 auto;
-        min-height: 0;
+        flex: 1 1 44%;
+        min-height: 30px;
         overflow: auto;
         overscroll-behavior: contain;
         scrollbar-width: thin;
       }
+      #deck #ideaRows:empty {
+        display: none;
+      }
       #deck #ideaRows button {
-        display: block;
+        display: flex;
+        justify-content: flex-start;
+        gap: 8px;
+        width: 100%;
         max-width: 100%;
+        text-align: left;
+        padding: 5px 7px;
+        min-height: 30px;
+      }
+      #deck .shotTag {
+        min-width: 42px;
+        color: var(--muted);
+        font-variant-numeric: tabular-nums;
+      }
+      #deck .excerpt {
         overflow: hidden;
         text-overflow: ellipsis;
-        text-align: left;
-        padding: 3px 6px;
+        white-space: nowrap;
       }
       #deck #ideaRows button[aria-pressed='true'] {
         background: Canvas;
+      }
+      #deck #ideaRows button[aria-pressed='true'] .shotTag {
+        font-weight: 600;
+        color: var(--accent);
       }
       #deck #ideas:has(#copyText:not([hidden])) :is(#changeText, #ideaRows, #sendIdeas) {
         display: none;
@@ -679,7 +800,7 @@
         width: 4px;
         height: 4px;
         border-radius: 50%;
-        background: #558be2;
+        background: var(--accent);
       }
       #deck #noteLine {
         gap: 6px;
@@ -903,12 +1024,8 @@
       #deck .take .choices[hidden] {
         display: none;
       }
-      #deck .dock:has(#alert:not([hidden])) :is(#tabs, .find, #rows, #actions) {
+      #deck .dock:has(#alert:not([hidden])) :is(#tabs, .find, #rows, #actions, #output) {
         display: none;
-      }
-      #deck #alert {
-        overflow: auto;
-        overscroll-behavior: contain;
       }
       #deck .take .choices button:not(.clip) {
         font-size: 11px;
@@ -966,10 +1083,69 @@
         display: none;
       }
       #deck #exportScope {
+        display: grid;
+        flex-shrink: 0;
+        grid-template-columns: 1fr 1.25fr 1fr;
+        padding: 3px;
+        border-radius: 9px;
+        background: var(--surface);
+      }
+      #deck #exportScope button {
+        font-size: 11px;
+        min-height: 26px;
+        padding: 0 2px;
+        color: var(--muted);
+        border-radius: 6px;
+      }
+      #deck #exportScope [aria-pressed='true'] {
         background: Canvas;
-        min-height: 27px;
-        margin-bottom: 6px;
+        color: var(--ink);
+        font-weight: 600;
+        box-shadow: 0 1px 3px #0000000f;
+      }
+      #deck .manifest {
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        gap: 10px;
+        padding: 12px;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: Canvas;
+      }
+      #deck #summary {
+        font-size: 14px;
+        font-weight: 600;
+        line-height: 1.35;
+      }
+      #deck .indexLine {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        color: var(--muted);
+        font-size: 11px;
+      }
+      #deck .indexLine span {
+        font:
+          550 10px/16px ui-monospace,
+          monospace;
+        letter-spacing: 0.03em;
+        padding: 0 5px;
+        background: var(--surface);
+        color: var(--ink);
+        border-radius: 4px;
+      }
+      #deck .indexLine span:first-child {
+        margin-left: auto;
+      }
+      #deck #ideas #sendIdeas,
+      #deck #alert #confirm {
         font-size: 12px;
+        font-weight: 550;
+        min-height: 33px;
+        gap: 7px;
+        border-radius: 9px;
       }
       #deck #actions:has(#sequence[hidden]) {
         justify-content: flex-end;
@@ -989,13 +1165,91 @@
         width: 15px;
         height: 15px;
       }
-      #deck #alert {
-        padding: 10px 0;
-        font-size: 12px;
-        color: var(--muted);
+      @media (prefers-reduced-motion: no-preference) {
+        #deck button,
+        #deck select,
+        #deck textarea,
+        #deck .caret,
+        #cutMarkers button::before {
+          transition:
+            color 140ms ease,
+            background-color 140ms ease,
+            opacity 140ms ease,
+            box-shadow 150ms ease,
+            border-color 150ms ease,
+            transform 150ms ease;
+        }
+        #deck button:enabled:active:not(#cutMarkers button) {
+          transform: scale(0.96);
+        }
+        #deck :is(#trim, #versions, #ideas, #alert):not([hidden]) {
+          animation: reveal-panel 180ms cubic-bezier(0.2, 0.7, 0.2, 1);
+        }
+        #deck [data-opinion]::before,
+        #deck [data-mark]::after,
+        #seekMarks span {
+          animation: fade-mark 130ms ease-out;
+        }
+        #deck :is(#exportQuick, #render)[aria-busy='true'] svg {
+          animation: saving 900ms ease-in-out infinite alternate;
+        }
+        @keyframes reveal-panel {
+          from {
+            opacity: 0;
+            transform: translateY(4px);
+          }
+          to {
+            opacity: 1;
+            transform: translateY(0);
+          }
+        }
+        @keyframes fade-mark {
+          from {
+            opacity: 0;
+          }
+          to {
+            opacity: 1;
+          }
+        }
+        @keyframes saving {
+          from {
+            opacity: 0.5;
+            transform: translateY(-2px);
+          }
+          to {
+            opacity: 1;
+            transform: translateY(2px);
+          }
+        }
       }
-      #deck #alert p {
-        margin: 0 0 7px;
+      @media (max-width: 599px) {
+        #deck :is(#ideas, #alert) {
+          gap: 4px;
+          padding: 0 3px;
+        }
+        #deck #ideas textarea {
+          font-size: 12px;
+          padding: 5px 8px;
+          flex-basis: 44px;
+        }
+        #deck #ideaRows {
+          flex-basis: 29px;
+          min-height: 29px;
+        }
+        #deck .manifest {
+          flex-direction: row;
+          align-items: center;
+          justify-content: space-between;
+          gap: 5px;
+          padding: 5px 7px;
+        }
+        #deck #summary {
+          font-size: 12px;
+        }
+        #deck #ideas #sendIdeas,
+        #deck #alert #confirm {
+          min-height: 28px;
+        }
       }
       @media (max-width: 599px) {
         body:has(#deck[data-panel]) video {
@@ -1035,6 +1289,15 @@
         }
       }
       @media (max-width: 465px) {
+        #deck #cutDuration {
+          display: none;
+        }
+        #deck #trim {
+          padding-right: 8px;
+        }
+        #deck .indexLine {
+          font-size: 0;
+        }
         #deck .edit {
           flex-wrap: wrap;
         }
@@ -1177,9 +1440,12 @@
         <div id="trim" tabindex="-1" role="group" aria-label="微调切点" hidden>
           <div class="line">
             <select id="cutEdge" aria-label="切点位置"></select>
-            <input id="cutDrag" type="range" step="0.001" aria-label="粗调切点" />
+            <div class="ruler">
+              <input id="cutDrag" type="range" step="0.001" aria-label="整片进度，拖动调整当前切点" />
+              <div id="cutMarkers" class="ticks" role="group" aria-label="选择切点"></div>
+            </div>
             <input id="cutTime" type="number" step="0.001" aria-label="切点秒数，精确到毫秒" />
-            <span class="muted">秒</span>
+            <span id="cutDuration" class="muted"></span>
           </div>
           <div class="line">
             <button id="framePrev" title="上一帧 · 左方向键">−1 帧</button>
@@ -1192,11 +1458,15 @@
         <div class="rail">
           <button id="toggle" aria-label="播放"></button>
           <span id="time">0:00 / 0:00</span>
-          <input id="seek" type="range" aria-label="播放进度" min="0" max="1" step="0.001" value="0" />
+          <div class="ruler">
+            <input id="seek" type="range" aria-label="播放进度" min="0" max="1" step="0.001" value="0" />
+            <div id="seekMarks" class="ticks" aria-hidden="true" hidden></div>
+          </div>
           <span id="spec"></span>
           <button id="sound" aria-label="取消静音"></button>
           <input id="volume" type="range" aria-label="音量" min="0" max="1" step="0.01" value="1" />
           <button id="speed" title="切换播放速度" aria-label="切换播放速度">1×</button>
+          <button id="exportQuick" aria-label="导出原片和选片索引" aria-controls="alert" disabled></button>
           <button id="full" aria-label="全屏"></button>
         </div>
         <div class="line edit">
@@ -1293,20 +1563,25 @@
       <div id="tray" class="dock" hidden>
         <div id="ideas" hidden>
           <div class="line strip">
-            <span id="ideaTitle"></span><span id="draftState" role="status"></span>
+            <span class="panelIcon" id="ideaIcon" aria-hidden="true"></span>
+            <span id="ideaTitle"></span>
+            <span id="draftState" role="status"></span>
             <button class="end" id="closeIdeas" aria-label="关闭修改意见"></button>
           </div>
           <textarea
             id="changeText"
             rows="3"
             maxlength="600"
-            placeholder="希望怎么改？"
+            placeholder="写下希望调整的画面或节奏…"
             aria-label="当前修改意见"
           ></textarea>
-          <div id="ideaRows"></div>
+          <div id="ideaRows" role="group" aria-label="本版修改意见，点击切换镜头"></div>
           <textarea id="copyText" aria-label="待发送意见" readonly hidden></textarea>
           <button id="copyIdeas" hidden>复制意见</button>
-          <button id="sendIdeas" class="primary" disabled>提交到对话</button>
+          <button id="sendIdeas" class="primary" disabled>
+            <span id="sendLabel">提交到对话</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6" /></svg>
+          </button>
         </div>
         <div id="tabs" class="line">
           <button id="all"></button>
@@ -1334,20 +1609,25 @@
         <div id="actions" class="line">
           <span class="muted" id="total"></span>
           <button id="sequence" class="end">连播</button>
-          <button id="render" class="primary" title="保存原片和选片索引">导出…</button>
+          <button id="render" class="primary" aria-controls="alert">导出</button>
         </div>
-        <div id="alert" hidden>
-          <select id="exportScope" aria-label="选择导出范围">
-            <option value="keep">仅采用</option>
-            <option value="usable">采用和备选</option>
-            <option value="all">全部标记（含不用）</option>
-          </select>
-          <p id="summary"></p>
-          <p>保存完整原片和选片索引。</p>
-          <div class="line">
-            <button id="cancel" class="end">取消</button>
-            <button id="confirm" class="primary">选择文件夹</button>
+        <div id="alert" role="group" aria-label="导出本段原片和选片索引" hidden>
+          <div class="line strip">
+            <span class="panelIcon" id="exportIcon" aria-hidden="true"></span>
+            <strong>导出原片</strong>
+            <span id="exportContext"></span>
+            <button class="end" id="cancel" aria-label="返回选片夹"></button>
           </div>
+          <div id="exportScope" role="group" aria-label="选择导出范围">
+            <button id="scopeKeep">仅采用</button>
+            <button id="scopeUsable">采用和备选</button>
+            <button id="scopeAll" title="包括标为不用的整片和镜头">全部标记</button>
+          </div>
+          <div class="manifest">
+            <div id="summary" role="status"></div>
+            <div class="indexLine">选片索引 <span>CSV</span><span>JSON</span></div>
+          </div>
+          <button id="confirm" class="primary" disabled>选择文件夹</button>
         </div>
         <div id="output" aria-label="保存位置"></div>
       </div>
@@ -1780,7 +2060,7 @@
         method: 'ui/initialize',
         params: {
           protocolVersion: '2026-01-26',
-          appInfo: { name: 'sparkprogram-player', version: '6.0.0' },
+          appInfo: { name: 'sparkprogram-player', version: '7.0.0' },
           appCapabilities: {},
         },
       });

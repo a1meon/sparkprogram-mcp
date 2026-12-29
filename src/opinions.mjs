@@ -58,6 +58,7 @@ export function mountOpinions(get, create, request, send, info, report) {
     input.disabled = !d || !!d.sending;
     if (get('ideas').hidden) return;
     get('ideaTitle').textContent = label(shot) + ' · 修改意见';
+    input.placeholder = shot === 'whole' ? '写下整片的调整方向…' : '希望这个镜头怎么改？';
     get('draftState').textContent = !d
       ? '读取中'
       : d.failed
@@ -70,7 +71,7 @@ export function mountOpinions(get, create, request, send, info, report) {
               ? '已保存'
               : '';
     sendButton.disabled = !rows.length || !!d?.sending || sent;
-    sendButton.textContent = d?.sending
+    get('sendLabel').textContent = d?.sending
       ? '正在提交…'
       : sent
         ? '已提交到对话'
@@ -79,14 +80,16 @@ export function mountOpinions(get, create, request, send, info, report) {
     const top = list.scrollTop;
     list.replaceChildren(
       ...rows.map((v) => {
-        const button = create('button', label(v.shot) + '  ' + v.text);
-        button.title = button.textContent;
+        const button = create('button');
+        button.append(create('span', label(v.shot), 'shotTag'), create('span', v.text, 'excerpt'));
+        button.title = label(v.shot) + ' · ' + v.text;
+        button.setAttribute('aria-label', button.title);
         button.setAttribute('aria-pressed', String(v.shot === shot));
         button.onclick = () => {
           const target = v.shot === 'whole' ? get('whole') : get('numbers').children[v.shot - 1];
           if (target && !target.disabled) target.click();
           else select(v.shot);
-          input.focus();
+          input.focus({ preventScroll: true });
         };
         return button;
       }),

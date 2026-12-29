@@ -108,7 +108,7 @@ async function playerFixture(hostCapabilities = {}) {
     '#whole': btn(),
     '#split': btn(),
     '#merge': btn(),
-    '#hint': {},
+    '#hint': btn(),
     '#numbers': {
       children: [],
       replaceChildren(...nodes) {

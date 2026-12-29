@@ -21,7 +21,9 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     keep: 'M4 12l5 5L20 6',
     maybe: 'M6 4h12v17l-6-4-6 4z',
     drop: 'M6 6l12 12m0-12L6 18',
-    suggest: 'M4 4h16v12H9l-5 4zM8 9h8M8 12h5',
+    suggest: 'M21 11.5a9 9 0 0 1-12.8 8.2L3 21l1.4-4.9A9 9 0 1 1 21 11.5Z M8.4 11.6h.1m3.45 0h.1m3.45 0h.1',
+    download: 'M12 3v12m-4.5-4.5L12 15l4.5-4.5M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3',
+    folder: 'M3 7V5a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Zm0 3h18',
     memo: 'M5 19l4-1L20 7l-3-3L6 15zM14 7l3 3',
     sync: 'M4 11a8 8 0 0114-4l2 2m0-5v5h-5M20 13a8 8 0 01-14 4l-2-2m0 5v-5h5',
     close: 'M6 6l12 12M18 6L6 18',
@@ -64,6 +66,7 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     items = [],
     revision,
     tab = 'keep',
+    scope = 'keep',
     canEdit = false,
     writing = false,
     loading = false,
@@ -419,6 +422,13 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
   };
   const rowNodes = new Map();
   function draw() {
+    const blocked = !canEdit || !!job || writing || loading || !revision;
+    for (const id of ['render', 'exportQuick']) {
+      const b = get(id);
+      b.disabled = blocked;
+      b.setAttribute('aria-busy', String(!!job));
+      b.title = job ? '正在导出…' : !canEdit ? '当前客户端不支持导出' : '导出完整原片和选片索引';
+    }
     if (get('tray').hidden || !get('ideas').hidden) return;
     const query = get('search').value?.trim().toLowerCase();
     const sequence = kept();
@@ -530,15 +540,13 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
       const visible = new Set(children);
       for (const [key, row] of rowNodes) if (!visible.has(row)) rowNodes.delete(key);
     }
-    const showSequence = tab === 'keep' && sequence.length > 0;
-    get('actions').hidden = !items.length || !!query;
+    const showSequence = !query && tab === 'keep' && sequence.length > 0;
     get('total').hidden = !showSequence;
     get('total').textContent = countLabel(sequence) + '  ·  ' + length(sequence).toFixed(1) + ' 秒';
     get('sequence').hidden = !showSequence && !queue;
     get('sequence').textContent = queue ? '停止连播' : '连播';
     get('sequence').disabled = writing;
     get('sequence').inert = loading;
-    get('render').disabled = !canEdit || !!job || writing || loading || !revision;
     if (!get('alert').hidden) exportSummary();
   }
   const render = () => {
@@ -689,15 +697,21 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
       render();
     }
   }
+  const scopes = { keep: 'scopeKeep', usable: 'scopeUsable', all: 'scopeAll' };
   function exportSummary() {
-    const marks = exportMarks(items, get('exportScope').value);
+    for (const [name, id] of Object.entries(scopes))
+      get(id).setAttribute('aria-pressed', String(name === scope));
+    get('exportContext').textContent = get('search').value?.trim() ? '本段 · 不受搜索限制' : '本段各版本';
+    const marks = exportMarks(items, scope);
     const files = new Set(marks.map((m) => m.taskId)).size;
-    get('summary').textContent = files + ' 条原片 · ' + marks.length + ' 条标记';
+    get('summary').textContent = !items.length
+      ? '请先标记整片或镜头'
+      : files + ' 条原片 · ' + marks.length + ' 条标记';
     get('confirm').disabled = !files || get('render').disabled;
   }
   async function runExport() {
     if (get('alert').hidden || get('confirm').disabled || get('render').disabled) return;
-    const selection = get('exportScope').value;
+    const selection = scope;
     get('alert').hidden = true;
     const token = generation;
     job = true;
@@ -740,6 +754,12 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     get(key).onclick = () => mark(key);
   }
   icon(get('suggest'), 'suggest', '修改意见');
+  icon(get('ideaIcon'), 'suggest', '修改意见');
+  icon(get('exportIcon'), 'download', '导出');
+  icon(get('exportQuick'), 'download', '导出原片和选片索引');
+  icon(get('render'), 'download', '导出', true);
+  icon(get('cancel'), 'close', '返回选片夹');
+  icon(get('confirm'), 'folder', '选择文件夹', true);
   icon(get('closeIdeas'), 'close', '关闭修改意见');
   get('suggest').onclick = () => {
     const open = get('ideas').hidden;
@@ -857,7 +877,7 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     else if (editing) {
       editing = undefined;
       draw();
-    } else if (!get('alert').hidden) get('alert').hidden = true;
+    } else if (!get('alert').hidden) get('cancel').click();
     else if (!get('ideas').hidden) get('closeIdeas').click();
     else if (!get('tray').hidden) get('closeTray').click();
   });
@@ -876,12 +896,27 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     if (get('render').disabled) return;
     const hasKeep = items.some((v) => v.decision === 'keep');
     const hasMaybe = items.some((v) => v.decision === 'maybe');
-    get('exportScope').value = (tab === 'maybe' || !hasKeep) && hasMaybe ? 'usable' : 'keep';
+    scope = (tab === 'maybe' || !hasKeep) && hasMaybe ? 'usable' : 'keep';
     get('alert').hidden = false;
     exportSummary();
+    get(scopes[scope]).focus({ preventScroll: true });
   };
-  get('exportScope').onchange = exportSummary;
-  get('cancel').onclick = () => (get('alert').hidden = true);
+  get('exportQuick').onclick = () => {
+    if (get('exportQuick').disabled) return;
+    if (!get('alert').hidden) return get('cancel').click();
+    showTray(true);
+    get('render').click();
+  };
+  for (const [name, id] of Object.entries(scopes)) {
+    get(id).onclick = () => {
+      scope = name;
+      exportSummary();
+    };
+  }
+  get('cancel').onclick = () => {
+    get('alert').hidden = true;
+    get('render').focus({ preventScroll: true });
+  };
   get('confirm').onclick = runExport;
   shots.persist(async (timeline, key = timelineKey) => {
     const taskId = meta.id,

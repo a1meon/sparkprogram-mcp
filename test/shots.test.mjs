@@ -83,6 +83,9 @@ function fixture(starts, count, scanner) {
     'trim',
     'cutEdge',
     'cutDrag',
+    'cutMarkers',
+    'cutDuration',
+    'seekMarks',
     'cutTime',
     'acceptCut',
     'cancelCut',
@@ -184,16 +187,142 @@ test('too few transitions preserve the planned count with an estimate and manual
     removeAttribute() {},
   };
   const { list, nodes, video } = fixture(undefined, 4, scanner);
-  t.mock.timers.tick(25);
+  for (let i = 0; i < 80; i++) {
+    scanner.currentTime = i / 10;
+    t.mock.timers.tick(25);
+  }
   scanner.onended();
   assert.equal(list.children.length, 4);
-  assert.match(nodes['#hint'].textContent, /估算/);
+  assert.equal(nodes['#hint'].textContent, '');
+  assert.ok(list.children.every((b) => !b.disabled && !b.title.includes('估算')));
   video.currentTime = 2.25;
   nodes['#split'].click();
   nodes['#acceptCut'].onclick();
   assert.equal(list.children.length, 4);
   list.children[1].click();
   assert.equal(video.currentTime, 2.25);
+});
+function idleDecoder() {
+  return {
+    currentTime: 0,
+    readyState: 2,
+    get brightness() {
+      return this.currentTime < 2 ? 21 : this.currentTime < 5 ? 213 : 38;
+    },
+    play: () => Promise.resolve(),
+    pause() {},
+    load() {},
+    removeAttribute() {},
+  };
+}
+test('blocked or stalled muted playback switches to sampling by seeking without seeking the main film', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  for (const blocked of [true, false]) {
+    const decoder = idleDecoder();
+    if (blocked) decoder.play = () => Promise.reject(Error('autoplay'));
+    const { video, list, nodes, controller } = fixture(undefined, 3, decoder);
+    const saved = [];
+    controller.persist((v) => saved.push(v));
+    video.currentTime = 0.73;
+    await Promise.resolve();
+    for (let i = 0; i < 200 && !saved.length; i++) {
+      t.mock.timers.tick(16);
+      decoder.onseeked?.();
+    }
+    assert.equal(saved.length, 1);
+    assert.equal(saved[0].shotStarts.length, 3);
+    assert.ok(Math.abs(saved[0].shotStarts[1] - 2) < 0.15);
+    assert.ok(Math.abs(saved[0].shotStarts[2] - 5) < 0.15);
+    assert.deepEqual(saved[0].estimates, []);
+    assert.ok(list.children.every((b) => !b.disabled));
+    assert.equal(nodes['#seekMarks'].children.length, 2);
+    assert.equal(video.currentTime, 0.73);
+    assert.equal(decoder.onseeked, null);
+    controller.reset();
+  }
+});
+test('throttled decoding fills skipped frames without losing the first transition', (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const decoder = idleDecoder();
+  const { controller, video } = fixture(undefined, 3, decoder);
+  const saved = [];
+  controller.persist((v) => saved.push(v));
+  t.mock.timers.tick(16);
+  decoder.currentTime = 3.25;
+  t.mock.timers.tick(16);
+  assert.ok(decoder.currentTime < 0.32);
+  for (let i = 0; i < 100 && !saved.length; i++) decoder.onseeked?.();
+  assert.equal(saved.length, 1);
+  assert.ok(Math.abs(saved[0].shotStarts[1] - 2) < 0.15);
+  assert.equal(video.currentTime, 0);
+  controller.reset();
+});
+test('an ended notification without decoded frames recovers from the beginning before caching', (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const decoder = idleDecoder();
+  const { controller, list } = fixture(undefined, 3, decoder);
+  const saved = [];
+  controller.persist((v) => saved.push(v));
+  decoder.currentTime = 8;
+  decoder.onended();
+  assert.equal(saved.length, 0);
+  assert.ok(decoder.currentTime < 0.32);
+  for (let i = 0; i < 100 && !saved.length; i++) decoder.onseeked?.();
+  assert.equal(saved.length, 1);
+  assert.ok(list.children.every((b) => !b.disabled));
+  assert.deepEqual(saved[0].estimates, []);
+  controller.reset();
+});
+test('manual editing interrupts scanning, cancellation resumes it and old callbacks cannot change edits', (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const decoder = idleDecoder();
+  const { nodes, video, controller } = fixture(undefined, 2, decoder);
+  const saved = [];
+  controller.persist((v) => saved.push(v));
+  assert.equal(nodes['#split'].disabled, false);
+  video.currentTime = 2.123;
+  let releases = 0;
+  decoder.load = () => releases++;
+  const old = decoder.onended;
+  nodes['#split'].click();
+  assert.equal(nodes['#trim'].hidden, false);
+  old();
+  assert.equal(saved.length, 0);
+  nodes['#cancelCut'].onclick();
+  assert.equal(typeof decoder.onended, 'function');
+  assert.equal(releases, 0);
+  nodes['#split'].click();
+  nodes['#acceptCut'].onclick();
+  t.mock.timers.tick(9000);
+  assert.deepEqual(
+    saved.map((v) => v.shotStarts),
+    [[0, 2.123]],
+  );
+  assert.equal(saved[0].manual, true);
+  controller.reset();
+});
+test('unreadable frames never cache invented times or permanently lock the scissors', (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const decoder = idleDecoder();
+  decoder.readyState = 0;
+  const { nodes, controller, video, list } = fixture(undefined, 3, decoder);
+  const saved = [];
+  controller.persist((v) => saved.push(v));
+  t.mock.timers.tick(3500);
+  assert.equal(nodes['#split'].disabled, false);
+  assert.match(nodes['#hint'].textContent, /手动/);
+  assert.equal(saved.length, 0);
+  for (const time of [1.7, 5.3]) {
+    video.currentTime = time;
+    nodes['#split'].click();
+    nodes['#acceptCut'].onclick();
+  }
+  assert.deepEqual(
+    saved.map((v) => v.shotStarts),
+    [[0, 1.7, 5.3]],
+  );
+  assert.ok(list.children.every((b) => !b.disabled));
+  controller.reset();
 });
 test('a selected shot loops alone, including native seeks and the final shot, then whole restores the full clip', () => {
   const { nodes, list, root, controller, video, handlers } = fixture([0, 1.25, 5]);
@@ -228,7 +357,8 @@ test('a selected shot loops alone, including native seeks and the final shot, th
   assert.equal(list.children.length, 2);
 });
 
-test('reopening uses valid cached cuts before starting a decoder and keeps manual timing', async () => {
+test('reopening uses valid cached cuts before starting a decoder and keeps manual timing', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
   let scans = 0;
   const scanner = {
     pause() {},
@@ -262,6 +392,11 @@ test('reopening uses valid cached cuts before starting a decoder and keeps manua
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(scans, 1);
   assert.equal(f.list.children.length, 9);
+  scanner.readyState = 2;
+  for (let i = 0; i < 80; i++) {
+    scanner.currentTime = i / 10;
+    t.mock.timers.tick(16);
+  }
   scanner.onended();
   assert.equal(edits.length, 2);
   assert.equal(edits[1].manual, false);

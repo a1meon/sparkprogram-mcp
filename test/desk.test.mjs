@@ -261,6 +261,7 @@ test('whole and shot feedback are independent of ratings, saved by version and s
   const posts = () => messages.filter((m) => m.method === 'ui/message');
   n.suggest.click();
   assert.equal(n.ideas.hidden, false);
+  assert.match(n.suggest.children[0].children[0].d, /[aAcC]/);
   assert.equal(n.sendIdeas.disabled, true);
   for (const [i, text] of [
     [2, '让人物先停顿'],
@@ -275,6 +276,8 @@ test('whole and shot feedback are independent of ratings, saved by version and s
   }
   assert.equal(posts().length, 0);
   assert.equal(n.ideaRows.children.length, 3);
+  assert.equal(n.ideaRows.children[1].children[0].textContent, '镜头 01');
+  assert.equal(n.ideaRows.children[1].children[1].textContent, '改成近景');
   assert.equal(n.numbers.children[1].dataset.opinion, 'true');
   assert.equal(items().length, 1);
   assert.equal(items()[0].note, '私人选片备注');
@@ -457,6 +460,37 @@ test('the version menu never opens the tray, changes its state or resizes the fi
   assert.match(html, /prefers-reduced-motion: no-preference[^@]*#tray[^@]*transition:/);
   assert.doesNotMatch(html, /导出 MP4/);
 });
+test('export shortcut opens the same confirmation, keeps the tray height and never exports without a mark', async () => {
+  const { n, requests } = fixture();
+  await flush();
+  n.exportQuick.click();
+  assert.equal(n.tray.hidden, false);
+  assert.equal(n.alert.hidden, false);
+  assert.equal(n.confirm.disabled, true);
+  assert.match(n.summary.textContent, /先标记/);
+  n.confirm.click();
+  n.cancel.click();
+  assert.equal(n.alert.hidden, true);
+  assert.equal(n.tray.hidden, false);
+  n.keep.click();
+  await flush();
+  n.closeTray.click();
+  n.exportQuick.click();
+  assert.match(n.summary.textContent, /1 条原片.*1 条标记/);
+  assert.equal(n.confirm.disabled, false);
+  assert.ok(!requests.some((r) => r.name === 'spark_cut_export'));
+});
+test('a tray containing only rejected shots requires opting into all before export', async () => {
+  const { n } = fixture(true, {
+    initial: [{ taskId: '10', source: 'session', shot: 1, decision: 'drop', start: 0, end: 2, note: '' }],
+  });
+  await flush();
+  n.exportQuick.click();
+  assert.equal(n.scopeKeep['aria-pressed'], 'true');
+  assert.equal(n.confirm.disabled, true);
+  n.scopeAll.click();
+  assert.equal(n.confirm.disabled, false);
+});
 test('export panel counts marks independently from playback and requires a deliberate choice', async () => {
   const initial = ['keep', 'keep', 'maybe', 'drop'].map((decision, i) => ({
     taskId: i < 2 ? '10' : '11',
@@ -472,16 +506,16 @@ test('export panel counts marks independently from playback and requires a delib
   n.library.click();
   await flush();
   n.render.click();
-  assert.equal(n.exportScope.value, 'keep');
+  assert.equal(n.scopeKeep['aria-pressed'], 'true');
   assert.match(n.summary.textContent, /1 条原片.*2 条标记/);
   n.cancel.click();
   n.backup.click();
   assert.equal(n.actions.hidden, false);
   n.render.click();
-  assert.equal(n.exportScope.value, 'usable');
+  assert.equal(n.scopeUsable['aria-pressed'], 'true');
   assert.match(n.summary.textContent, /2 条原片.*3 条标记/);
-  n.exportScope.value = 'all';
-  n.exportScope.onchange();
+  n.scopeAll.click();
+  assert.equal(n.scopeAll['aria-pressed'], 'true');
   assert.match(n.summary.textContent, /2 条原片.*4 条标记/);
   assert.ok(!requests.some((q) => q.name === 'spark_cut_export'));
   n.confirm.click();
@@ -491,13 +525,19 @@ test('export panel counts marks independently from playback and requires a delib
     ['all'],
   );
 });
-test('automatic detection saves once and a new card restores every number with no second video stream', async () => {
+test('automatic detection saves once and a new card restores every number with no second video stream', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
   const config = { timelines: new Map(), start: { ...takes[0], scan: true } };
   const first = fixture(true, config);
   await flush();
   const decoder = first.newest();
   assert.notEqual(decoder === first.video, true);
   assert.ok(first.n.numbers.children.every((b) => b.disabled));
+  decoder.readyState = 2;
+  for (let i = 0; i < 60; i++) {
+    decoder.currentTime = i / 10;
+    t.mock.timers.tick(16);
+  }
   decoder.onended();
   await flush();
   assert.equal(config.timelines.get('10').shotStarts.length, 3);
@@ -667,6 +707,32 @@ test('compact controls search all decisions by recovered ID or version without c
   n.library.click();
   assert.equal(n.tray.hidden, true);
   assert.equal(n.deck.dataset.panel, undefined);
+});
+test('entire film ruler shows all boundaries, supports direct selection, and refuses out-of-order edits', async () => {
+  const { n, video } = fixture();
+  await flush();
+  assert.equal(n.seekMarks.children.length, 2);
+  n.numbers.children[0].click();
+  assert.ok(n.seekMarks.hidden);
+  n.split.click();
+  assert.equal(Number(n.cutDrag.min), 0);
+  assert.equal(Number(n.cutDrag.max), video.duration);
+  assert.equal(n.cutMarkers.children.length, 2);
+  n.cutMarkers.children[1].click();
+  assert.equal(n.cutEdge.value, '2');
+  assert.equal(n.cutTime.value, '4.000');
+  assert.equal(n.cutMarkers.children[1]['aria-pressed'], 'true');
+  n.cutDrag.value = '0.5';
+  n.cutDrag.oninput();
+  assert.equal(video.currentTime, 0.5);
+  assert.equal(n.acceptCut.disabled, true);
+  n.cutDrag.value = '4.65';
+  n.cutDrag.oninput();
+  n.acceptCut.click();
+  await flush();
+  assert.equal(n.seekMarks.hidden, false);
+  assert.ok(Math.abs(parseFloat(n.seekMarks.children[1].style.left) - 77.5) < 1e-8);
+  assert.equal(n.numbers.children.length, 3);
 });
 test('precision mode locks the chosen boundary, rejects crossings and restores on cancel', async () => {
   const timelines = new Map();
@@ -987,7 +1053,17 @@ test('the actual embedded player compares a shot, saves three decisions, reorder
   n.search.value = '表情自然';
   n.search.oninput();
   assert.equal(n.rows.children.length, 1);
-  assert.equal(n.actions.hidden, true);
+  assert.equal(n.actions.hidden, false);
+  assert.equal(n.total.hidden, true);
+  assert.equal(n.sequence.hidden, true);
+  assert.equal(n.render.disabled, false);
+  n.render.click();
+  assert.equal(n.alert.hidden, false);
+  n.scopeAll.click();
+  assert.equal(n.scopeAll['aria-pressed'], 'true');
+  assert.match(n.exportContext.textContent, /不受搜索限制/);
+  n.cancel.click();
+  assert.equal(n.alert.hidden, true);
   n.search.value = '';
   n.search.oninput();
   n.rows.children[1].children[3].click();

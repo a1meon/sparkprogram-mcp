@@ -1,11 +1,12 @@
 // The edit is provisional. Only Apply changes starts or persists the timeline.
-export function mountTrim(doc, commit) {
+export function mountTrim(doc, commit, onCancel) {
   const el = (id) => doc?.querySelector?.('#' + id);
   const bar = el('trim');
   if (!bar) return;
   const edge = el('cutEdge'),
     clock = el('cutTime'),
     rail = el('cutDrag'),
+    markers = el('cutMarkers'),
     accept = el('acceptCut');
   const before = el('framePrev'),
     after = el('frameNext'),
@@ -18,9 +19,14 @@ export function mountTrim(doc, commit) {
     before.textContent = e.frames ? '−1 帧' : '−10 ms';
     after.textContent = e.frames ? '+1 帧' : '+10 ms';
     for (const b of [before, after, preview, accept]) b.disabled = e.busy || !e.valid;
-    for (const b of [clock, edge, rail]) b.disabled = e.busy;
+    for (const b of [clock, edge, rail, ...markers.children]) b.disabled = e.busy;
     bar.setAttribute('aria-busy', String(e.busy));
     clock.setAttribute('aria-invalid', String(!e.valid));
+  }
+  function progress(t) {
+    rail.value = String(t);
+    rail.style.setProperty('--fill', (100 * t) / edit.video.duration + '%');
+    rail.setAttribute('aria-valuetext', t.toFixed(3) + ' 秒');
   }
   function position(t, typing = false) {
     const e = edit;
@@ -34,10 +40,11 @@ export function mountTrim(doc, commit) {
       (e.index !== 0 || e.starts.every((start) => Math.abs(t - start) >= 0.079999));
     clock.title = e.valid ? '切点秒数，精确到毫秒' : '请与相邻切点至少相隔 80 毫秒';
     if (!typing) clock.value = t.toFixed(3);
-    if (e.valid) {
+    // Scrub the whole film, but only let Apply move the selected boundary
+    // within its neighbours. An invalid numeric entry leaves the picture alone.
+    if (e.valid || (!typing && Number.isFinite(t) && t >= 0 && t <= e.video.duration)) {
       e.time = t;
-      rail.value = String(t);
-      rail.style.setProperty('--fill', (100 * (t - e.lo)) / Math.max(0.000001, e.hi - e.lo) + '%');
+      progress(t);
       e.video.currentTime = t;
     }
     controls();
@@ -48,8 +55,8 @@ export function mountTrim(doc, commit) {
     e.index = i;
     e.lo = i ? e.starts[i - 1] + 0.08 : 0.08;
     e.hi = (i ? (e.starts[i + 1] ?? e.video.duration) : e.video.duration) - 0.08;
-    rail.min = String(e.lo);
-    rail.max = String(e.hi);
+    for (const [j, marker] of Array.from(markers.children).entries())
+      marker.setAttribute('aria-pressed', String(i === j + 1));
     const near = initial && (!i || Math.abs(e.original - e.starts[i]) <= 0.8);
     position(near ? Math.min(e.hi, Math.max(e.lo, e.original)) : (e.starts[i] ?? e.original));
   }
@@ -66,7 +73,11 @@ export function mountTrim(doc, commit) {
     };
     video.pause();
     video.loop = false;
-    const options = [];
+    rail.min = '0';
+    rail.max = String(video.duration);
+    el('cutDuration').textContent = '/ ' + video.duration.toFixed(3) + ' 秒';
+    const options = [],
+      ticks = [];
     let nearest = 0;
     for (let i = 1; i < starts.length; i++) {
       if (!nearest || Math.abs(starts[i] - edit.original) < Math.abs(starts[nearest] - edit.original))
@@ -75,7 +86,19 @@ export function mountTrim(doc, commit) {
       option.textContent = pad(i) + ' → ' + pad(i + 1);
       option.value = String(i);
       options.push(option);
+      const tick = doc.createElement('button');
+      tick.type = 'button';
+      tick.style.left = (100 * starts[i]) / video.duration + '%';
+      tick.title = option.textContent + ' · ' + starts[i].toFixed(3) + ' 秒';
+      tick.setAttribute('aria-label', tick.title);
+      tick.addEventListener('click', () => {
+        if (!edit || edit.busy) return;
+        edge.value = String(i);
+        pick();
+      });
+      ticks.push(tick);
     }
+    markers.replaceChildren(...ticks);
     if (starts.length < (wanted || 120)) {
       const option = doc.createElement('option');
       option.textContent = '新切点';
@@ -102,6 +125,7 @@ export function mountTrim(doc, commit) {
     if (cancel) {
       e.video.currentTime = e.original;
       if (e.playing) e.video.play()?.catch(() => {});
+      onCancel?.();
     }
   }
   // Ask the decoder for the actual presentation timestamp at a seek position.
@@ -215,6 +239,7 @@ export function mountTrim(doc, commit) {
       if (!edit) return false;
       if (edit.preview && (edit.video.ended || edit.video.currentTime >= edit.time + 0.45))
         position(edit.time);
+      else if (edit.preview) progress(edit.video.currentTime);
       return true;
     },
   };

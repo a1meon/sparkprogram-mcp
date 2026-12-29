@@ -66,6 +66,7 @@ export function detectCuts(onCut, onScore = () => {}) {
 
 export function mountShots(video, root) {
   const get = (key) => root.querySelector(key);
+  const marks = root.ownerDocument?.querySelector?.('#seekMarks');
   const whole = get('#whole'),
     list = get('#numbers'),
     split = get('#split'),
@@ -77,9 +78,11 @@ export function mountShots(video, root) {
     active = false,
     complete = false,
     restoring = false,
+    interrupted = false,
     manual = false,
     animation,
     scanner,
+    resumeScan,
     interval,
     epoch = 0;
   const estimates = new Set();
@@ -94,26 +97,34 @@ export function mountShots(video, root) {
     saved ?? (selected === null ? null : { shot: starts.indexOf(selected) + 1, start: selected, end: end() });
   const enabled = (i) => active && i < starts.length && (i + 1 < starts.length || complete);
   function refresh() {
+    if (marks) marks.hidden = selected !== null || starts.length < 2;
     whole.disabled = !active;
     whole.setAttribute('aria-pressed', String(selected === null));
     for (const [i, button] of Array.from(list.children).entries()) {
       button.disabled = !enabled(i);
       button.setAttribute('aria-pressed', String(saved ? saved.shot === i + 1 : starts[i] === selected));
       const range = button.disabled
-        ? '正在识别切点'
+        ? hint.textContent || '正在识别切点'
         : stamp(starts[i]) + ' – ' + stamp(starts[i + 1] ?? duration());
-      const inferred = estimates.has(starts[i]) || estimates.has(starts[i + 1]);
-      button.title = '镜头 ' + button.textContent + ' · ' + range + (inferred ? '（估算）' : '');
+      button.title = '镜头 ' + button.textContent + ' · ' + range;
       button.setAttribute('aria-label', button.title);
     }
     merge.hidden = !!saved || !!wanted || !(selected > 0);
-    split.disabled = !active || restoring || !!scanner;
+    split.disabled = !active || restoring;
     split.hidden = wanted === 1;
-    split.title = scanner ? '正在识别切点' : starts.length > 1 ? '微调切点 · 可逐帧预览' : '添加切点';
+    split.title = starts.length > 1 ? '微调切点 · 可逐帧预览' : '手动添加切点';
     split.setAttribute('aria-label', split.title);
     onChange(range());
   }
   function render() {
+    if (marks)
+      marks.replaceChildren(
+        ...starts.slice(1).map((t) => {
+          const tick = root.ownerDocument.createElement('span');
+          tick.style.left = (100 * t) / duration() + '%';
+          return tick;
+        }),
+      );
     const n = wanted || starts.length;
     if (n !== list.children.length) {
       list.replaceChildren(
@@ -208,11 +219,12 @@ export function mountShots(video, root) {
   }
   function release() {
     if (interval != null) clearInterval(interval);
-    interval = null;
+    interval = resumeScan = null;
+    interrupted = false;
     if (scanner) {
       const s = scanner;
       scanner = null;
-      s.onended = s.onerror = null;
+      s.onended = s.onerror = s.onseeked = null;
       s.pause();
       s.removeAttribute('src');
       s.load();
@@ -224,7 +236,8 @@ export function mountShots(video, root) {
     release();
     const missing = wanted - starts.length;
     if (noAccess && (missing > 0 || (!wanted && starts.length === 1 && !manual))) {
-      hint.textContent = '请手动切分';
+      hint.setAttribute('aria-live', 'polite');
+      hint.textContent = '手动切分';
       render();
       return;
     }
@@ -248,7 +261,8 @@ export function mountShots(video, root) {
     if (persist && (!wanted || starts.length === wanted)) {
       onPersist({ duration: duration(), shotStarts: starts.slice(), estimates: [...estimates], manual });
     }
-    hint.textContent = estimates.size ? '切点估算' : noAccess && !manual ? '可手动切分' : '';
+    hint.setAttribute('aria-live', 'polite');
+    hint.textContent = noAccess && !manual && !wanted ? '可手动切分' : '';
     render();
   }
   function scan() {
@@ -258,6 +272,8 @@ export function mountShots(video, root) {
       finish([], true);
       return;
     }
+    hint.textContent = '识别中';
+    hint.setAttribute('aria-live', 'off');
     const candidates = [];
     const s = root.ownerDocument.createElement('video');
     if (!s) {
@@ -265,8 +281,9 @@ export function mountShots(video, root) {
       return;
     }
     scanner = s;
+    const scanning = () => scanner === s && !interrupted;
     const fallback = () => {
-      if (scanner === s) finish(candidates, true);
+      if (scanning()) finish(candidates, true);
     };
     try {
       const canvas = root.ownerDocument.createElement('canvas');
@@ -283,32 +300,88 @@ export function mountShots(video, root) {
         },
       );
       let last = -1,
-        unchanged = 0;
-      s.muted = true;
-      s.playsInline = true;
-      s.crossOrigin = 'anonymous';
-      s.onerror = fallback;
-      s.onended = () => {
-        if (scanner === s) finish(candidates, false, true);
+        unchanged = 0,
+        stepping = false,
+        percent = -1;
+      const done = () => {
+        if (scanning()) finish(candidates, false, true);
       };
-      s.src = video.currentSrc || video.src;
-      s.playbackRate = 4;
-      interval = setInterval(() => {
-        if (scanner !== s) return;
-        if (s.readyState < 2 || s.currentTime - last < 0.015) {
-          if (++unchanged > 500) fallback();
-          return;
-        }
+      const readFrame = () => {
+        if (!scanning() || s.readyState < 2 || s.seeking || s.currentTime - last < 0.015) return;
+        // A throttled timer can skip whole shots at 4x. Rewind this
+        // decoder to the last sampled area instead of comparing a large gap.
+        if (!stepping && s.currentTime - Math.max(0, last) >= 0.32) return seekInstead();
         unchanged = 0;
         last = s.currentTime;
         try {
           ctx.drawImage(s, 0, 0, 40, 24);
           sample(ctx.getImageData(0, 0, 40, 24).data, last);
+          const progress = Math.min(99, Math.floor((100 * last) / duration()));
+          if (percent !== progress) {
+            percent = progress;
+            hint.textContent = '识别 ' + percent + '%';
+          }
+          if (stepping) {
+            if (last >= duration() - 0.035) return done();
+            s.currentTime = Math.min(duration() - 0.005, last + 0.1);
+          }
         } catch {
           fallback();
         }
+      };
+      // Some embedded clients allow decoding but block autoplay or suspend
+      // detached media. Keep sampling this decoder, one completed seek at a time.
+      const seekInstead = () => {
+        if (!scanning() || stepping) return;
+        stepping = true;
+        unchanged = 0;
+        s.pause();
+        s.onseeked = readFrame;
+        try {
+          if (last < 0) {
+            if (s.currentTime >= 0.32) s.currentTime = 0;
+            else readFrame();
+          } else if (last >= duration() - 0.035) done();
+          else s.currentTime = Math.min(duration() - 0.005, last + 0.1);
+        } catch {
+          fallback();
+        }
+      };
+      s.muted = true;
+      s.playsInline = true;
+      s.preload = 'auto';
+      s.crossOrigin = 'anonymous';
+      s.onerror = fallback;
+      s.onended = () => {
+        if (!scanning()) return;
+        // A backgrounded card can receive 'ended' before its first timer tick.
+        // Never save a synthetic timeline just because the stream ended.
+        if (last < 0 || duration() - last >= 0.32) return seekInstead();
+        done();
+      };
+      s.src = video.currentSrc || video.src;
+      interval = setInterval(() => {
+        if (!scanning()) return;
+        readFrame();
+        if (++unchanged > (stepping ? 130 : 60)) {
+          if (stepping) fallback();
+          else seekInstead();
+        }
       }, 16);
-      s.play()?.catch(fallback);
+      resumeScan = () => {
+        interrupted = false;
+        unchanged = 0;
+        if (s.error) return fallback();
+        if (stepping) return readFrame();
+        if (s.ended) return s.onended();
+        try {
+          s.playbackRate = 4;
+          s.play()?.catch(seekInstead);
+        } catch {
+          seekInstead();
+        }
+      };
+      resumeScan();
     } catch {
       fallback();
     }
@@ -328,13 +401,20 @@ export function mountShots(video, root) {
     saved = advance = undefined;
     selected = null;
     manual = true;
-    finish([], !complete, true);
+    if (interrupted && wanted > starts.length) {
+      render();
+      resumeScan();
+    } else finish([], !complete, true);
     return true;
   }
-  const trim = mountTrim(root.ownerDocument, commitCut);
+  const trim = mountTrim(root.ownerDocument, commitCut, () => {
+    if (interrupted) resumeScan();
+  });
   split.addEventListener('click', () => {
-    if (restoring || !active || scanner) return;
-    trim?.open(video, starts, wanted);
+    if (!trim || restoring || !active) return;
+    interrupted = !!scanner;
+    if (interrupted) scanner.pause();
+    trim.open(video, starts, wanted);
   });
   merge.addEventListener('click', () => {
     if (wanted || !(selected > 0)) return;
@@ -373,7 +453,8 @@ export function mountShots(video, root) {
     release();
     if (animation != null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(animation);
     animation = null;
-    active = complete = manual = restoring = false;
+    active = complete = manual = restoring = interrupted = false;
+    marks?.replaceChildren();
     selected = null;
     starts = [];
     estimates.clear();
@@ -440,7 +521,6 @@ export function mountShots(video, root) {
           );
         return finish();
       }
-      hint.textContent = '识别中';
       render();
       scan();
     }
