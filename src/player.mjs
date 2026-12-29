@@ -4,7 +4,7 @@ import { detectCuts, mountShots, selectedClips } from './shot-controls.mjs';
 import { mountDesk } from './desk.mjs';
 
 // Use a fresh URI so clients don't reuse a cached, non-interactive receipt.
-const uri = 'ui://sparkprogram/player-v3.html';
+const uri = 'ui://sparkprogram/player-v4.html';
 const mimeType = 'text/html;profile=mcp-app';
 const _meta = { ui: { csp: { resourceDomains: [mediaOrigin] } } };
 export const playerTools = [
@@ -32,10 +32,15 @@ export function playerDocument() {
 export function registerPlayer(server) {
   const text = playerDocument();
   // Historical chat cards can request the URI that was advertised at creation.
-  const resources = [uri, 'ui://sparkprogram/player-v2.html', 'ui://sparkprogram/player.html'];
+  const resources = [
+    uri,
+    'ui://sparkprogram/player-v3.html',
+    'ui://sparkprogram/player-v2.html',
+    'ui://sparkprogram/player.html',
+  ];
   for (const [i, address] of resources.entries()) {
     server.registerResource(
-      i ? 'SparkAI 视频（兼容 v' + (3 - i) + '）' : 'SparkAI 视频',
+      i ? 'SparkAI 视频（兼容 v' + (4 - i) + '）' : 'SparkAI 视频',
       address,
       { mimeType, _meta },
       async () => ({

@@ -21,6 +21,7 @@ export function mountDesk(video, root, shots, request, replaceVideo) {
     drop: 'M6 6l12 12m0-12L6 18',
     memo: 'M5 19l4-1L20 7l-3-3L6 15zM14 7l3 3',
     sync: 'M4 11a8 8 0 0114-4l2 2m0-5v5h-5M20 13a8 8 0 01-14 4l-2-2m0 5v-5h5',
+    close: 'M6 6l12 12M18 6L6 18',
     up: 'M6 15l6-6 6 6',
     down: 'M6 9l6 6 6-6',
   };
@@ -41,10 +42,20 @@ export function mountDesk(video, root, shots, request, replaceVideo) {
   const time = (n) => Math.floor(n / 60) + ':' + String(Math.floor(n % 60)).padStart(2, '0');
   const pad = (i) => String(i).padStart(2, '0');
   const stamp = (n) => time(n) + '.' + String(Math.floor(n * 10) % 10);
-  const label = (v) => v.paragraphId || '任务 ' + String(v.taskId || '').slice(-6);
+  const normalize = (s) =>
+    String(s ?? '')
+      .normalize('NFKC')
+      .toLowerCase()
+      .replace(/[\s_\-‐‑‒–—−]+/gu, '');
   const report = (s) => (get('feedback').textContent = s);
   let meta = {},
     takes = [],
+    catalog = [],
+    includeTasks = [],
+    lastTab = 'keep',
+    editing,
+    returnToTray = false,
+    lastRead = 0,
     recent = [],
     timelineKey,
     items = [],
@@ -62,8 +73,31 @@ export function mountDesk(video, root, shots, request, replaceVideo) {
     readId = 0,
     playId = 0;
   const index = () => takes.findIndex((t) => t.taskId === meta.id);
+  const identity = (v) => {
+    const own = takes.findIndex((t) => t.taskId === v.taskId);
+    const known = own >= 0 ? takes[own] : catalog.find((t) => t.taskId === v.taskId);
+    const version = known?.version ?? v.version ?? (own >= 0 ? own + 1 : undefined);
+    const paragraphId = known?.paragraphId ?? v.paragraphId;
+    const name = paragraphId || '任务 ' + String(v.taskId || '').slice(-6);
+    const segmentName = known?.segmentName ?? v.segmentName;
+    const clip = v.shot
+      ? (segmentName || paragraphId || name) +
+        '-' +
+        (version ?? 1) +
+        '-' +
+        (v.shot === 'whole' ? '整片' : pad(v.shot))
+      : '';
+    return {
+      version,
+      paragraphId,
+      segmentName,
+      clip,
+      title: (version ? 'V' + version + '  ·  ' : '') + name,
+    };
+  };
   const current = () =>
-    takes[index()] || {
+    takes[index()] ||
+    catalog.find((v) => v.taskId === meta.id && v.source) || {
       taskId: meta.id,
       paragraphId: meta.match === 'prompt' ? undefined : meta.paragraphId,
       source: meta.source ?? 'session',
@@ -74,7 +108,7 @@ export function mountDesk(video, root, shots, request, replaceVideo) {
   function menuSources() {
     const options = index() >= 0 ? takes.slice() : [current()];
     const seen = new Set(options.map((v) => v.taskId));
-    for (const { taskId, source, paragraphId } of [...items, ...recent]) {
+    for (const { taskId, source, paragraphId } of [...catalog, ...items, ...recent]) {
       if (!taskId || seen.has(taskId)) continue;
       seen.add(taskId);
       options.push({ taskId, source, paragraphId });
@@ -193,42 +227,44 @@ export function mountDesk(video, root, shots, request, replaceVideo) {
     spec.title = spec.textContent;
     const menu = get('version');
     const options = menuSources();
-    const show = options.length > 1;
-    get('idLabel').textContent = show ? '' : item.paragraphId || meta.paragraphId || '';
-    menu.hidden = !show;
-    if (show) {
-      menu.replaceChildren(
-        ...options.map((take, i) => {
-          const marks = items.filter((v) => v.taskId === take.taskId);
-          const whole = marks.find((v) => v.shot === 'whole');
-          const n = marks.filter((v) => v.decision === 'keep').length;
-          const status = whole ? '整片' + decisions[whole.decision] : n ? '采用 ' + n : '';
-          const related = index() >= 0 && i < takes.length;
-          const count = recent.find((v) => v.taskId === take.taskId)?.shotCount;
-          const prefix = related
-            ? 'V' + (i + 1)
-            : take.taskId === meta.id
-              ? '当前'
-              : marks.length
-                ? '已标记'
-                : '最近';
-          const name = label(take) + (!related && take.paragraphId ? '  #' + take.taskId.slice(-5) : '');
-          const o = create(
-            'option',
-            prefix +
-              '   ' +
-              name +
-              (!related && count ? ' · ' + count + ' 镜' : '') +
-              (status ? '  ·  ' + status : ''),
-          );
-          o.value = take.taskId;
-          return o;
-        }),
-      );
-      menu.value = meta.id;
-    }
+    const info = identity(item);
+    get('vLabel').textContent = info.version ? 'V' + info.version : '';
+    get('idLabel').textContent = info.paragraphId || '版本';
+    menu.hidden = !meta.id;
+    menu.title = [info.title, info.segmentName, spec.title].filter(Boolean).join(' · ');
+    menu.setAttribute('aria-label', '切换版本，' + menu.title);
     menu.disabled = writing;
     menu.inert = loading;
+    if (get('versions').hidden || root.dataset.panel === 'mix') return;
+    get('menuTitle').textContent = info.segmentName || '切换版本';
+    const list = get('options');
+    const choices = options.map((take) => {
+      const marks = items.filter((v) => v.taskId === take.taskId);
+      const whole = marks.find((v) => v.shot === 'whole');
+      const n = marks.filter((v) => v.decision === 'keep').length;
+      const status = whole ? '整片' + decisions[whole.decision] : n ? '采用 ' + n : '';
+      const count =
+        take.shotCount ??
+        catalog.find((t) => t.taskId === take.taskId)?.shotCount ??
+        recent.find((t) => t.taskId === take.taskId)?.shotCount ??
+        (take.taskId === meta.id ? meta.shotCount : undefined);
+      const name = identity(take).title;
+      const detail = [count && count + ' 镜', take.resolution, status].filter(Boolean).join(' · ');
+      const b = create('button');
+      b.value = take.taskId;
+      b.title = [name, detail].filter(Boolean).join(' · ');
+      b.setAttribute('aria-pressed', String(take.taskId === meta.id));
+      b.disabled = writing || loading;
+      b.append(create('span', name, 'takeCode'), create('span', detail || '查看此版本', 'muted'));
+      b.onclick = () => {
+        closeVersions();
+        if (take.taskId !== meta.id) switchTo(take);
+      };
+      return b;
+    });
+    const top = list.scrollTop;
+    list.replaceChildren(...choices);
+    list.scrollTop = top;
   }
   function ratings() {
     const range = selection();
@@ -266,7 +302,8 @@ export function mountDesk(video, root, shots, request, replaceVideo) {
     get('shots').inert = loading;
     get('memo').disabled = !range || writing;
     get('memo').title = chosen?.note || (range ? '给' + clipName(range.shot) + '写备注' : '正在读取视频时长');
-    get('library').textContent = '选片夹' + (items.length ? '  ' + items.length : '');
+    get('trayCount').textContent = items.length ? String(items.length) : '';
+    get('library').setAttribute('aria-label', '选片夹，' + items.length + ' 条');
     if (!range || get('note').dataset.key !== meta.id + ':' + range.shot) get('noteLine').hidden = true;
     progress();
     if (compare && range?.shot === 'whole' && buttons[compare - 1] && !buttons[compare - 1].disabled) {
@@ -275,28 +312,72 @@ export function mountDesk(video, root, shots, request, replaceVideo) {
       target.click();
     }
   }
-  function showTray(open) {
-    get('tray').hidden = !open;
-    get('library').setAttribute('aria-expanded', String(open));
+  function panel(name) {
+    if (name) root.dataset.panel = name;
+    else delete root.dataset.panel;
+    get('versions').hidden = name !== 'versions' && name !== 'mix';
+    get('menuTitle').textContent = name === 'mix' ? '跨段拼接' : '切换版本';
+    get('options').setAttribute('aria-label', name === 'mix' ? '选择拼接来源' : '选择视频版本');
+    get('editName').hidden = name !== 'versions' || !canEdit;
+    get('nameLine').hidden = true;
+    get('tray').hidden = name !== 'tray';
+    get('library').setAttribute('aria-expanded', String(name === 'tray'));
+    get('version').setAttribute('aria-expanded', String(name === 'versions'));
     get('alert').hidden = true;
-    if (open) draw();
+    editing = undefined;
+    if (name === 'tray') draw();
+    if (name === 'versions') details();
   }
+  function showTray(open) {
+    panel(open ? 'tray' : null);
+  }
+  function closeVersions() {
+    showTray(returnToTray);
+    returnToTray = false;
+    get('version').focus({ preventScroll: true });
+  }
+  const matches = (v, query) => {
+    if (!query) return true;
+    const { version, title, clip } = identity(v);
+    const source = normalize(
+      [
+        title,
+        clip,
+        v.taskId,
+        clipName(v.shot),
+        v.note,
+        decisions[v.decision],
+        version ? '第' + version + '版' : '',
+      ].join(' '),
+    );
+    const terms = query
+      .replace(/段落\s*id\s*[:：]?/iu, '')
+      .trim()
+      .split(/\s+/u);
+    return terms.every((word) => {
+      const term = normalize(word);
+      const revision = term.match(/^(?:v(\d+)|第(\d+)版)$/u);
+      if (revision) return version === Number(revision[1] ?? revision[2]);
+      const shot = term.match(/^(?:镜头|第)?(\d{1,3})镜?$/u);
+      if (shot && (terms.length > 1 || term.startsWith('镜头') || term.endsWith('镜')))
+        return v.shot === Number(shot[1]);
+      return source.includes(term);
+    });
+  };
   const rowNodes = new Map();
   function draw() {
     if (get('tray').hidden) return;
+    get('mix').hidden = !canEdit;
+    get('mix').disabled = writing || loading || !!job || !!queue;
+    get('mix').textContent = includeTasks.length > 1 ? '跨段 ' + includeTasks.length : '跨段';
+    get('mix').setAttribute('aria-pressed', String(includeTasks.length > 1));
     const query = get('search').value?.trim().toLowerCase();
     const sequence = kept();
-    const listed = items.filter(
-      (v) =>
-        v.decision === tab &&
-        (!query ||
-          [label(v), v.taskId, clipName(v.shot).replace(' ', ''), v.note]
-            .join(' ')
-            .toLowerCase()
-            .includes(query)),
-    );
+    const results = items.filter((v) => matches(v, query));
+    const listed = results.filter((v) => tab === 'all' || v.decision === tab);
+    get('all').setAttribute('aria-pressed', String(tab === 'all'));
     for (const [key, id] of Object.entries(tabs)) {
-      get(id).textContent = decisions[key] + ' ' + items.filter((v) => v.decision === key).length;
+      get(id).textContent = decisions[key] + ' ' + results.filter((v) => v.decision === key).length;
       get(id).setAttribute('aria-pressed', String(key === tab));
     }
     const rows = get('rows');
@@ -311,42 +392,37 @@ export function mountDesk(video, root, shots, request, replaceVideo) {
       link.disabled = writing || (!canEdit && v.taskId !== meta.id);
       link.setAttribute('aria-disabled', String(loading || link.disabled));
       link.setAttribute('aria-pressed', String(v.taskId === meta.id && v.shot === selection()?.shot));
-      const ver = takes.findIndex((t) => t.taskId === v.taskId);
-      const title =
-        label(v) +
-        '  ·  ' +
-        (ver >= 0 ? 'V' + (ver + 1) : '#' + v.taskId.slice(-5)) +
-        '  ·  ' +
-        clipName(v.shot);
+      const info = identity(v);
+      const title = info.clip + '  ·  ' + info.title + '  ·  ' + clipName(v.shot);
       const span = stamp(v.start) + ' – ' + stamp(v.end);
       const warning = spansWhole(v) ? '范围覆盖整片 · ' : covered ? '已包含在整片中 · ' : '';
       if (!link.children.length) link.append(create('span'), create('span', null, 'muted'));
-      link.children[0].textContent = title;
-      link.children[1].textContent = warning + (v.note || span);
+      link.children[0].textContent = info.clip;
+      link.setAttribute('aria-label', title + '，' + decisions[v.decision]);
+      link.children[1].textContent = [info.title, warning.trim().replace(/·$/u, ''), v.note]
+        .filter(Boolean)
+        .join(' · ');
       link.title = title + '   ' + warning + span + '   ' + v.note;
       link.onclick = () => {
         if (loading) return;
         queue = null;
         switchTo(v);
       };
-      if (!row.children.length) row.append(create('b'), link, create('select'));
-      row.children[0].textContent = tab === 'keep' && !covered ? pad(i + 1) : '▶';
-      const select = row.children[2];
-      select.setAttribute('aria-label', title + ' 选择用途');
-      if (!select.children.length)
-        for (const [value, text] of Object.entries({ ...decisions, clear: '移除' })) {
-          const o = create('option', text);
-          o.value = value;
-          select.append(o);
-        }
-      select.value = v.decision;
-      select.disabled = writing;
-      select.inert = loading;
-      select.onchange = () =>
-        save([
-          ...items.filter((m) => m !== v),
-          ...(select.value === 'clear' ? [] : [{ ...v, decision: select.value }]),
-        ]);
+      if (!row.children.length) row.append(create('b'), link, create('button', null, 'rating'));
+      row.children[0].textContent = tab === 'keep' && !covered ? pad(i + 1) : '';
+      const status = row.children[2];
+      if (status.dataset.choice !== v.decision) {
+        icon(status, v.decision, decisions[v.decision]);
+        status.dataset.choice = v.decision;
+      }
+      status.setAttribute('aria-label', title + ' · ' + decisions[v.decision] + '，更改标记');
+      status.setAttribute('aria-expanded', String(editing === key));
+      status.disabled = writing;
+      status.inert = loading;
+      status.onclick = () => {
+        editing = editing === key ? undefined : key;
+        draw();
+      };
       for (const step of [-1, 1]) {
         let b = row.children[step < 0 ? 3 : 4];
         if (!b) {
@@ -360,11 +436,41 @@ export function mountDesk(video, root, shots, request, replaceVideo) {
         b.inert = loading;
         b.onclick = () => save(items.map((m) => (m === v ? other : m === other ? v : m)));
       }
+      let choices = row.children[5];
+      if (editing === key) {
+        if (!choices) {
+          choices = create('div', null, 'choices');
+          row.append(choices);
+          for (const [decision, name] of Object.entries({ ...decisions, clear: '移除', close: '关闭' })) {
+            const option = create('button', name);
+            option.dataset.choice = decision;
+            choices.append(option);
+          }
+        }
+        for (const option of choices.children) {
+          const decision = option.dataset.choice;
+          option.setAttribute('aria-pressed', String(decision === v.decision));
+          option.onclick = () => {
+            editing = undefined;
+            if (decision === 'close' || decision === v.decision) return draw();
+            save(
+              decision === 'clear'
+                ? items.filter((m) => m !== v)
+                : items.map((m) => (m === v ? { ...v, decision } : m)),
+            );
+          };
+        }
+      }
+      if (choices) choices.hidden = editing !== key;
       return row;
     });
     if (!children.length)
       children.push(
-        create('p', query ? '没有匹配的选片。' : '选中整片或单镜，再点“' + decisions[tab] + '”。', 'muted'),
+        create(
+          'p',
+          query ? '没有匹配的选片。' : tab === 'all' ? '还没有标记。' : '暂无' + decisions[tab] + '片段。',
+          'muted',
+        ),
       );
     if (rows.children.length !== children.length || children.some((row, i) => row !== rows.children[i])) {
       const top = rows.scrollTop;
@@ -385,10 +491,15 @@ export function mountDesk(video, root, shots, request, replaceVideo) {
     ratings();
     draw();
   };
-  function preload(result, connected) {
+  const scope = (taskId = meta.id, sources = includeTasks) => ({
+    taskId,
+    ...(sources.length ? { includeTasks: sources } : {}),
+  });
+  function preload(result, connected, sources = includeTasks, listGroups = false) {
     if (!connected || !result?.id) return null;
     return request('spark_cut_list', {
-      taskId: result.id,
+      ...scope(result.id, sources),
+      ...(listGroups ? { listGroups: true } : {}),
       ...(result.paragraphId && result.match !== 'prompt' ? { paragraphId: result.paragraphId } : {}),
     })
       .then(({ structuredContent: data }) => {
@@ -404,8 +515,10 @@ export function mountDesk(video, root, shots, request, replaceVideo) {
       const newList = await (initial ?? preload(meta, canEdit));
       if (seq !== readId) return;
       if (!newList) throw Error();
-      ({ revision, items, takes, timelineKey, recent = [] } = newList);
+      ({ revision, items, takes, timelineKey, recent = [], catalog = [], includeTasks = [] } = newList);
+      lastRead = Date.now();
       render();
+      return true;
     } catch {
       if (seq === readId) report('选片夹暂时无法读取，请点刷新。');
     }
@@ -424,7 +537,12 @@ export function mountDesk(video, root, shots, request, replaceVideo) {
     render();
     try {
       if (canEdit) {
-        const response = await request('spark_cut_edit', { items: next, revision, baseItems: items });
+        const response = await request('spark_cut_edit', {
+          ...scope(),
+          items: next,
+          revision,
+          baseItems: items,
+        });
         if (token !== generation) return;
         ({ items, revision } = response.structuredContent);
         report('');
@@ -485,7 +603,8 @@ export function mountDesk(video, root, shots, request, replaceVideo) {
     draw();
   }
   async function switchTo(item, continuous = false) {
-    const { paragraphId, taskId, source } = item;
+    const { taskId, source } = item;
+    const { paragraphId } = identity(item);
     if (!continuous) queue = null;
     if (taskId === meta.id && item.shot) return applyClip(item, continuous);
     if (!canEdit || writing) return;
@@ -544,17 +663,17 @@ export function mountDesk(video, root, shots, request, replaceVideo) {
         }
       }
     };
-    await update('spark_cut_export', { revision, confirmExport: true });
+    await update('spark_cut_export', { ...scope(), revision, confirmExport: true });
   }
   for (const [key, text] of Object.entries(decisions)) {
-    icon(get(key), key, text, true);
+    icon(get(key), key, text);
     get(key).onclick = () => mark(key);
     get(tabs[key]).onclick = () => {
-      tab = key;
+      tab = lastTab = key;
       showTray(true);
     };
   }
-  icon(get('memo'), 'memo', '备注', true);
+  icon(get('memo'), 'memo', '备注');
   get('memo').onclick = () => {
     const r = selection();
     if (!r) return;
@@ -569,7 +688,10 @@ export function mountDesk(video, root, shots, request, replaceVideo) {
   };
   get('note').onkeydown = (e) => {
     if (e.key === 'Enter' && !e.isComposing) get('saveNote').click();
-    if (e.key === 'Escape') get('noteLine').hidden = true;
+    if (e.key === 'Escape') {
+      get('noteLine').hidden = true;
+      e.preventDefault();
+    }
   };
   get('saveNote').onclick = () => {
     const r = selection();
@@ -579,6 +701,9 @@ export function mountDesk(video, root, shots, request, replaceVideo) {
   };
   icon(get('sync'), 'sync', '刷新版本和选片');
   get('search').oninput = () => {
+    tab = get('search').value.trim() ? 'all' : lastTab;
+    get('rows').scrollTop = 0;
+    editing = undefined;
     get('alert').hidden = true;
     draw();
   };
@@ -591,10 +716,105 @@ export function mountDesk(video, root, shots, request, replaceVideo) {
     showTray(get('tray').hidden);
     if (!get('tray').hidden) refresh();
   };
-  get('version').onchange = (e) => {
-    const target = menuSources().find((t) => t.taskId === e.target.value);
-    if (target) switchTo(target);
+  get('all').onclick = () => {
+    tab = lastTab = 'all';
+    showTray(true);
   };
+  icon(get('closeTray'), 'close', '收起选片夹');
+  icon(get('closeVersions'), 'close', '关闭版本列表');
+  get('closeTray').onclick = () => {
+    showTray(false);
+    get('library').focus({ preventScroll: true });
+  };
+  get('closeVersions').onclick = closeVersions;
+  icon(get('editName'), 'memo', '编辑片段名称');
+  get('editName').onclick = () => {
+    const field = get('segmentName');
+    field.value = identity(current()).segmentName || '';
+    get('nameLine').hidden = !get('nameLine').hidden;
+    if (!get('nameLine').hidden) field.focus();
+  };
+  get('segmentName').onkeydown = (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      get('nameLine').hidden = true;
+    }
+    if (e.key === 'Enter' && !e.isComposing) get('saveName').click();
+  };
+  get('saveName').onclick = async () => {
+    if (!canEdit || !timelineKey || writing || loading) return;
+    const taskId = meta.id,
+      token = generation,
+      segmentName = get('segmentName').value.trim();
+    get('saveName').disabled = true;
+    try {
+      await request('spark_cut_name', { taskId, key: timelineKey, segmentName });
+      if (token !== generation || taskId !== meta.id) return;
+      get('nameLine').hidden = true;
+      report('');
+      await refresh();
+    } catch {
+      if (token === generation && taskId === meta.id)
+        report('名称未保存，请使用项目简称和集、场、段，例如 示例8-5-1。');
+    } finally {
+      get('saveName').disabled = false;
+    }
+  };
+  get('mix').onclick = async () => {
+    returnToTray = true;
+    panel('mix');
+    const list = get('options'),
+      seq = ++readId;
+    list.replaceChildren();
+    const data = await preload(meta, canEdit, includeTasks, true);
+    if (seq !== readId || root.dataset.panel !== 'mix') return;
+    if (!data?.groups) {
+      list.append(create('p', '无法读取来源，请重试。', 'muted'));
+      return;
+    }
+    const choose = async (ids) => {
+      if (await refresh(preload(meta, canEdit, ids))) {
+        tab = lastTab = 'keep';
+        get('search').value = '';
+        if (root.dataset.panel === 'mix') showTray(true);
+      }
+    };
+    const local = create('button', '仅当前段落');
+    local.setAttribute('aria-pressed', String(!includeTasks.length));
+    local.onclick = () => choose([]);
+    list.append(local);
+    for (const g of data.groups.filter((g) => !g.current)) {
+      const b = create('button');
+      b.append(
+        create('span', g.segmentName || g.paragraphId || '任务 ' + g.taskId.slice(-6)),
+        create(
+          'span',
+          (g.segmentName && g.paragraphId ? g.paragraphId + ' · ' : '') + g.count + ' 条标记',
+          'muted',
+        ),
+      );
+      b.setAttribute('aria-pressed', String(g.selected));
+      b.onclick = () =>
+        choose(g.selected ? includeTasks.filter((id) => id !== g.taskId) : [...includeTasks, g.taskId]);
+      list.append(b);
+    }
+    if (list.children.length === 1) list.append(create('p', '其他段落还没有选片。', 'muted'));
+  };
+  get('version').onclick = () => {
+    if (!get('versions').hidden) return closeVersions();
+    returnToTray = !get('tray').hidden;
+    panel('versions');
+    if (Date.now() - lastRead > 5000) refresh();
+  };
+  root.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || e.defaultPrevented) return;
+    if (editing) {
+      editing = undefined;
+      draw();
+    } else if (!get('versions').hidden) closeVersions();
+    else if (!get('alert').hidden) get('alert').hidden = true;
+    else if (!get('tray').hidden) get('closeTray').click();
+  });
   get('sequence').onclick = () => {
     if (queue) {
       queue = null;
@@ -650,6 +870,12 @@ export function mountDesk(video, root, shots, request, replaceVideo) {
     job = waiting = queue = null;
     compare = 0;
     takes = [];
+    catalog = [];
+    includeTasks = [];
+    lastRead = 0;
+    editing = undefined;
+    lastTab = 'keep';
+    returnToTray = false;
     recent = [];
     timelineKey = undefined;
     items = [];

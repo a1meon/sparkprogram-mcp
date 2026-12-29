@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { askTag } from './tags.mjs';
-import { cutItems, takeInput, timelineSchema } from './cuts.mjs';
+import { cutItems, takeInput, timelineSchema, segmentName } from './cuts.mjs';
 
 const name = z.string().trim().min(1).max(160);
 const media = z
@@ -58,6 +58,9 @@ const reusableTag = tag
   .optional()
   .describe('已确定的项目标签。同一段、明确的同一会话或画布项目已有标签记录时可省略，由 MCP 复用并核对。');
 const director = {
+  segmentName: segmentName
+    .optional()
+    .describe('本段的项目简称和集-场-段，例如 示例8-5-1。只用于本机选片，不加版次或镜头号。'),
   supersedes,
   paragraphId: paragraphId.optional(),
   suggestedDuration: z
@@ -71,7 +74,7 @@ const capability = z
   .optional()
   .describe('默认全能参考，无需询问。仅按用户明确要求切换模式。');
 const videoPolicy =
-  '视频默认全能参考，不询问模式。用户指定时长优先，否则把导演 Skill 本段参数建议中的秒数传 suggestedDuration，支持时直接采用，不再询问。把本段 ID 传 paragraphId，prompt 只传正文。';
+  '视频默认全能参考，不询问模式。用户指定时长优先，否则把导演 Skill 本段参数建议中的秒数传 suggestedDuration，支持时直接采用，不再询问。把本段 ID 传 paragraphId，prompt 只传正文。已知项目简称、集场段编号时传 segmentName，如 示例8-5-1，优先用用户确认的编号。未知则留空，不猜测，不阻塞生成。全新片段不传 supersedes。';
 const prompt = z
   .string()
   .min(1)
@@ -102,6 +105,7 @@ const assetKey = z.string().regex(/^[a-f0-9]{24}$/);
 const limit = z.number().int().min(1).max(50).default(10);
 const confirmChange = z.literal(true).describe('用户明确授权更改现有项目绑定后才能传 true');
 const revision = z.string().regex(/^[a-f0-9]{64}$/);
+const cutScope = { taskId: takeInput.taskId, includeTasks: z.array(takeInput.taskId).max(300).optional() };
 const tool = (description, input = {}, mode = 'read') => ({
   description,
   schema: z.strictObject(input),
@@ -117,11 +121,18 @@ export const instructions =
   '准备完成后必须展示标签与参数，取得用户对本次额度消耗的明确确认后才能调用 spark_submit，结果不明时禁止重试。取得 deliveryId 且 done=false 时立即连续调用 spark_delivery 直到 done，使用默认等待，不额外 sleep、不反复查询历史、不结束当前轮次。' +
   '视频默认在原提交卡片播放。等待时只用 spark_delivery，不传 watchState，不再调用带播放器的任务、段落或画布查询。display=original_card 或 inline 时无需再打开播放器。仅当 display=replay_required 时立即用原 deliveryId 调用一次 spark_replay。display=unavailable 时告知用户成片已就绪，可按需保存。不要先下载、抽帧、转码或分析。等用户提出修改意见后再看画面，重新生成复用同段标签，只需重新确认本次额度。禁止转发临时地址，不发送桌面通知。重播用原工具传 preview=online，不重新生成。镜头按钮按提示词镜头数量逐个开放，有完整明确的镜头起点可传 shotStarts，不能猜时间。';
 export const tools = {
-  spark_cut_list: tool('播放器读取本机选片清单和同段版本。', {
+  spark_cut_list: tool('默认仅列出同段修订。用户点跨段时才列出可选来源，按明确选择的来源合并。', {
+    ...cutScope,
     paragraphId: paragraphId.optional(),
     taskId: takeInput.taskId.optional(),
+    listGroups: z.boolean().optional(),
   }),
   spark_cut_play: tool('播放器在当前视图内切换到指定版本或选片来源。', takeInput),
+  spark_cut_name: tool(
+    '按用户在播放器填写的名称更新当前段落的本机命名。',
+    { taskId: takeInput.taskId, key: revision, segmentName },
+    'write',
+  ),
   spark_cut_timeline: tool(
     '仅在本机按原任务保存识别完成或手动校准的切点。',
     { key: revision, timeline: timelineSchema },
@@ -129,12 +140,12 @@ export const tools = {
   ),
   spark_cut_edit: tool(
     '播放器保存用户手动选择的整片、镜头、顺序与备注到本机。',
-    { revision, items: cutItems, baseItems: cutItems.optional() },
+    { ...cutScope, revision, items: cutItems, baseItems: cutItems.optional() },
     'write',
   ),
   spark_cut_export: tool(
     '仅由用户在播放器内确认后导出已采用镜头到本地 MP4。',
-    { revision, confirmExport: z.literal(true) },
+    { ...cutScope, revision, confirmExport: z.literal(true) },
     'write',
   ),
   spark_cut_status: tool('播放器读取本机导出进度和完成路径。', { jobId: z.string().uuid() }),

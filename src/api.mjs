@@ -24,7 +24,7 @@ import { previewTask, taskPlayback, shotPlan } from './playback.mjs';
 import { ParagraphStore, lookupParagraph } from './paragraphs.mjs';
 import { directorInput } from './parameters.mjs';
 import { TagMemory, requireTag, scriptTag } from './tags.mjs';
-import { linkTake, cutAction } from './cuts.mjs';
+import { linkTake, cutAction, saveSegmentName } from './cuts.mjs';
 import {
   canvas,
   canvasAction,
@@ -180,6 +180,7 @@ export class ApiRuntime {
     const result = {
       ...publicPlan(build),
       ...(a.paragraphId ? { paragraphId: a.paragraphId } : {}),
+      ...(a.segmentName ? { segmentName: a.segmentName } : {}),
       session: session.title,
       tag,
       settings,
@@ -255,6 +256,18 @@ export class ApiRuntime {
       } catch {
         result.paragraphLinked = false;
         result.warning = '任务已创建，但本机未能保存段落关联。请保留任务 ID，禁止重新提交。';
+      }
+    }
+    if (draft.isVideo && draft.result.segmentName) {
+      try {
+        result.segmentName = await saveSegmentName(
+          this.paragraphs,
+          api.session,
+          taskId,
+          draft.result.segmentName,
+        );
+      } catch {
+        result.warning = (result.warning ?? '') + ' 本机片段名称未保存，可在播放器补填，勿重复提交。';
       }
     }
     let key,

@@ -29,9 +29,21 @@ const result = (v) =>
   );
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
+function chooseVersion(n, value) {
+  if (n.versions.hidden) n.version.click();
+  n.options.children.find((b) => b.value === value).click();
+}
 function fixture(
   bridge = true,
-  { timelines = new Map(), linked = true, initial = [], recent = [], start = takes[0] } = {},
+  {
+    timelines = new Map(),
+    linked = true,
+    initial = [],
+    recent = [],
+    start = takes[0],
+    catalog = [],
+    outside = [],
+  } = {},
 ) {
   const html = playerDocument(),
     nodes = {},
@@ -136,8 +148,22 @@ function fixture(
       let data;
       if (name === 'spark_cut_list')
         data = {
-          items,
+          items: a.includeTasks?.includes('80') ? [...items, ...outside] : items,
+          ...(a.includeTasks?.includes('80') ? { includeTasks: ['10', '80'] } : {}),
+          ...(a.listGroups
+            ? {
+                groups: [
+                  {
+                    taskId: '80',
+                    count: outside.length,
+                    paragraphId: 'SD-D40000',
+                    selected: !!a.includeTasks?.includes('80'),
+                  },
+                ],
+              }
+            : {}),
           takes: linked ? takes : [],
+          catalog,
           recent,
           revision: token(),
           timelineKey: a.taskId.padStart(64, '0'),
@@ -235,7 +261,7 @@ test('tray switches only the video after the next frame loads and preserves rows
     assert.equal(n.deck.hidden, false);
     assert.equal(n.deck.dataset.loading, undefined);
     assert.equal(n.search.value, '片段');
-    assert.equal(n.backup['aria-pressed'], 'true');
+    assert.equal(n.all['aria-pressed'], 'true');
     assert.equal(n.rows.children[1] === row, true);
     assert.equal(n.rows.scrollTop, 58);
   };
@@ -278,6 +304,109 @@ test('tray switches only the video after the next frame loads and preserves rows
   n.toggle.click();
   assert.equal(target.paused, true);
 });
+test('only an explicit mix adds another selection to the player and export scope, then local restores the original', async () => {
+  const outside = [
+    {
+      taskId: '80',
+      source: 'session',
+      paragraphId: 'SD-D40000',
+      shot: 'whole',
+      start: 0,
+      end: 6,
+      decision: 'keep',
+      note: '',
+    },
+  ];
+  const { n, requests } = fixture(true, { outside });
+  await flush();
+  n.library.click();
+  await flush();
+  assert.equal(n.trayCount.textContent, '');
+  assert.equal(n.actions.hidden, true);
+  assert.ok(requests.every((q) => !q.a.includeTasks && !q.a.listGroups));
+  n.mix.click();
+  await flush();
+  assert.equal(n.deck.dataset.panel, 'mix');
+  assert.equal(n.options.children.length, 2);
+  n.options.children[1].click();
+  await flush();
+  assert.equal(n.deck.dataset.panel, 'tray');
+  assert.equal(n.trayCount.textContent, '1');
+  assert.equal(n.mix.textContent, '跨段 2');
+  n.render.click();
+  n.confirm.click();
+  await flush();
+  const exp = requests.find((r) => r.name === 'spark_cut_export');
+  assert.deepEqual(exp.a.includeTasks, ['10', '80']);
+  n.mix.click();
+  await flush();
+  n.options.children[0].click();
+  await flush();
+  assert.equal(n.actions.hidden, true);
+  assert.equal(n.trayCount.textContent, '');
+  assert.equal(requests.at(-1).a.includeTasks, undefined);
+});
+test('compact controls search all decisions by recovered ID or version without changing the active video', async () => {
+  const initial = takes.map(({ taskId, source }, i) => ({
+    taskId,
+    source,
+    shot: i + 1,
+    start: i * 2,
+    end: i * 2 + 2,
+    decision: i ? 'maybe' : 'drop',
+    note: '',
+  }));
+  const catalog = takes.map((t, i) => ({ ...t, version: i + 1, shotCount: 3, segmentName: '示例8-5-1' }));
+  const { n, video } = fixture(true, {
+    initial,
+    catalog,
+    linked: false,
+    start: { taskId: '10', source: 'session' },
+  });
+  await flush();
+  assert.ok(n.tray.hidden && n.versions.hidden);
+  assert.equal(n.version.tag, 'button');
+  assert.match(n.version.title, /V1.*SD-A10000/);
+  n.version.click();
+  assert.equal(n.versions.hidden, false);
+  assert.match(n.options.children[1].title, /V2.*SD-B20000/);
+  n.library.click();
+  await flush();
+  assert.equal(n.versions.hidden, true);
+  assert.equal(n.deck.dataset.panel, 'tray');
+  for (const term of [
+    'sd b20000',
+    'SD－B20000',
+    'B20000',
+    '第2版',
+    'v2 02',
+    '段落 ID：SD-B20000',
+    'V2 镜头02',
+    '示例8-5-1-2-02',
+  ]) {
+    n.search.value = term;
+    n.search.oninput();
+    assert.equal(n.rows.children.length, 1);
+    assert.match(n.rows.children[0].children[1].title, /V2.*SD-B20000.*02/);
+    assert.equal(n.rows.children[0].children[1].children[0].textContent, '示例8-5-1-2-02');
+  }
+  n.search.value = 'SD-A10000';
+  n.search.oninput();
+  assert.match(n.rows.children[0].children[1].title, /V1.*SD-A10000/);
+  assert.equal(n.rows.children[0].children[1].children[0].textContent, '示例8-5-1-1-01');
+  assert.equal(n.video === video, true);
+  const row = n.rows.children[0];
+  row.children[2].click();
+  assert.equal(row.children[5].hidden, false);
+  row.children[5].children[0].click();
+  await flush();
+  assert.equal(n.rows.children[0].dataset.mark, 'keep');
+  assert.equal(n.rows.children[0].children[5].hidden, true);
+  assert.match(n.rows.children[0].children[1].title, /V1.*SD-A10000/);
+  n.library.click();
+  assert.equal(n.tray.hidden, true);
+  assert.equal(n.deck.dataset.panel, undefined);
+});
 test('manual timing survives a card reload, repeated notifications and switching away and back', async () => {
   const timelines = new Map();
   const f = fixture(true, { timelines });
@@ -293,7 +422,7 @@ test('manual timing survives a card reload, repeated notifications and switching
   receive({ method: 'ui/notifications/tool-result', params: result(takes[0]) });
   assert.equal(n.numbers.children[1]['aria-pressed'], 'true');
   for (const id of ['11', '10']) {
-    n.version.onchange({ target: { value: id } });
+    chooseVersion(n, id);
     await flush();
     video = newest();
     video.emit('loadeddata');
@@ -317,7 +446,7 @@ test('previous unlinked tasks can be chosen and marked, and an old whole-range s
   let { n, video, newest, items } = fixture(true, { linked: false, initial, recent, start: recent[0] });
   await flush();
   assert.equal(n.version.hidden, false);
-  assert.doesNotMatch(n.version.children[1].textContent, /V2/);
+  assert.doesNotMatch(n.version.title, /V2/);
   n.library.click();
   await flush();
   n.rows.children[0].children[1].click();
@@ -338,7 +467,7 @@ test('previous unlinked tasks can be chosen and marked, and an old whole-range s
   await flush();
   assert.equal(items()[1].taskId, '10');
   assert.equal(items()[1].shot, 'whole');
-  n.version.onchange({ target: { value: '11' } });
+  chooseVersion(n, '11');
   await flush();
   video = newest();
   video.emit('loadeddata');
@@ -389,7 +518,9 @@ test('the default whole take has its own decision, note, search result and playb
   n.keep.click();
   await flush();
   n.kept.click();
-  assert.match(n.version.children[0].textContent, /整片采用/);
+  n.version.click();
+  assert.match(n.options.children[0].title, /整片采用/);
+  n.version.click();
   assert.match(n.total.textContent, /1 条整片.*6\.0 秒/);
   n.render.click();
   assert.match(n.summary.textContent, /1 条整片.*6\.0 秒/);
@@ -416,7 +547,7 @@ test('switching versions and sequencing a whole take with a shot from another ve
   await flush();
   n.keep.click();
   await flush();
-  n.version.onchange({ target: { value: '11' } });
+  chooseVersion(n, '11');
   await flush();
   video = newest();
   video.emit('loadeddata');
@@ -452,8 +583,10 @@ test('the actual embedded player compares a shot, saves three decisions, reorder
   let { n, video, newest, requests, items, receive } = fixture();
   await flush();
   assert.ok(!n.deck.hidden);
-  assert.equal(n.version.value, '10');
-  assert.match(n.version.children[1].textContent, /SD-B20000/);
+  assert.match(n.version.title, /V1/);
+  n.version.click();
+  assert.match(n.options.children[1].title, /SD-B20000/);
+  n.version.click();
   assert.match(n.spec.textContent, /模型一.*720p/);
   n.numbers.children[1].click();
   assert.equal(video.currentTime, 2);
@@ -469,7 +602,7 @@ test('the actual embedded player compares a shot, saves three decisions, reorder
   await flush();
   assert.equal(items()[0].note, '表情自然');
   assert.equal(n.numbers.children[1].dataset.mark, 'keep');
-  n.version.onchange({ target: { value: '11' } });
+  chooseVersion(n, '11');
   await flush();
   assert.ok(newest().src.includes('/11.mp4'));
   video.currentTime = 0;

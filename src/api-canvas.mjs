@@ -346,6 +346,7 @@ export async function prepareNode(api, args) {
   const result = {
     ...publicPlan(build),
     ...(args.paragraphId ? { paragraphId: args.paragraphId } : {}),
+    ...(isVideo && args.segmentName ? { segmentName: args.segmentName } : {}),
     ...updated.summary,
     ...nodeInfo(getNode(updated.data, node.id), updated),
     settings,

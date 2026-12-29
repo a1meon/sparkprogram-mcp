@@ -52,13 +52,100 @@ async function fixture(t) {
     );
     await linkTake(store, api.session, pid, id, prior);
   }
-  const call = (name, a = {}) => cutAction(api, store, name, tools[name].schema.parse(a));
+  const call = (name, a = {}) => {
+    const input =
+      ['spark_cut_list', 'spark_cut_edit', 'spark_cut_export'].includes(name) && !a.taskId && !a.paragraphId
+        ? { taskId: '13', ...a }
+        : a;
+    return cutAction(api, store, name, tools[name].schema.parse(input));
+  };
   return { dir, call, api };
 }
+test('a new segment is empty, superseding versions share it, mixed selections require explicit sources', async (t) => {
+  const { call } = await fixture(t);
+  const load = (taskId, extra = {}) => call('spark_cut_list', { taskId, ...extra });
+  const original = await load('13'),
+    fresh = await load('15');
+  assert.notEqual(original.revision, fresh.revision);
+  await call('spark_cut_edit', { taskId: '13', revision: original.revision, items: [item] });
+  assert.deepEqual((await load('14')).items, [item]);
+  const blank = await load('15');
+  assert.deepEqual(blank.items, []);
+  assert.equal(blank.revision, fresh.revision);
+  assert.deepEqual(blank.catalog, []);
+  assert.equal(blank.groups, undefined);
+  assert.deepEqual((await load('unknown')).items, []);
+  await assert.rejects(
+    call('spark_cut_edit', { taskId: '15', revision: blank.revision, items: [item] }),
+    /范围/,
+  );
+  await assert.rejects(
+    call('spark_cut_export', { taskId: '15', revision: blank.revision, confirmExport: true }),
+    /先采用/,
+  );
+  const other = { ...item, taskId: '15', paragraphId: C, shot: 'whole', start: 0 };
+  await call('spark_cut_edit', { taskId: '15', revision: blank.revision, items: [other] });
+  const choices = await load('15', { listGroups: true });
+  assert.deepEqual(choices.items, [other]);
+  assert.ok(choices.groups.some((g) => g.paragraphId === A && g.count === 1));
+  const mixed = await load('15', { includeTasks: ['14'] });
+  assert.deepEqual(mixed.items, [item, other]);
+  await assert.rejects(
+    call('spark_cut_export', { taskId: '15', revision: mixed.revision, confirmExport: true }),
+    /已更新/,
+  );
+  await call('spark_cut_edit', {
+    taskId: '14',
+    includeTasks: ['15'],
+    revision: mixed.revision,
+    items: [other, item],
+  });
+  assert.deepEqual((await load('15', { includeTasks: ['13'] })).items, [other, item]);
+  const before = await load('13');
+  await call('spark_cut_edit', { taskId: '13', revision: before.revision, items: [] });
+  assert.deepEqual((await load('15')).items, [other]);
+  assert.deepEqual((await load('14')).items, []);
+});
+test('take numbers follow the conversation, not tray order, active clip or playback order', async (t) => {
+  const { call, dir, api } = await fixture(t);
+  const store = new ParagraphStore(dir);
+  await store.record(api.session, A, '16', { conversationId: '9' });
+  await linkTake(store, api.session, A, '16');
+  const mix = { taskId: '15', includeTasks: ['13', '16'] };
+  const { revision } = await call('spark_cut_list', mix);
+  const { paragraphId, ...unlinked } = item;
+  const items = ['14', '15', '12', '16', '13'].map((taskId) => ({ ...unlinked, taskId }));
+  const saved = await call('spark_cut_edit', { ...mix, items, revision });
+  const view = await call('spark_cut_list', mix);
+  assert.deepEqual(
+    (await call('spark_cut_list', { taskId: '16' })).items.map((m) => m.taskId),
+    ['16'],
+  );
+  assert.deepEqual(
+    view.takes.map((t) => t.taskId),
+    ['15'],
+  );
+  assert.deepEqual(view.items, saved.items);
+  assert.equal(view.revision, saved.revision);
+  const info = (id) => view.catalog.find((v) => v.taskId === id);
+  assert.deepEqual(
+    items.map((m) => info(m.taskId).version),
+    [3, 1, 1, 1, 2],
+  );
+  assert.deepEqual(
+    items.map((m) => info(m.taskId).paragraphId),
+    [B, C, A, A, A],
+  );
+  assert.deepEqual(
+    (await call('spark_cut_list', { taskId: '14' })).takes.map((t) => t.taskId),
+    ['12', '13', '14'],
+  );
+  assert.doesNotMatch(JSON.stringify(view), /conversationId|promptText|Signature/);
+});
 test('older cards can edit independent tasks without overwriting newer changes', async (t) => {
   const { call } = await fixture(t);
   const { revision } = await call('spark_cut_list');
-  const other = { ...item, taskId: '15', paragraphId: C };
+  const other = { ...item, taskId: '14', paragraphId: B };
   await call('spark_cut_edit', { revision, items: [item] });
   const merged = await call('spark_cut_edit', { revision, baseItems: [], items: [other] });
   assert.deepEqual(merged.items, [item, other]);
@@ -67,6 +154,24 @@ test('older cards can edit independent tasks without overwriting newer changes',
     /已更新/,
   );
   assert.deepEqual((await call('spark_cut_list')).items, [item, other]);
+});
+test('a clip prefix follows its verified generation family only and leaves selections intact', async (t) => {
+  const { call, api } = await fixture(t);
+  const scope = { taskId: '14' };
+  const first = await call('spark_cut_list', scope);
+  const args = { ...scope, key: first.timelineKey, segmentName: '示例8-5-1' };
+  await call('spark_cut_name', args);
+  const list = await call('spark_cut_list', { taskId: '13' });
+  assert.equal(list.revision, first.revision);
+  assert.deepEqual(
+    list.takes.map((v) => v.segmentName),
+    Array(3).fill('示例8-5-1'),
+  );
+  assert.equal((await call('spark_cut_list', { taskId: '15' })).takes[0].segmentName, undefined);
+  await assert.rejects(call('spark_cut_name', { ...args, taskId: '15' }), /变化/);
+  assert.throws(() => call('spark_cut_name', { ...args, segmentName: '示例8-5-1-1-01' }));
+  api.session.spaceId = 'other';
+  await assert.rejects(call('spark_cut_name', args), /变化/);
 });
 test('stored cuts survive reopening and remain scoped to a single account, space and task', async (t) => {
   const { call, api, dir } = await fixture(t);
@@ -122,7 +227,12 @@ test('unlinked historical takes recover the correct heading count on a tray swit
   }
   assert.equal(lookups, 2);
   const { recent } = await call('spark_cut_list', { taskId: '9' });
-  assert.ok(recent.some((t) => t.taskId === '7' && t.shotCount === 7));
+  assert.ok(!recent.some((t) => t.taskId === '7'));
+  assert.ok(
+    (await call('spark_cut_list', { taskId: '9', includeTasks: ['7'] })).recent.some(
+      (t) => t.taskId === '7' && t.shotCount === 7,
+    ),
+  );
 });
 test('review joins only explicit revisions and does not send all sources to the player', async (t) => {
   const { call } = await fixture(t);
@@ -149,7 +259,8 @@ test('whole and numbered marks round trip independently without losing existing 
   const full = { ...item, shot: 'whole', start: 0, end: 27, note: '这一版整条可用' };
   const saved = await call('spark_cut_edit', { revision, items: [item, full] });
   assert.deepEqual((await call('spark_cut_list')).items, [item, full]);
-  const parse = (items) => tools.spark_cut_edit.schema.parse({ revision: saved.revision, items });
+  const parse = (items) =>
+    tools.spark_cut_edit.schema.parse({ taskId: '13', revision: saved.revision, items });
   assert.throws(() => parse([full, full]));
   assert.throws(() => parse([{ ...full, start: 1 }]));
 });
@@ -158,7 +269,7 @@ test('saved choices and notes are scoped to account + space, conflict-safe and o
   const { revision } = await call('spark_cut_list');
   const items = [
     item,
-    { ...item, taskId: '15', paragraphId: C, decision: 'maybe' },
+    { ...item, taskId: '14', paragraphId: B, decision: 'maybe' },
     { ...item, shot: 3, decision: 'drop' },
   ];
   const next = await call('spark_cut_edit', { revision, items });
@@ -175,7 +286,7 @@ test('saved choices and notes are scoped to account + space, conflict-safe and o
   assert.throws(() =>
     tools.spark_cut_export.schema.parse({ revision: changed.revision, confirmExport: false }),
   );
-  const parse = (v) => tools.spark_cut_edit.schema.parse({ revision, items: v });
+  const parse = (v) => tools.spark_cut_edit.schema.parse({ taskId: '13', revision, items: v });
   for (const bad of [
     [item, item],
     [{ ...item, start: 5 }],

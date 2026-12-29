@@ -10,6 +10,16 @@ import { previewTask, recentPreviews } from './playback.mjs';
 
 const pid = z.string().regex(/^SD-[A-Z0-9]{6}$/);
 const taskId = z.string().regex(/^[\w-]{1,120}$/);
+export const segmentName = z
+  .string()
+  .trim()
+  .max(64)
+  .regex(
+    /^[\p{L}][\p{L}\p{N} _·]{0,46}\d{1,5}-\d{1,5}-\d{1,5}$/u,
+    '请填写项目简称和集、场、段，如 示例8-5-1。',
+  );
+const nameFile = (store, session, id) =>
+  join(store.dir, 'clip-name-' + hash([session.uid, session.spaceId || '', id]) + '.json');
 export const takeInput = { paragraphId: pid.optional(), taskId, source: z.enum(['session', 'canvas']) };
 const mark = z
   .strictObject({
@@ -22,13 +32,13 @@ const mark = z
   })
   .refine((v) => v.shot !== 'whole' || v.start === 0, '整片必须从 0 秒开始。')
   .refine((v) => v.end - v.start >= 0.04, '结束时间必须晚于开始时间。');
-export const cutItems = z
+const uniqueMarks = z
   .array(mark)
-  .max(300)
   .refine(
     (items) => new Set(items.map((i) => i.taskId + ':' + i.shot)).size === items.length,
     '同一版本的镜头不能重复标记。',
   );
+export const cutItems = uniqueMarks.max(300);
 export const timelineSchema = z
   .strictObject({
     taskId,
@@ -46,17 +56,17 @@ export const timelineSchema = z
   );
 const library = z.strictObject({
   links: z.array(z.strictObject({ paragraphId: pid, taskId, prior: pid.optional() })),
-  items: cutItems,
+  items: uniqueMarks,
 });
-const listRevision = (session, items) => hash([session.uid, session.spaceId || '', items]);
+const listRevision = (session, scope, items) => hash([session.uid, session.spaceId || '', scope, items]);
 const timelineKey = (session, id) => hash(['timeline', session.uid, session.spaceId || '', id]);
 const timelineFile = (store, session, id) =>
   join(store.dir, 'timeline-' + timelineKey(session, id) + '.json');
 // A stale card can add or change a single different mark. Never replace a
 // newer edit to the same shot, reorder other marks or cross an account switch.
-function mergeMark(session, latest, { baseItems, items, revision }) {
+function mergeMark(session, scope, latest, { baseItems, items, revision }) {
   const conflict = '选片清单已更新，请刷新后再操作。';
-  check(baseItems && listRevision(session, baseItems) === revision, conflict);
+  check(baseItems && listRevision(session, scope, baseItems) === revision, conflict);
   const key = (v) => v.taskId + ':' + v.shot;
   const before = new Map(baseItems.map((v) => [key(v), v]));
   const after = new Map(items.map((v) => [key(v), v]));
@@ -98,12 +108,8 @@ async function writePrivate(file, data) {
 async function read(store, session) {
   const file = join(store.dir, 'review-' + hash([session.uid, session.spaceId || '']) + '.json');
   const data = (await readPrivate(file, library)) ?? { links: [], items: [] };
-  const snapshot = () => ({
-    items: data.items,
-    revision: listRevision(session, data.items),
-  });
   const save = () => writePrivate(file, library.parse(data));
-  return { data, snapshot, save };
+  return { data, save };
 }
 // Both linking and selection changes run in the same worker write queue.
 export async function linkTake(store, session, paragraphId, taskId, prior) {
@@ -112,38 +118,123 @@ export async function linkTake(store, session, paragraphId, taskId, prior) {
   data.links.push({ paragraphId, taskId, ...(prior && prior !== paragraphId ? { prior } : {}) });
   await save();
 }
-async function versions(store, session, links, a) {
-  const start = a.paragraphId ?? links.find((item) => item.taskId === a.taskId)?.paragraphId;
-  if (!start) return [];
-  const related = new Set([start]);
-  for (const pid of related) {
-    for (const { paragraphId, prior } of links) {
-      if (!prior) continue;
-      if (pid === paragraphId) related.add(prior);
-      if (pid === prior) related.add(paragraphId);
+// Number a revision family inside its original conversation (or canvas node).
+// Derive labels separately so old marks and the optimistic revision stay intact.
+async function versions(store, session, { links, items }, a, recent) {
+  const byTask = new Map(
+    [...items.filter((v) => v.paragraphId), ...links].map((link) => [link.taskId, link.paragraphId]),
+  );
+  const tags = new Map();
+  for (const { paragraphId, prior } of links) {
+    if (!prior) continue;
+    for (const [key, value] of [
+      [paragraphId, prior],
+      [prior, paragraphId],
+    ]) {
+      if (!tags.has(key)) tags.set(key, new Set());
+      tags.get(key).add(value);
     }
   }
-  const takes = [];
-  for (const paragraphId of related) {
-    for (const { scope, taskId, model, resolution, shotCount, createdAt } of (
-      await store.read(session, paragraphId)
-    ).reverse()) {
-      takes.push({
-        taskId,
-        paragraphId,
-        source: scope.canvasId ? 'canvas' : 'session',
-        model,
-        resolution,
-        shotCount,
-        createdAt,
+  const idOf = (v) => byTask.get(v.taskId) ?? v.paragraphId;
+  const sources = [a, ...(a.includeTasks ?? []).map((taskId) => ({ taskId }))];
+  if (a.listGroups) sources.push(...items);
+  const wanted = new Set(sources.map(idOf).filter(Boolean));
+  const order = new Map(links.map((v, i) => [v.taskId, i]));
+  const records = new Map(),
+    seen = new Set();
+  for (const key of wanted) {
+    if (seen.has(key)) continue;
+    const family = new Set([key]);
+    for (const p of family) {
+      seen.add(p);
+      for (const next of tags.get(p) ?? []) family.add(next);
+    }
+    const scopes = new Map();
+    for (const paragraphId of family) {
+      const rows = await store.read(session, paragraphId);
+      for (const { scope, taskId, model, resolution, shotCount, createdAt } of rows.reverse()) {
+        const scopeKey = JSON.stringify(scope);
+        if (!scopes.has(scopeKey)) scopes.set(scopeKey, []);
+        scopes.get(scopeKey).push({
+          taskId,
+          paragraphId,
+          source: scope.canvasId ? 'canvas' : 'session',
+          model,
+          resolution,
+          shotCount,
+          createdAt,
+        });
+      }
+    }
+    for (const group of scopes.values()) {
+      group.sort(
+        (x, y) =>
+          x.createdAt.localeCompare(y.createdAt) || (order.get(x.taskId) ?? -1) - (order.get(y.taskId) ?? -1),
+      );
+      group.forEach((take, i) => {
+        take.version = i + 1;
+        records.set(take.taskId, { take, group });
       });
     }
   }
-  const order = new Map(links.map((v, i) => [v.taskId, i]));
-  return takes.sort(
-    (a, b) =>
-      a.createdAt.localeCompare(b.createdAt) || (order.get(a.taskId) ?? -1) - (order.get(b.taskId) ?? -1),
-  );
+  const active =
+    records.get(a.taskId) ??
+    (!a.taskId && [...records.values()].reverse().find((r) => r.take.paragraphId === a.paragraphId));
+  const root = (id) => records.get(id)?.group[0].taskId ?? id;
+  const anchor = a.taskId || active?.take.taskId;
+  const scope = [...new Set([anchor, ...(a.includeTasks ?? [])].filter(Boolean).map(root))].sort();
+  const membership = new Set(scope);
+  const accepts = (v) => membership.has(root(v.taskId));
+  const groups = new Map();
+  if (a.listGroups) {
+    for (const v of items) {
+      const id = root(v.taskId);
+      if (!groups.has(id))
+        groups.set(id, {
+          taskId: id,
+          paragraphId: records.get(id)?.take.paragraphId ?? byTask.get(id),
+          count: 0,
+          current: id === root(anchor),
+          selected: membership.has(id),
+        });
+      groups.get(id).count++;
+    }
+  }
+  const names = new Map();
+  for (const id of new Set([...scope, ...groups.keys()])) {
+    const code = await readPrivate(nameFile(store, session, id), segmentName);
+    if (code) names.set(id, code);
+  }
+  for (const group of groups.values()) group.segmentName = names.get(group.taskId);
+  for (const take of active?.group ?? []) take.segmentName = names.get(root(take.taskId));
+  const catalog = [];
+  for (const id of new Set([...items, ...recent].map((v) => v.taskId))) {
+    const take = records.get(id)?.take;
+    if (take && accepts(take))
+      catalog.push({
+        taskId: id,
+        source: take.source,
+        paragraphId: take.paragraphId,
+        version: take.version,
+        segmentName: names.get(root(id)),
+        shotCount: take.shotCount,
+      });
+  }
+  const sourcesById = new Map([...items, ...recent].map((v) => [v.taskId, v.source]));
+  for (const [id, code] of names) {
+    if (membership.has(id) && !records.has(id))
+      catalog.push({ taskId: id, segmentName: code, version: 1, source: sourcesById.get(id) });
+  }
+  return { takes: active?.group ?? [], catalog, scope, accepts, groups: [...groups.values()] };
+}
+export async function saveSegmentName(store, session, id, code, replace = false) {
+  const { data } = await read(store, session);
+  const { scope } = await versions(store, session, data, { taskId: id }, []);
+  const file = nameFile(store, session, scope[0]);
+  const old = await readPrivate(file, segmentName);
+  if (!replace && old) return old;
+  await writePrivate(file, segmentName.parse(code));
+  return code;
 }
 export async function loadTake(api, store, a) {
   if (a.paragraphId) {
@@ -173,6 +264,10 @@ export async function cutAction(api, store, tool, a) {
     return { ...current };
   }
   if (tool === 'spark_cut_play') return loadTake(api, store, a);
+  if (tool === 'spark_cut_name') {
+    check(a.key === timelineKey(api.session, a.taskId), '任务或账号空间已变化。');
+    return { segmentName: await saveSegmentName(store, api.session, a.taskId, a.segmentName, true) };
+  }
   // Keep each timeline independent. Restoring one video never needs to parse
   // every prior scan or change the review revision of a different chat card.
   if (tool === 'spark_cut_timeline') {
@@ -190,45 +285,60 @@ export async function cutAction(api, store, tool, a) {
     await writePrivate(file, timelineSchema.parse(timeline));
     return { saved: true };
   }
-  const { data, snapshot, save } = await read(store, api.session);
+  check(a.taskId || (tool === 'spark_cut_list' && a.paragraphId), '请指定选片所属的视频。');
+  const { data, save } = await read(store, api.session);
+  const previews = tool === 'spark_cut_list' ? recentPreviews(api) : [];
+  const { takes, catalog, scope, accepts, groups } = await versions(store, api.session, data, a, previews);
+  const visible = data.items.filter(accepts);
+  check(visible.length <= 300, '所选段落合计超过 300 条，请减少拼接来源。');
+  const snapshot = (items) => ({ items, revision: listRevision(api.session, scope, items) });
+  const currentRevision = listRevision(api.session, scope, visible);
   if (tool === 'spark_cut_list') {
-    const [takes, timeline] = await Promise.all([
-      versions(store, api.session, data.links, a),
-      a.taskId
-        ? readPrivate(timelineFile(store, api.session, a.taskId), timelineSchema).catch(() => undefined)
-        : undefined,
-    ]);
-    const recent = recentPreviews(api).map(({ taskId, source, shotCount }) => ({
+    const timeline = a.taskId
+      ? readPrivate(timelineFile(store, api.session, a.taskId), timelineSchema).catch(() => undefined)
+      : undefined;
+    const saved = await timeline;
+    const recent = previews.filter(accepts).map(({ taskId, source, shotCount }) => ({
       taskId,
       source,
       shotCount,
       paragraphId: data.links.find((link) => link.taskId === taskId)?.paragraphId,
     }));
     return {
-      ...snapshot(),
+      ...snapshot(visible),
+      ...(a.listGroups ? { groups } : {}),
+      ...(scope.length > 1 ? { includeTasks: scope } : {}),
       takes,
+      catalog,
       recent,
       ...(a.taskId
         ? {
             timelineKey: timelineKey(api.session, a.taskId),
-            timeline: timeline?.taskId === a.taskId ? timeline : undefined,
+            timeline: saved?.taskId === a.taskId ? saved : undefined,
           }
         : {}),
     };
   }
   if (tool === 'spark_cut_edit') {
-    data.items = a.revision === snapshot().revision ? a.items : mergeMark(api.session, data.items, a);
+    const next = a.revision === currentRevision ? a.items : mergeMark(api.session, scope, visible, a);
+    check(next.every(accepts), '选片不在本段范围内，请先选择跨段来源。');
+    cutItems.parse(next);
+    // Preserve hidden segments and their order, even on an old card.
+    let i = 0;
+    data.items = data.items
+      .flatMap((v) => (!accepts(v) ? [v] : i < next.length ? [next[i++]] : []))
+      .concat(next.slice(i));
     await save();
-    return snapshot();
+    return snapshot(next);
   }
-  check(a.revision === snapshot().revision, '选片清单已更新，请刷新后再操作。');
+  check(a.revision === currentRevision, '选片清单已更新，请刷新后再操作。');
   check(tool === 'spark_cut_export' && a.confirmExport === true, '请在播放器里确认导出。');
   check(!current || current.done, '已有视频正在导出。');
   const { exportCuts, approved, stageVideo } = await import('./export.mjs');
-  approved(data.items);
+  approved(visible);
   const job = { jobId: randomUUID(), done: false, message: '准备导出' };
   jobs.set(api, job);
-  exportCuts(data.items, {
+  exportCuts(visible, {
     source: async (item, dir) => {
       const take = await loadTake(api, store, item);
       return stageVideo(take._playback, dir);

@@ -466,6 +466,7 @@ test('paragraph receipts survive a new connection without polluting prompts, reu
     ...settings,
     prompt: '第4秒灯灭',
     paragraphId: 'sd-k7m2qx',
+    segmentName: '示例8-5-1',
     suggestedDuration: 8,
   });
   assert.equal(draft.paragraphId, paragraphId);
@@ -480,9 +481,13 @@ test('paragraph receipts survive a new connection without polluting prompts, reu
   });
   assert.equal(submitted.paragraphId, paragraphId);
   assert.equal(submitted.paragraphLinked, true);
-  assert.doesNotMatch(JSON.stringify(state.calls), /K7M2QX|paragraphId|suggestedDuration/i);
+  assert.doesNotMatch(
+    JSON.stringify(state.calls),
+    /K7M2QX|paragraphId|suggestedDuration|segmentName|示例8-5-1/i,
+  );
+  assert.equal((await run('spark_cut_list', { taskId })).takes[0].segmentName, '示例8-5-1');
   const files = await readdir(dir);
-  assert.equal(files.length, 2);
+  assert.equal(files.length, 3);
   const saved = await readFile(
     join(
       dir,
