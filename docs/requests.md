@@ -1,6 +1,6 @@
 # SparkAI 网站请求与返回字段
 
-**SparkProgram MCP 0.9.0 仅通过接口访问 SparkAI。** 登录使用本机独立窗口，生成、进度查询和画布读写直接请求服务端，不启动浏览器。工具列表及参数示例见 [README](https://github.com/a1meon/sparkprogram-mcp#readme)。
+**SparkProgram MCP 0.10.0 仅通过接口访问 SparkAI。** 登录使用本机独立窗口，生成、进度查询和画布读写直接请求服务端，不启动浏览器。工具列表及参数示例见 [README](https://github.com/a1meon/sparkprogram-mcp#readme)。
 
 ## MCP 常用操作与接口
 
@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 登录 | `POST /sys/v1/user/login` 返回 `token`、`uid` 等 | 本机验证模块权限后保存会话，不保存密码 |
 | 查询模型 | `GET /sys/v1/module/user/list` 与 `GET /sys/v1/space/config/seedance-model-list` | `spark_controls` 直接返回可选模型和参数，无需先加载会话 |
-| 选择标签 | `GET /sys/v1/ai/conversation-tag/enabled-list` 返回项目树 | `spark_tags` 列出选项，缺少或无法唯一确定标签时先询问用户 |
+| 选择标签 | `GET /sys/v1/ai/conversation-tag/enabled-list` 返回项目树 | `spark_tags` 按剧本与当前连接的项目、段落记录确定标签，不确定再询问 |
 | 提交视频 | `POST /sys/v1/ai/video-generation/task` 返回 `taskId` | `spark_submit` 仅在标签一致且用户确认消耗额度后提交一次 |
 | 查询进度 | 普通视频用 `GET /sys/v1/ai/video-generation/task/{id}`，画布用 `GET /sys/v1/ai/task/{id}` | 后台按任务 ID 查询，`spark_delivery` 向原连接回传结果 |
 | 按段落 ID 查视频 | 本机按账号、空间和段落 ID 找到任务，再调用对应的进度接口 | `spark_paragraph` 可独立查找普通视频与画布视频。每次播放重新核对站点返回的临时地址。 |
@@ -16,7 +16,19 @@
 
 任务完成后，MCP 将与原结果匹配的有效临时地址交给对话播放器。`display: "unavailable"` 表示客户端未声明支持内嵌播放，`state: "no_preview"` 表示未获取有效播放地址。两种情况都不会打开外部网页、自动下载或重新生成。
 
-等待期间，`spark_delivery` 在未完成的回执中返回当前 `state`、`updatedAt` 和可选的 `paragraphId`。预览区使用这些字段显示简短状态，首帧就绪后切换为视频。播放器不会额外轮询 SparkAI 或估算完成百分比。
+生成时只有 `spark_submit` 绑定状态卡。`spark_delivery` 不绑定界面。卡片与智能体共用后台任务。支持工具回调的卡片以 `watchState` 订阅状态变化，未完成时返回 `state`、`updatedAt` 和可选的 `paragraphId`。智能体等待时不传 `watchState`。回执为 `display: "original_card"` 时由原卡播放。未检测到原卡连接时，智能体收到 `replay_required`，可用同一回执调用一次 `spark_replay`。这只读取本机回执，无需重新提交。
+
+播放器专用的五个工具声明 `visibility: ["app"]`，均不绑定新视图。
+
+| 本机工具 | 作用 |
+| --- | --- |
+| `spark_cut_list` | 按当前账号和空间读取 `items`、`revision` 与同段 `takes`。同一段落 ID 及明确的 `supersedes` 修订形成版本组。 |
+| `spark_cut_play` | 按原段落与任务核对视频，读取对应任务接口，只向原卡提供所选版本的播放信息。 |
+| `spark_cut_edit` | 核对 `revision` 后保存选片顺序与标记。每项含任务、来源、镜头序号、起止秒、可选段落 ID、备注和 `keep`、`maybe`、`drop` 三档之一。 |
+| `spark_cut_export` | 需 `confirmExport: true` 和匹配的清单版本。仅处理采用项，核对任务并从站点签发的地址暂存视频，返回 `jobId`。 |
+| `spark_cut_status` | 读取本机导出进度。成功返回本机文件路径、字节数、时长与镜头数量。 |
+
+选片和导出不会触发生成、画布写入或素材上传。操作通过播放器按钮完成，支持范围和编码器要求见 [README](../README.md)。
 
 ## 导演 Skill 与 MCP 参数
 
@@ -25,6 +37,12 @@
 `spark_submit` 收到任务 ID 后，将本段关联保存到本机，返回 `paragraphId` 和 `paragraphLinked`。如本地保存失败，任务仍然有效，按原任务 ID 查询，禁止重复提交。提交结果未知时不建立关联。
 
 `spark_paragraph` 优先返回 `match: "paragraphId"`。同段有多次生成时，`state: "multiple"` 的 `versions` 列出任务 ID、时间与来源，传入 `taskId` 选择版本或用 `latest: true` 选择最新一次。查无记录时返回 `state: "not_found"`。可选的 `ledgerPrompt` 仅用于在本地与原会话历史比对，结果标为 `match: "prompt"`，不会写回关联或上传账本。示例见 [使用说明](https://github.com/a1meon/sparkprogram-mcp#readme)。
+
+## 标签识别和镜头播放
+
+`spark_tags` 可传本地比对用的 `script`、本段 `paragraphId` 或原段 `supersedes`，也可按 `session` 或 `project` 找回当前连接的决定。匹配成功返回 `tag` 和 `source`，来源为 `script`、`paragraph` 或 `project`。未匹配时返回选项供智能体核对。标签树仍从站点读取，剧本片段不会附加到标签请求。生成前校验绑定，正式提交仍需传准备结果中的 `tag` 和 `confirmSpend: true`。
+
+`shotCount` 和 `shotStarts` 是 MCP 从提示词镜头标题和时间码整理的播放参数。确认任务后可随本机段落记录保存，不发送到生成接口。已有可用时间码时播放器跳过画面检测。其余情况下，预览首帧显示后，播放器按需读取同一临时媒体地址，在客户端比较画面变化并逐个开放镜头，可能增加媒体流量。切点与编号不写回 SparkAI。
 
 ## 清单来源与范围
 
@@ -91,7 +109,7 @@
 | 11 | POST `/sys/v1/ai/conversation/pin` | conversationId | 刷新会话列表 |
 | 12 | POST `/sys/v1/ai/conversation/unpin` | conversationId | 刷新会话列表 |
 
-当用户选定二级项目时，`tagIds` 传入二级 ID。MCP 不会自动选择历史标签。以下为会话详情内部数据示例。
+确定二级项目时，`tagIds` 传入二级 ID。同段修改沿用已确定的标签。以下为会话详情内部数据示例。
 
 ```json
 {
@@ -239,6 +257,6 @@
 
 MCP 上传素材时使用对象存储 SDK 直接 PUT，小文件一次上传，大文件可能有初始化、分片与合并请求。播放、封面和下载使用对象存储 GET 或媒体地址，返回媒体字节或响应头。这些地址随素材和授权动态变化，不能由静态代码列出每次访问的具体 URL。
 
-清单涵盖页面可见的调用定义。MCP 提供 30 个工具，未开放批量删除等额外操作。已接入直连的部分包括登录、模块及模型、项目标签、会话、普通视频与图片任务、作品读取、画布读写、素材上传、进度查询和下载。从 0.8.0 起 MCP 只走接口，部分特殊人像引用、网页上未同步的草稿及未识别的存储域名暂不支持，不会调用浏览器。
+清单涵盖页面可见的调用定义。MCP 注册 36 个工具，含 5 个播放器专用工具，未开放批量删除等额外操作。已接入直连的部分包括登录、模块及模型、项目标签、会话、普通视频与图片任务、作品读取、画布读写、素材上传、进度查询和下载。从 0.8.0 起 MCP 只走接口，部分特殊人像引用、网页上未同步的草稿及未识别的存储域名暂不支持，不会调用浏览器。
 
 本次静态核对的入口包括 [主页面脚本](https://ai.sparkprogram.cn/static/js/main-CZCkUV8m.js)、[网关客户端](https://ai.sparkprogram.cn/static/js/alova-clients-BPZm-v6l.js)、[会话](https://ai.sparkprogram.cn/static/js/ai-conversation-D30ztePe.js)、[任务](https://ai.sparkprogram.cn/static/js/video-generation-awaiting-Ck7BMnX2.js)、[生成参数](https://ai.sparkprogram.cn/static/js/use-generate-page-footer-layout-mode-CDc62DW6.js)、[作品](https://ai.sparkprogram.cn/static/js/assets-BufCct7O.js)、[画布编辑器](https://ai.sparkprogram.cn/static/js/editor-CPlv8GG0.js)、[画布数据](https://ai.sparkprogram.cn/static/js/modules-D2omyeG8.js)、[项目](https://ai.sparkprogram.cn/static/js/card.create-DyJ91P6U.js)、[反馈](https://ai.sparkprogram.cn/static/js/badcase-result-modal-CTYCboVr.js)和[对象存储](https://ai.sparkprogram.cn/static/js/date-Bso8pEZy.js)。网站更新后文件名和字段可能变化。

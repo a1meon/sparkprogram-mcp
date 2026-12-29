@@ -334,6 +334,91 @@ test('missing parameters gate, tag recheck and single-use submission prevent dup
 const signed = (key) => mediaOrigin + '/' + key + '?Expires=4102444800&OSSAccessKeyId=example&Signature=mock';
 
 const paragraphId = 'SD-K7M2QX';
+test('a script can resolve a unique project, ambiguous titles or missing episodes never default', async () => {
+  const { run, state, http } = offline();
+  const choose = (script) => run('spark_tags', { script });
+  assert.equal((await choose('《合成项目》')).status, 'needs_tag');
+  assert.equal((await choose('合成项目 第二集、第三集')).status, 'needs_tag');
+  const match = await choose('《合成项目》第二集，海风卷起窗帘');
+  assert.deepEqual(match.tag, tag);
+  assert.equal(match.source, 'script');
+  assert.doesNotMatch(JSON.stringify(state.calls), /海风卷起窗帘/);
+  http.get = async () => [
+    { id: '1', name: '短剧中心IP账号项目-山神' },
+    { id: '2', name: '短剧中心IP账号项目-花神' },
+  ];
+  assert.equal((await choose('《山神》')).tag.primary, '短剧中心IP账号项目-山神');
+  assert.equal((await choose('山神与花神同框')).status, 'needs_tag');
+  assert.equal((await choose('海边等人')).status, 'needs_tag');
+  const groups = [
+    {
+      id: '3',
+      name: '短剧中心',
+      children: {
+        records: [
+          { id: '4', name: '山神' },
+          { id: '5', name: '第三集' },
+          { id: '6', name: '花神', enabled: false },
+        ],
+      },
+    },
+  ];
+  http.get = async () => groups;
+  assert.deepEqual((await choose('《山神》')).tag, { primary: '短剧中心', secondary: '山神' });
+  assert.equal((await choose('第三集')).status, 'needs_tag');
+  assert.equal((await choose('《花神》')).status, 'needs_tag');
+  groups.push({ id: '7', name: '动画中心', children: [{ id: '8', name: '山神' }] });
+  assert.equal((await choose('《山神》')).status, 'needs_tag');
+  assert.deepEqual((await choose('动画中心《山神》')).tag, { primary: '动画中心', secondary: '山神' });
+});
+test('a script resolution without a paragraph is scoped to its named project', async () => {
+  const { run } = offline();
+  await run('spark_tags', { project: board.project, script: '合成项目 第二集' });
+  const known = await run('spark_tags', { project: board.project });
+  assert.equal(known.source, 'project');
+  assert.deepEqual(known.tag, tag);
+  assert.equal((await run('spark_tags', { project: '其他项目' })).status, 'needs_tag');
+});
+test('a resolved label is reused by paragraph and revision, without leaking to unrelated contexts', async () => {
+  const { run, state } = offline();
+  const project = await run('spark_tags', { script: '合成项目 第二集', paragraphId });
+  assert.deepEqual(project.tag, tag);
+  const args = { ...video, prompt: '海岸', paragraphId };
+  const first = await run('spark_prepare', args);
+  assert.deepEqual(first.tag, tag);
+  const next = {
+    ...args,
+    replace: true,
+    prompt: '画面里提及第三集',
+    paragraphId: 'SD-AB2345',
+    supersedes: paragraphId,
+  };
+  const revision = await run('spark_prepare', next);
+  assert.deepEqual(revision.tag, tag);
+  assert.equal(
+    (await run('spark_tags', { paragraphId: next.paragraphId, script: '合成项目 第三集' })).source,
+    'paragraph',
+  );
+  await assert.rejects(offline().run('spark_prepare', next), /标签/);
+  state.sessions[0].tags = [{ id: '13' }];
+  await assert.rejects(run('spark_prepare', { ...next, supersedes: undefined }), /标签/);
+  assert.ok(state.calls.every((c) => c.method === 'GET'));
+});
+test('explicit project decisions carry over on canvas and authorized retagging clears stale choices', async () => {
+  const { run } = offline();
+  const args = { ...board, nodeId: 'n2', prompt: '画布', ...video, paragraphId };
+  await run('spark_canvas_prepare', { ...args, tag });
+  const edited = await run('spark_canvas_prepare', { ...args, replace: true, prompt: '改为近景' });
+  assert.deepEqual(edited.tag, tag);
+  assert.deepEqual((await run('spark_tags', { project: board.project })).tag, tag);
+  await run('spark_bind', {
+    project: board.project,
+    tag: { ...tag, secondary: '第三集' },
+    confirmChange: true,
+  });
+  assert.equal((await run('spark_tags', { paragraphId })).tag, undefined);
+  assert.equal((await run('spark_tags', { project: board.project })).tag.secondary, '第三集');
+});
 test('a pasted director block separates body, ID and seconds, never consumes shot times or a previous ID', async () => {
   const text = '镜头1｜海浪拍岸，第4秒灯灭。';
   const block = [
@@ -397,8 +482,14 @@ test('paragraph receipts survive a new connection without polluting prompts, reu
   assert.equal(submitted.paragraphLinked, true);
   assert.doesNotMatch(JSON.stringify(state.calls), /K7M2QX|paragraphId|suggestedDuration/i);
   const files = await readdir(dir);
-  assert.equal(files.length, 1);
-  const saved = await readFile(join(dir, files[0]), 'utf8');
+  assert.equal(files.length, 2);
+  const saved = await readFile(
+    join(
+      dir,
+      files.find((v) => v.startsWith('paragraph-')),
+    ),
+    'utf8',
+  );
   assert.ok(saved.includes(taskId));
   assert.doesNotMatch(saved, /第4秒|test-only|Signature|private|seedance|https:/i);
   const again = offline(store());
@@ -430,7 +521,7 @@ test('all takes are retained, only a linked task can be played, including a repl
   const args = {
     tag,
     paragraphId,
-    prompt: '潮汐',
+    prompt: '镜头1｜0-4秒 潮汐\n镜头2｜4-10秒 拍岸',
     model: video.model,
     ratio: '16:9',
     resolution: '720p',
@@ -477,7 +568,10 @@ test('all takes are retained, only a linked task can be played, including a repl
         };
   };
   assert.equal((await again.run('spark_paragraph', { ...options, taskId: other })).state, 'playable');
-  assert.equal((await again.run('spark_paragraph', { ...options, latest: true })).id, other);
+  const replay = await again.run('spark_paragraph', { ...options, latest: true });
+  assert.equal(replay.id, other);
+  assert.equal(replay.shotCount, 2);
+  assert.deepEqual(replay.shotStarts, [0, 4]);
 });
 
 test('uncertain submissions create no association, and a local index failure never loses a paid receipt', async (t) => {

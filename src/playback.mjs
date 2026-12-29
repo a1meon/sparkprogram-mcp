@@ -52,17 +52,76 @@ export function taskPlayback(row, canvasKey) {
   );
 }
 
-export async function previewTask(api, task, canvasKey) {
+const heading =
+  /^(?:镜头\s*(?:\d+|[零一二三四五六七八九十百]+)|第\s*(?:\d+|[零一二三四五六七八九十百]+)\s*镜|shot\s*\d+)(?=$|[\s|｜、:：.，,）)（(【\[])\s*[｜|：:、.）)]?\s*/i;
+const range =
+  /^[（(【\[]?\s*(\d+(?:\.\d+)?)\s*(?:秒|s)?\s*[-~–—至到]\s*(\d+(?:\.\d+)?)\s*(?:秒|s)\s*[】）)\]]?\s*/i;
+const strip = (line) =>
+  line
+    .trim()
+    .replace(/^[-#>]+\s*/, '')
+    .replaceAll('**', '');
+export function shotCount(prompt) {
+  if (typeof prompt !== 'string') return;
+  const count = prompt.split(/\r?\n/).filter((line) => heading.test(strip(line).replace(range, ''))).length;
+  return count > 0 && count <= 120 ? count : undefined;
+}
+
+// Accept a complete contiguous shot schedule, never an isolated cue or a
+// duration divided by the number of prompt headings.
+export function shotTimeline(prompt) {
+  if (typeof prompt !== 'string') return;
+  const starts = [];
+  let cursor = 0;
+  for (const raw of prompt.split(/\r?\n/)) {
+    const line = strip(raw);
+    if (!heading.test(line) && !range.test(line)) continue;
+    const timing = range.exec(line.replace(heading, ''));
+    if (!timing || Number(timing[1]) !== cursor || Number(timing[2]) <= cursor || starts.length >= 120)
+      return;
+    starts.push(cursor);
+    cursor = Number(timing[2]);
+  }
+  if (starts.length > 1) return starts;
+}
+
+export function shotPlan(prompt, { shotStarts, shotCount: knownCount } = {}) {
+  const timeline = shotStarts ?? shotTimeline(prompt);
+  const count = knownCount ?? shotCount(prompt) ?? timeline?.length;
+  return {
+    ...(count ? { shotCount: count } : {}),
+    ...(timeline?.length === count && timeline ? { shotStarts: timeline } : {}),
+  };
+}
+export async function previewTask(
+  api,
+  task,
+  canvasKey,
+  { prompt, shotStarts, shotCount: knownCount, model, resolution, source = 'session' } = {},
+) {
   let ready = taskPlayback(task, canvasKey);
   // Canvas status sometimes returns only a key. Request the original video
   // task's playback URL once and require it to refer to that same result.
   if (!ready && canvasKey && task.taskId) {
     try {
       const original = await pollTask(api, task.taskId);
+      prompt ??= original.promptText;
+      model ??= original.model;
+      resolution ??= original.resolution;
       if (taskState(original.status) === 'ready') ready = taskPlayback(original, canvasKey);
     } catch {
       // A missing optional preview must not lose a successful submission receipt.
     }
   }
-  return { id: task.taskId, ...(ready ?? noPlayback()) };
+  return {
+    id: task.taskId,
+    source,
+    model: typeof (model ?? task.model) === 'string' ? (model ?? task.model).slice(0, 160) : undefined,
+    resolution:
+      typeof (resolution ?? task.resolution) === 'string'
+        ? (resolution ?? task.resolution).slice(0, 16)
+        : undefined,
+    ...(ready ?? noPlayback()),
+    ...(ready ? shotPlan(prompt ?? task.promptText, { shotStarts, shotCount: knownCount }) : {}),
+  };
 }

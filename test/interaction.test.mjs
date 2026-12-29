@@ -9,6 +9,22 @@ import { Deliveries, toolResponse, firstDelivery } from '../src/delivery.mjs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
+test('a card wakes on phase changes while the agent waits for completion of the same single probe', async () => {
+  const q = new Deliveries((fn) => fn(), { interval: 2 });
+  const states = ['queued', 'running', 'playable'];
+  const { deliveryId } = q.start('A', async () => ({ state: states.shift() }));
+  const wait = (watchState) => q.read('A', { deliveryId, waitSeconds: 1, watchState });
+  const agent = wait();
+  assert.equal((await wait('waiting')).state, 'queued');
+  assert.equal((await wait('queued')).state, 'running');
+  assert.equal((await wait('running')).state, 'playable');
+  const done = await agent;
+  assert.equal(done.done, true);
+  assert.equal(done.cardActive, true);
+  assert.equal(states.length, 0);
+  await assert.rejects(q.read('B', { deliveryId, waitSeconds: 0, watchState: 'running' }), /凭据/);
+});
+
 test('real SDK form selections expose no default, preserve inputs, and re-query after model change', async (t) => {
   const mcp = new McpServer({ name: 'mock', version: '1' });
   const client = new Client(

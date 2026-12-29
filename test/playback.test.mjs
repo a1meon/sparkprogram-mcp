@@ -1,12 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile, rm, mkdtemp, readdir } from 'node:fs/promises';
+import { rm, mkdtemp, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { playback, mediaOrigin } from '../src/playback.mjs';
 import { toolResponse } from '../src/delivery.mjs';
 import { tools } from '../src/tools.mjs';
+import { playerDocument } from '../src/player.mjs';
 
 const src = mediaOrigin + '/example.mp4?OSSAccessKeyId=demo&Signature=fake%2B%3D&Expires=4102444800';
 const capabilities = {
@@ -67,17 +68,20 @@ test('a host without an embedded player receives no link, page, download or sign
   assert.deepEqual(await readdir(dir), []);
 });
 
-async function playerFixture() {
-  const html = await readFile(new URL('../src/player.html', import.meta.url), 'utf8');
+async function playerFixture(hostCapabilities = {}) {
+  const html = playerDocument();
   assert.match(html, /role="status"/);
   assert.match(html, /正在获取任务状态/);
   assert.match(html, /prefers-reduced-motion/);
+  assert.doesNotMatch(html, /<video\b[^>]*\scontrols\b/);
+  assert.match(html, /<\/video>[\s\S]*id="deck"/);
   const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
   const messages = [];
   const parent = { postMessage: (message) => messages.push(message) };
   let onMessage;
   const listeners = {};
   const video = {
+    play: () => Promise.resolve(),
     pause() {},
     load() {},
     hasAttribute(k) {
@@ -94,7 +98,33 @@ async function playerFixture() {
     detail = {},
     card = { dataset: {} },
     badge = {};
-  const elements = { video, '#status': status, '#detail': detail, '#card': card, '#badge': badge };
+  const btn = () => ({
+    setAttribute() {},
+    addEventListener(name, fn) {
+      this[name] = fn;
+    },
+  });
+  const nodes = {
+    '#whole': btn(),
+    '#split': btn(),
+    '#merge': btn(),
+    '#hint': {},
+    '#numbers': {
+      children: [],
+      replaceChildren(...nodes) {
+        this.children = nodes;
+      },
+    },
+  };
+  const shots = { querySelector: (name) => nodes[name], ownerDocument: { createElement: btn } };
+  const elements = {
+    video,
+    '#status': status,
+    '#detail': detail,
+    '#card': card,
+    '#badge': badge,
+    '#shots': shots,
+  };
   runInNewContext(script, {
     window: {
       parent,
@@ -110,14 +140,109 @@ async function playerFixture() {
       observe() {}
     },
     URL,
+    setTimeout,
+    clearTimeout,
   });
   const receive = (data, source = parent) => onMessage({ source, data: { jsonrpc: '2.0', ...data } });
   const init = messages[0];
   assert.equal(init.method, 'ui/initialize');
-  receive({ id: init.id, result: { protocolVersion: init.params.protocolVersion } });
+  receive({ id: init.id, result: { protocolVersion: init.params.protocolVersion, hostCapabilities } });
   assert.equal(messages[1].method, 'ui/notifications/initialized');
-  return { receive, video, status, detail, card, badge, messages, listeners };
+  return { receive, video, status, detail, card, badge, messages, listeners, nodes };
 }
+
+const deliveryId = '00000000-0000-4000-a000-000000000001';
+const start = { done: false, submission: 'observed', deliveryId, state: 'waiting', paragraphId: 'SD-K7M2QX' };
+test('one submit view follows only its own delivery and becomes the shot player', async () => {
+  const { receive, video, status, card, badge, messages, listeners, nodes } = await playerFixture({
+    serverTools: {},
+  });
+  receive({ method: 'ui/notifications/tool-result', params: { structuredContent: start } });
+  const calls = () => messages.filter((m) => m.method === 'tools/call');
+  assert.equal(calls().length, 1);
+  const [first] = calls();
+  assert.equal(first.params.name, 'spark_delivery');
+  assert.equal(first.params.arguments.deliveryId, deliveryId);
+  assert.equal(first.params.arguments.watchState, 'waiting');
+  const update = { id: first.id, result: { structuredContent: { ...start, state: 'running' } } };
+  receive(update, {});
+  assert.equal(calls().length, 1);
+  receive(update);
+  receive(update);
+  assert.equal(calls().length, 2);
+  assert.equal(calls()[1].params.arguments.watchState, 'running');
+  assert.match(status.textContent, /生成中/);
+  assert.equal(badge.textContent, start.paragraphId);
+  const final = toolResponse(
+    { ...ready, deliveryId, shotCount: 3, shotStarts: [0, 2, 5] },
+    { capabilities, tool: 'spark_delivery', watchState: 'running' },
+  );
+  receive({ id: calls()[1].id, result: final });
+  assert.equal(video.src, src);
+  assert.equal(card.hidden, false);
+  const buttons = nodes['#numbers'].children;
+  assert.deepEqual(
+    buttons.map((b) => b.disabled),
+    [true, true, true],
+  );
+  video.duration = 8;
+  listeners.loadeddata();
+  assert.equal(card.hidden, true);
+  buttons[1].click();
+  assert.equal(video.currentTime, 2);
+  nodes['#whole'].click();
+  assert.equal(video.currentTime, 0);
+  assert.equal(calls().length, 2);
+});
+
+test('the card stops on cancellation, stale replies, bridge failures and unsupported clients', async () => {
+  for (const mode of ['cancel', 'teardown', 'replace', 'wrong id', 'denied', 'unavailable', 'timeout']) {
+    const { receive, video, card, messages, status } = await playerFixture(
+      mode === 'unavailable' ? {} : { serverTools: {} },
+    );
+    const sendStart = () =>
+      receive({ method: 'ui/notifications/tool-result', params: { structuredContent: start } });
+    sendStart();
+    const calls = () => messages.filter((m) => m.method === 'tools/call');
+    if (mode === 'unavailable') {
+      assert.equal(calls().length, 0);
+      assert.match(status.textContent, /已提交/);
+      continue;
+    }
+    const call = calls()[0];
+    if (mode === 'cancel') receive({ method: 'ui/notifications/tool-cancelled' });
+    if (mode === 'teardown') receive({ id: 98, method: 'ui/resource-teardown' });
+    if (mode === 'replace')
+      receive({ method: 'ui/notifications/tool-input', params: { arguments: { ticket: 'new' } } });
+    if (mode === 'denied') receive({ id: call.id, error: { code: -1, message: 'refused' } });
+    if (mode === 'timeout')
+      receive({ id: call.id, result: { structuredContent: { deliveryId, done: true, state: 'timeout' } } });
+    receive({
+      id: call.id,
+      result: toolResponse(
+        { ...ready, deliveryId: mode === 'wrong id' ? 'other' : deliveryId },
+        { capabilities },
+      ),
+    });
+    assert.equal(video.src, undefined, mode);
+    assert.equal(card.hidden, false);
+    assert.equal(calls().length, 1);
+  }
+});
+
+test('the agent receives plain status, with replay only when no original card is following', () => {
+  for (const [cardActive, display] of [
+    [true, 'original_card'],
+    [false, 'replay_required'],
+  ]) {
+    const r = toolResponse({ ...ready, deliveryId, cardActive }, { capabilities, tool: 'spark_delivery' });
+    assert.equal(r.structuredContent.display, display);
+    assert.equal(!!r._meta, false);
+    assert.doesNotMatch(JSON.stringify(r), /Signature|example.mp4|_playback|cardActive/);
+    assert.equal(r.structuredContent.next.includes('spark_replay'), !cardActive);
+  }
+  assert.equal(toolResponse(ready, { tool: 'spark_delivery' }).structuredContent.display, 'unavailable');
+});
 
 test('the embedded player handles the MCP handshake and assigns only a valid result to its video element', async () => {
   const { receive, video, status, card, listeners } = await playerFixture();

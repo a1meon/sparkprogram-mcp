@@ -29,7 +29,15 @@ test('SDK client initializes over stdio and discovers declared tools', async (t)
     assert.ok(!input.required.includes('capability'));
     assert.match(input.properties.capability.description, /全能参考/);
   }
-  const app = list.tools.find((x) => x.name === 'spark_delivery')._meta.ui;
+  const app = list.tools.find((x) => x.name === 'spark_submit')._meta.ui;
+  const wait = list.tools.find((x) => x.name === 'spark_delivery');
+  assert.ok(!wait._meta?.ui?.resourceUri);
+  assert.equal(wait.annotations.readOnlyHint, true);
+  for (const t of list.tools.filter((x) => x.name.startsWith('spark_cut_'))) {
+    assert.deepEqual(t._meta.ui.visibility, ['app']);
+    assert.equal(t._meta.ui.resourceUri, undefined);
+  }
+  assert.deepEqual(list.tools.find((t) => t.name === 'spark_replay')._meta.ui, app);
   assert.deepEqual(list.tools.find((t) => t.name === 'spark_paragraph')._meta.ui, app);
   const [view] = (await client.readResource({ uri: app.resourceUri })).contents;
   assert.equal(view.mimeType, 'text/html;profile=mcp-app');
@@ -58,7 +66,11 @@ test('SDK client initializes over stdio and discovers declared tools', async (t)
     'spark_canvas_connect',
   ]) {
     const spec = list.tools.find((x) => x.name === n);
-    assert.ok(spec.inputSchema.required.includes('tag'), n);
+    assert.equal(
+      spec.inputSchema.required.includes('tag'),
+      !['spark_prepare', 'spark_canvas_prepare'].includes(n),
+      n,
+    );
     assert.ok(spec.inputSchema.properties.tag.required.includes('primary'), n);
   }
   const status = await client.callTool({ name: 'spark_health', arguments: {} });

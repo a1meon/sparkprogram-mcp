@@ -2,7 +2,7 @@ import { homedir } from 'node:os';
 import { posix, win32 } from 'node:path';
 import { createHash } from 'node:crypto';
 
-export const version = '0.9.0';
+export const version = '0.10.0';
 export function platformInfo(platform = process.platform, env = process.env, userHome = homedir()) {
   const windows = platform === 'win32';
   const paths = windows ? win32 : posix;
@@ -77,6 +77,7 @@ export function workerEnvironment(env = process.env) {
     'PROGRAMW6432',
     'PROCESSOR_ARCHITECTURE',
     'SPARK_UPLOAD_ROOTS',
+    'SPARK_FFMPEG',
     'SPARK_DOWNLOAD_DIR',
   ]);
   return Object.fromEntries(Object.entries(env).filter(([key]) => allowed.has(key.toUpperCase())));

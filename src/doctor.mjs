@@ -22,7 +22,8 @@ export function health() {
     downloadDir,
     transport: 'stdio',
     site: 'https://ai.sparkprogram.cn',
-    policy: '每次生成都需用户明确指定项目标签并二次确认消耗额度，不能自动套用历史标签。',
+    policy:
+      '生成必须打标签，按剧本识别，同段修改沿用已确定的标签，不确定才问。每次提交仍需单独确认消耗额度。',
   };
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)

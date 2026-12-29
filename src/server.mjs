@@ -19,7 +19,11 @@ for (const [tool, { description, schema, mode }] of Object.entries(tools)) {
     tool,
     {
       description,
-      _meta: playerTools.includes(tool) ? playerMeta : undefined,
+      _meta: playerTools.includes(tool)
+        ? playerMeta
+        : tool.startsWith('spark_cut_')
+          ? { ui: { visibility: ['app'] } }
+          : undefined,
       inputSchema: schema,
       annotations: {
         readOnlyHint: ['local', 'read'].includes(mode),
@@ -40,7 +44,15 @@ for (const [tool, { description, schema, mode }] of Object.entries(tools)) {
             ...(await workerStatus(client)),
           };
         else if (tool === 'spark_update') result = await updateInstallation(input);
-        else if (tool === 'spark_plan') {
+        else if (tool === 'spark_replay') {
+          result = await callWorker({
+            client,
+            tool: 'spark_delivery',
+            input: { deliveryId: input.deliveryId, waitSeconds: 0 },
+          });
+          if (!result.done || result.state !== 'playable')
+            throw new Error('此回执尚无可在线播放的视频，请核对原任务，勿重复提交。');
+        } else if (tool === 'spark_plan') {
           const model = plan(input.prompt, input.references);
           await validateFiles(model.files);
           result = { ...publicPlan(model), uploaded: false, submitted: false };
@@ -56,7 +68,7 @@ for (const [tool, { description, schema, mode }] of Object.entries(tools)) {
           result = await firstDelivery(result, (args) =>
             callWorker({ client, tool: 'spark_delivery', input: args }),
           );
-        return toolResponse(result, { capabilities });
+        return toolResponse(result, { capabilities, tool, watchState: input.watchState });
       } catch (e) {
         return { isError: true, content: [{ type: 'text', text: safeError(e) }] };
       }

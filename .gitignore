@@ -16,5 +16,6 @@ downloads/
 chrome-profile/
 api-session.json*
 paragraph-*.json*
+review-*.json*
 *.har
 spark-request-shapes*.json

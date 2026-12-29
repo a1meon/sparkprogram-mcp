@@ -20,9 +20,11 @@ import {
 } from './api-history.mjs';
 import { models, selectVideo, modelChoices, validateMedia, videoRequest } from './api-models.mjs';
 import { kinds, upload, saveMedia } from './api-media.mjs';
-import { previewTask, taskPlayback } from './playback.mjs';
+import { previewTask, taskPlayback, shotPlan } from './playback.mjs';
 import { ParagraphStore, lookupParagraph } from './paragraphs.mjs';
 import { directorInput } from './parameters.mjs';
+import { TagMemory, requireTag, scriptTag } from './tags.mjs';
+import { linkTake, cutAction } from './cuts.mjs';
 import {
   canvas,
   canvasAction,
@@ -46,6 +48,7 @@ export class ApiRuntime {
     this.deliveries = deliveries;
     this.media = media;
     this.paragraphs = paragraphs;
+    this.tags = new TagMemory();
     this.tickets = new Tickets();
     this.keys = new Map();
   }
@@ -76,7 +79,27 @@ export class ApiRuntime {
   }
   async bind(tool, a) {
     const api = this.api;
-    if (tool === 'spark_tags') return tagChoices(await tree(api), a.primary);
+    if (tool === 'spark_tags') {
+      const tags = await tree(api);
+      if (a.primary) return tagChoices(tags, a.primary);
+      const known = this.tags.recall(a);
+      const tag = known?.tag ?? (a.script && scriptTag(tags, a.script));
+      if (tag) {
+        selectTag(tags, tag);
+        if (known?.source !== 'paragraph') this.tags.remember(a, tag);
+        return {
+          tag,
+          source: known?.source ?? 'script',
+          next: '已识别项目标签，直接沿用，无需向用户重复询问。',
+        };
+      }
+      return {
+        ...tagChoices(tags),
+        ...(a.script || a.paragraphId || a.supersedes || a.session || a.project
+          ? { status: 'needs_tag' }
+          : {}),
+      };
+    }
     if (tool === 'spark_new_session') {
       check(!this.draft, '请先处理本连接中未提交的草稿。');
       const tags = await tree(api);
@@ -85,7 +108,9 @@ export class ApiRuntime {
       this.current = id(result?.id ?? result);
       this.draft = null;
       this.tickets.invalidate('generate');
-      return { changed: true, title: a.title, tag: binding(tags, await this.session(a.title), a.tag) };
+      const tag = binding(tags, await this.session(a.title), a.tag);
+      this.tags.remember({ session: a.title }, a.tag);
+      return { changed: true, title: a.title, tag };
     }
     const read = () => (a.project ? findProject(api, a.project) : this.session());
     const [current, tags] = await Promise.all([read(), tree(api)]);
@@ -107,13 +132,16 @@ export class ApiRuntime {
     this.tickets.invalidate(a.project ? 'canvas' : 'generate');
     const updated = await read();
     check(id(updated.id) === key, '改绑结果须核实，禁止自动重试。');
-    return { changed: true, title: updated.title, tag: binding(tags, updated, a.tag) };
+    const tag = binding(tags, updated, a.tag);
+    this.tags.rebind({ project: a.project, session: updated.title }, a.tag);
+    return { changed: true, title: updated.title, tag };
   }
   issue(draft, scope, tag) {
     return {
       ...draft.result,
+      tag,
       ...this.tickets.issue(this.client, scope, draft.identity, { draft, tag }),
-      next: '请用户核对项目标签、素材、参数、提示词和本次额度，明确确认后才能提交。',
+      next: '展示已确定的项目标签、素材、参数和提示词，不要重复询问标签。仅在用户确认本次额度消耗后提交，沿用返回的 tag。',
     };
   }
   async prepare(a, review = false) {
@@ -124,6 +152,7 @@ export class ApiRuntime {
       review ? null : models(api),
     ]);
     const tag = binding(tags, session, a.tag);
+    this.tags.remember({ ...a, session: session.title }, a.tag);
     const identity = [id(session.id), session.title, selectTag(tags, a.tag), tag];
     this.tickets.invalidate('generate');
     if (review) {
@@ -156,7 +185,7 @@ export class ApiRuntime {
       settings,
       uploaded: files.length > 0,
     };
-    this.draft = { result, identity, request, isVideo: true };
+    this.draft = { result, identity, request, isVideo: true, supersedes: a.supersedes };
     return this.issue(this.draft, 'generate', a.tag);
   }
   async submit(a) {
@@ -166,6 +195,10 @@ export class ApiRuntime {
     const api = this.api,
       onCanvas = item.scope === 'canvas';
     let board;
+    const playbackOptions = {
+      model: draft.result.settings.model,
+      resolution: draft.result.settings.resolution,
+    };
     if (onCanvas) {
       board = await canvas(api, draft.args);
       this.tickets.verify(item, canvasIdentity(board));
@@ -203,8 +236,22 @@ export class ApiRuntime {
     if (draft.result.paragraphId) {
       result.paragraphId = draft.result.paragraphId;
       try {
-        await this.paragraphs.record(api.session, result.paragraphId, taskId, draft.request.body);
+        await this.paragraphs.record(api.session, result.paragraphId, taskId, draft.request.body, {
+          ...shotPlan(draft.result.prompt),
+          ...playbackOptions,
+        });
         result.paragraphLinked = true;
+        try {
+          await linkTake(
+            this.paragraphs,
+            api.session,
+            result.paragraphId,
+            taskId,
+            draft.supersedes ?? draft.args?.supersedes,
+          );
+        } catch {
+          result.warning = '段落已关联，跨版本索引更新失败。请保留任务 ID，勿重复生成。';
+        }
       } catch {
         result.paragraphLinked = false;
         result.warning = '任务已创建，但本机未能保存段落关联。请保留任务 ID，禁止重新提交。';
@@ -244,7 +291,11 @@ export class ApiRuntime {
         return { state: 'preparing_preview' };
       const preview =
         state === 'ready' && deliver && a.deliveryMode !== 'download'
-          ? previewTask(api, task, onCanvas ? task.result?.url : undefined)
+          ? previewTask(api, task, onCanvas ? task.result?.url : undefined, {
+              prompt: draft.result.prompt,
+              ...playbackOptions,
+              source: onCanvas ? 'canvas' : 'session',
+            })
           : null;
       let warning;
       if (sync) {
@@ -268,7 +319,13 @@ export class ApiRuntime {
   }
   async call(tool, a) {
     const api = this.api;
-    if (tool === 'spark_prepare' || tool === 'spark_canvas_prepare') a = directorInput(a);
+    if (tool === 'spark_prepare' || tool === 'spark_canvas_prepare') {
+      a = directorInput(a);
+      const tag = a.tag ?? this.tags.recall({ ...a, session: a.session ?? this.currentTitle })?.tag;
+      requireTag(tag);
+      a = { ...a, tag };
+    }
+    if (tool.startsWith('spark_cut_')) return cutAction(api, this.paragraphs, tool, a);
     if (tool === 'spark_paragraph') return lookupParagraph(api, this.paragraphs, a, this.current);
     if (['spark_tags', 'spark_binding', 'spark_new_session', 'spark_bind'].includes(tool))
       return this.bind(tool, a);
@@ -298,6 +355,7 @@ export class ApiRuntime {
     if (tool === 'spark_canvas_prepare') {
       this.tickets.invalidate('canvas');
       const draft = await prepareNode(api, a);
+      this.tags.remember(a, a.tag);
       return draft.pending ?? this.issue(draft, 'canvas', a.tag);
     }
     if (tool === 'spark_submit') return this.submit(a);
@@ -308,7 +366,10 @@ export class ApiRuntime {
       const raw = await taskDetail(api, current, a, a.preview ? taskPlayback : videoSource);
       const row = taskRow(raw);
       if (a.preview && row.state === 'ready')
-        return { session: raw.sessionTitle, ...(await previewTask(api, raw)) };
+        return {
+          session: raw.sessionTitle,
+          ...(await previewTask(api, raw, undefined, { ...a, model: row.model, resolution: row.resolution })),
+        };
       if (tool === 'spark_task') return { session: raw.sessionTitle, ...row };
       check(row.canDownload, '当前任务尚不能下载。');
       return this.media.save(api, videoSource(raw), 'task-' + a.id);

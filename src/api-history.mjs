@@ -19,7 +19,7 @@ export function selectTag(tags, tag) {
   const parent = unique(tags, (t) => t.name === tag.primary, '一级项目');
   const sub = enabled(parent.children);
   const child = tag.secondary ? unique(sub, (t) => t.name === tag.secondary, '二级项目') : null;
-  check(child || !sub.length || tag.primaryOnly, '请用户明确选择二级项目。' + askTag);
+  check(child || !sub.length || tag.primaryOnly, '请确定二级项目。' + askTag);
   return id((child || parent).id);
 }
 export function binding(tags, resource, expected) {

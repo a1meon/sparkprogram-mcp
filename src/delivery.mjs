@@ -34,9 +34,7 @@ export class Deliveries {
       done: false,
       deadline: Date.now() + this.lifetime,
     };
-    job.finished = new Promise((resolve) => {
-      job.resolve = resolve;
-    });
+    job.waiters = new Set();
     this.#jobs.set(deliveryId, job);
     const tick = async () => {
       try {
@@ -63,8 +61,10 @@ export class Deliveries {
         ) {
           this.finish(job, result);
         } else {
+          const changed = job.state !== result.state;
           job.state = result.state;
           job.updatedAt = new Date().toISOString();
+          if (changed) for (const wake of job.waiters) wake();
           // Keep queues inexpensive. During active generation, shorten the
           // gap until the next status check. Never overlap two polls.
           const running = job.state === 'running' && Date.now() - started < 120000;
@@ -87,7 +87,7 @@ export class Deliveries {
     job.timer = null;
     job.done = true;
     job.result = result;
-    job.resolve();
+    for (const wake of job.waiters) wake();
     // Retain an idempotent receipt without keeping the process alive.
     const expiry = setTimeout(() => this.#jobs.delete(job.deliveryId), 24 * 3600000);
     expiry.unref();
@@ -98,28 +98,39 @@ export class Deliveries {
         this.finish(job, { state: 'stopped', message: '该节点已开始新的提交，停止回传旧结果。' });
     }
   }
-  async read(client, { deliveryId, waitSeconds }) {
+  async read(client, { deliveryId, waitSeconds, watchState }) {
     const job = this.#jobs.get(deliveryId);
     check(
       job && job.client === client,
       '回传凭据无效、已过期或不属于当前客户端。请核对原任务，不要重新提交。',
     );
-    if (!job.done && waitSeconds > 0) {
-      let timer;
-      try {
-        await Promise.race([
-          job.finished,
-          new Promise((resolve) => {
-            timer = setTimeout(resolve, waitSeconds * 1000);
-          }),
-        ]);
-      } finally {
-        clearTimeout(timer);
-      }
+    // The card and the agent share one worker probe. Only the card wakes on a
+    // phase change. A timed-out or closed view cannot stay active indefinitely.
+    if (watchState) job.cardUntil = Date.now() + waitSeconds * 1000 + 3000;
+    if (!job.done && waitSeconds > 0 && (!watchState || watchState === job.state)) {
+      await new Promise((resolve) => {
+        const finish = () => {
+          clearTimeout(timer);
+          job.waiters.delete(wake);
+          resolve();
+        };
+        const wake = () => {
+          if (job.done || (watchState && job.state !== watchState)) finish();
+        };
+        const timer = setTimeout(finish, waitSeconds * 1000);
+        job.waiters.add(wake);
+      });
     }
+    if (watchState) job.cardUntil = job.done ? Infinity : Date.now() + 3000;
     const context = { deliveryId, ...(job.paragraphId ? { paragraphId: job.paragraphId } : {}) };
     return job.done
-      ? { ...context, done: true, retry: false, ...job.result }
+      ? {
+          ...context,
+          done: true,
+          retry: false,
+          ...job.result,
+          ...(job.cardUntil > Date.now() ? { cardActive: true } : {}),
+        }
       : { ...context, done: false, state: job.state, updatedAt: job.updatedAt, next };
   }
 }
@@ -136,8 +147,15 @@ export async function firstDelivery(submission, read) {
   }
 }
 
-export function toolResponse({ _playback, ...result }, options) {
-  const _meta = result.state === 'playable' ? renderPlayer(result, _playback, options) : undefined;
+export function toolResponse({ _playback, cardActive, ...result }, options) {
+  let _meta = result.state === 'playable' ? renderPlayer(result, _playback, options) : undefined;
+  if (_meta && options?.tool === 'spark_delivery' && !options.watchState) {
+    _meta = undefined;
+    result.display = cardActive ? 'original_card' : 'replay_required';
+    result.next = cardActive
+      ? '原状态卡正在接收成片。不要重复打开播放器或再次提交。'
+      : '原状态卡未连接。立即用本次 deliveryId 调用一次 spark_replay 展示成片，不重新生成。';
+  }
   const content = [{ type: 'text', text: JSON.stringify(result) }];
   if (result.state === 'saved' && result.deliveryId && result.uri) {
     content.push({

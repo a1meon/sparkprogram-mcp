@@ -1,0 +1,237 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mountShots, detectCuts } from '../src/shot-controls.mjs';
+import { shotTimeline, shotCount, previewTask } from '../src/playback.mjs';
+import { tools } from '../src/tools.mjs';
+
+test('explicit time ranges use seconds, with no guesses from shot numbers, dialogue or partial timing', () => {
+  assert.deepEqual(shotTimeline('镜头1｜0–2.5秒，远景\n镜头2｜2.5-6秒，近景'), [0, 2.5]);
+  assert.deepEqual(shotTimeline('0-2s 镜头1｜海\n2-5秒 镜头2｜岸'), [0, 2]);
+  for (const p of [
+    '镜头1｜第2秒转身\n镜头2｜停顿3秒',
+    '镜头1｜0-2秒\n镜头2｜空镜',
+    '镜头1｜0-2秒\n镜头2｜3-5秒',
+    '镜头1｜0-4秒\n镜头2｜2-5秒',
+  ])
+    assert.equal(shotTimeline(p), undefined);
+  for (const name of ['spark_task', 'spark_canvas_node', 'spark_paragraph']) {
+    const schema = tools[name].schema.shape.shotStarts;
+    assert.ok(schema.safeParse([0, 1.25, 3]).success);
+    for (const bad of [[0, -1], [0, 3, 2], [0, 3, 3], ['1']])
+      assert.equal(schema.safeParse(bad).success, false);
+  }
+});
+
+test('director count is based on distinct heading lines, not the largest number or prose', () => {
+  assert.equal(shotCount('【生成目标】镜头4出现\n镜头45｜图\n承接镜头45\n镜头46｜特写'), 2);
+  assert.equal(shotCount('**镜头 01**：一\n镜头02｜二\n镜头03｜三'), 3);
+  assert.equal(shotCount('镜头一｜远景\n镜头二｜近景'), 2);
+  assert.equal(shotCount('镜头缓缓移动，重复镜头3中的动作。'), undefined);
+  assert.equal(shotCount('0-2秒 镜头1｜海\n2-5秒 镜头2｜岸'), 2);
+});
+test('preview gets only the timing list, never the original script', async () => {
+  const result = await previewTask(
+    {},
+    {
+      taskId: '17',
+      promptText: '镜头1｜0-2秒 A\n镜头2｜2-4秒 B',
+      videoPlayUrl:
+        'https://xh-sparkprogram.oss-cn-hangzhou.aliyuncs.com/test.mp4?Expires=4102444800&Signature=mock&OSSAccessKeyId=mock',
+    },
+  );
+  assert.deepEqual(result.shotStarts, [0, 2]);
+  assert.equal(result.shotCount, 2);
+  assert.doesNotMatch(JSON.stringify(result), /镜头|promptText/);
+});
+
+function frame(value) {
+  const out = new Uint8ClampedArray(40 * 24 * 4);
+  for (let i = 0; i < out.length; i += 4) out.set([value, value, value, 255], i);
+  return out;
+}
+test('hard cuts are distinguished from flashes, fades, seeks and the end-to-start wrap', () => {
+  const found = [];
+  const sample = detectCuts((t) => found.push(t));
+  for (let i = 0; i < 90; i++)
+    sample(frame(i === 9 ? 255 : i < 24 ? 35 : i < 48 ? 186 : 186 - (i - 48) * 3), i / 24);
+  sample(frame(254), 7);
+  sample(frame(254), 7.04);
+  sample(frame(10), 0);
+  sample(frame(10), 0.04);
+  assert.deepEqual(found, [1]);
+});
+
+function fixture(starts, count, scanner) {
+  const handlers = {},
+    nodes = {};
+  const button = () => ({
+    dataset: {},
+    setAttribute(key, v) {
+      this[key] = v;
+    },
+    addEventListener(name, listener) {
+      this[name] = listener;
+    },
+  });
+  for (const name of ['#whole', '#numbers', '#split', '#merge', '#hint']) nodes[name] = button();
+  const list = nodes['#numbers'];
+  list.children = [];
+  list.replaceChildren = (...children) => {
+    list.children = children;
+  };
+  const root = {
+    hidden: true,
+    querySelector: (sel) => nodes[sel],
+    ownerDocument: {
+      createElement: (kind) => {
+        if (kind === 'video') return scanner;
+        if (kind === 'canvas')
+          return {
+            getContext: () => ({ drawImage() {}, getImageData: () => ({ data: frame(scanner.brightness) }) }),
+          };
+        return button();
+      },
+    },
+  };
+  const video = {
+    duration: 8,
+    paused: false,
+    loop: true,
+    currentTime: 0,
+    addEventListener(key, fn) {
+      handlers[key] = fn;
+    },
+    play() {
+      this.paused = false;
+      return Promise.resolve();
+    },
+  };
+  if (scanner) video.src = 'https://example.invalid/mock.mp4';
+  const controller = mountShots(video, root);
+  controller.prepare(count);
+  controller.open(starts, count);
+  return { nodes, list, root, controller, video, handlers };
+}
+
+test('all numbers appear upfront and unlock sequentially, even while playing an earlier take', (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const scanner = {
+    currentTime: 0,
+    readyState: 2,
+    brightness: 20,
+    play: () => Promise.resolve(),
+    pause() {},
+    load() {},
+    removeAttribute() {},
+  };
+  const { list, video, nodes, controller } = fixture(undefined, 3, scanner);
+  const locked = () => list.children.map((b) => b.disabled);
+  const sample = (time, value) => {
+    scanner.currentTime = time;
+    scanner.brightness = value;
+    t.mock.timers.tick(25);
+  };
+  assert.deepEqual(locked(), [true, true, true]);
+  list.children[1].click();
+  assert.equal(video.loop, true);
+  for (let n = 0; n < 15; n++) sample(n * 0.1, n < 12 ? 20 : 210);
+  assert.deepEqual(locked(), [false, true, true]);
+  list.children[0].click();
+  assert.equal(video.loop, false);
+  for (let n = 15; n < 40; n++) sample(n * 0.1, n < 28 ? 210 : 57);
+  assert.deepEqual(locked(), [false, false, true]);
+  for (let n = 40; n < 79; n++) sample(n * 0.1, n < 59 ? 57 : 240);
+  assert.equal(list.children.length, 3);
+  scanner.onended();
+  assert.deepEqual(locked(), [false, false, false]);
+  assert.equal(video.currentTime, 0);
+  nodes['#whole'].click();
+  assert.equal(video.loop, true);
+  controller.reset();
+});
+
+test('too few transitions preserve the planned count with an estimate and manual correction', (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const scanner = {
+    currentTime: 0,
+    readyState: 2,
+    brightness: 20,
+    play: () => Promise.resolve(),
+    pause() {},
+    load() {},
+    removeAttribute() {},
+  };
+  const { list, nodes, video } = fixture(undefined, 4, scanner);
+  t.mock.timers.tick(25);
+  scanner.onended();
+  assert.equal(list.children.length, 4);
+  assert.match(nodes['#hint'].textContent, /估算/);
+  video.currentTime = 2.25;
+  nodes['#split'].click();
+  assert.equal(list.children.length, 4);
+  list.children[1].click();
+  assert.equal(video.currentTime, 2.25);
+});
+test('a selected shot loops alone, including native seeks and the final shot, then whole restores the full clip', () => {
+  const { nodes, list, root, controller, video, handlers } = fixture([0, 1.25, 5]);
+  assert.equal(root.hidden, false);
+  assert.deepEqual(
+    list.children.map((b) => b.textContent),
+    ['01', '02', '03'],
+  );
+  assert.equal(nodes['#whole']['aria-pressed'], 'true');
+  list.children[1].click();
+  assert.equal(video.currentTime, 1.25);
+  assert.equal(video.loop, false);
+  video.currentTime = 5;
+  handlers.timeupdate();
+  assert.equal(video.currentTime, 1.25);
+  video.currentTime = 0.8;
+  handlers.seeking();
+  assert.equal(video.currentTime, 1.25);
+  list.children[2].click();
+  video.currentTime = 8;
+  handlers.ended();
+  assert.equal(video.currentTime, 5);
+  nodes['#whole'].click();
+  assert.equal(video.currentTime, 0);
+  assert.equal(video.loop, true);
+  video.currentTime = 6;
+  handlers.timeupdate();
+  assert.equal(video.currentTime, 6);
+  controller.reset();
+  assert.ok(root.hidden);
+  controller.open([0, 3]);
+  assert.equal(list.children.length, 2);
+});
+
+test('exact saved ranges can loop or advance once, independent of fresh shot detection', () => {
+  const { controller, video, handlers, nodes } = fixture([0, 1, 4], 3);
+  let next = 0;
+  controller.cue({ shot: 2, start: 1.3, end: 3.85 }, () => next++);
+  assert.equal(video.currentTime, 1.3);
+  assert.equal(controller.range().end, 3.85);
+  video.currentTime = 3.86;
+  handlers.timeupdate();
+  assert.equal(next, 1);
+  handlers.ended();
+  assert.equal(next, 1);
+  nodes['#whole'].click();
+  assert.equal(controller.range(), null);
+  nodes['#numbers'].children[2].click();
+  assert.deepEqual(controller.range(), { shot: 3, start: 4, end: 8 });
+});
+
+test('manual cuts are usable with no frame access, duplicate cuts are ignored and can be merged', () => {
+  const { nodes, list, video } = fixture();
+  assert.equal(list.children.length, 1);
+  video.currentTime = 3.1;
+  nodes['#split'].click();
+  nodes['#split'].click();
+  assert.equal(list.children.length, 2);
+  list.children[1].click();
+  assert.equal(video.currentTime, 3.1);
+  nodes['#merge'].click();
+  assert.equal(list.children.length, 1);
+  assert.equal(video.loop, true);
+});

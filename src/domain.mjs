@@ -6,6 +6,10 @@ import { fileURLToPath } from 'node:url';
 
 // These calls can safely establish the current API session on demand.
 export const directTools = new Set([
+  'spark_cut_list',
+  'spark_cut_play',
+  'spark_cut_edit',
+  'spark_cut_export',
   'spark_controls',
   'spark_tags',
   'spark_binding',

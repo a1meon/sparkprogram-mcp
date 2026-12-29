@@ -78,7 +78,7 @@
       svg {
         flex: 0 0 17px;
       }
-      svg path {
+      :where(#card) svg path {
         display: none;
       }
       [data-tone='busy'] circle {
@@ -133,6 +133,520 @@
         opacity: 0;
         pointer-events: none;
       }
+      #shots,
+      #numbers {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+      }
+      #shots {
+        padding: 9px 0 1px;
+        font-variant-numeric: tabular-nums;
+      }
+      #numbers {
+        min-width: 0;
+        overflow-x: auto;
+        overscroll-behavior-inline: contain;
+        scrollbar-width: thin;
+      }
+      #shots button {
+        flex: none;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        border: 0;
+        background: transparent;
+        color: var(--muted);
+        cursor: pointer;
+        font:
+          500 13px/1 system-ui,
+          sans-serif;
+        font-variant-numeric: tabular-nums;
+        height: 32px;
+        min-width: 34px;
+        padding: 0 9px;
+        border-radius: 8px;
+      }
+      #shots #whole {
+        margin-right: 4px;
+        padding: 0 13px;
+      }
+      #shots button:hover:enabled {
+        background: var(--surface);
+        color: var(--ink);
+      }
+      #shots button:focus-visible {
+        outline: 2px solid currentColor;
+        outline-offset: -3px;
+      }
+      #shots button[aria-pressed='true']:enabled {
+        background: var(--ink);
+        color: Canvas;
+      }
+      #shots button:disabled {
+        opacity: 0.36;
+        cursor: default;
+      }
+      #hint {
+        margin-left: auto;
+        padding-inline: 6px;
+        white-space: nowrap;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      @media (max-width: 380px) {
+        #shots,
+        #numbers {
+          gap: 2px;
+        }
+        #shots button {
+          min-width: 30px;
+          padding: 0 6px;
+        }
+        #hint {
+          font-size: 11px;
+          padding-inline: 2px;
+        }
+      }
+
+      :root {
+        --line: color-mix(in srgb, var(--ink) 10%, transparent);
+        --green: #147653;
+        --amber: #99620f;
+        --drop: #a05248;
+        font-variant-numeric: tabular-nums;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --green: #74d4ad;
+          --amber: #ebba70;
+          --drop: #df968d;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      video {
+        object-fit: contain;
+        cursor: pointer;
+        border-radius: 12px;
+      }
+      :fullscreen {
+        background: Canvas;
+        overflow-y: auto;
+      }
+      :fullscreen video {
+        max-height: calc(100vh - 190px);
+      }
+      #deck {
+        padding: 8px 1px 0;
+        font-size: 13px;
+        user-select: none;
+      }
+      #deck button,
+      #deck input,
+      #deck select {
+        color: inherit;
+        font: inherit;
+        font-weight: 500;
+      }
+      #deck button,
+      #deck select {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+        flex: none;
+        white-space: nowrap;
+        background: transparent;
+        border: 0;
+        min-height: 32px;
+        padding: 0 9px;
+        border-radius: 8px;
+        cursor: pointer;
+        transition: background-color 0.14s;
+      }
+      #deck button:hover:enabled,
+      #deck select:hover:enabled {
+        background-color: var(--surface);
+      }
+      #deck button:disabled,
+      #deck select:disabled {
+        opacity: 0.4;
+        cursor: default;
+      }
+      #deck :focus-visible {
+        outline: 2px solid var(--ink);
+        outline-offset: -2px;
+      }
+      #deck button svg {
+        width: 17px;
+        height: 17px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.65;
+        stroke-linejoin: round;
+        stroke-linecap: round;
+      }
+      #deck .line {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        min-width: 0;
+      }
+      #deck .end {
+        margin-left: auto;
+      }
+      #deck .muted {
+        color: var(--muted);
+        font-size: 12px;
+      }
+      #deck .rail {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      #deck input[type='range'] {
+        appearance: none;
+        background: transparent;
+        margin: 0;
+        cursor: pointer;
+        min-width: 0;
+        height: 24px;
+      }
+      #deck input[type='range']::-webkit-slider-runnable-track {
+        height: 4px;
+        border-radius: 4px;
+        background: linear-gradient(90deg, var(--ink) var(--fill, 0%), var(--line) var(--fill, 0%));
+      }
+      #deck input[type='range']::-webkit-slider-thumb {
+        appearance: none;
+        background: var(--ink);
+        box-shadow: 0 0 0 1.5px Canvas;
+        width: 10px;
+        height: 10px;
+        margin-top: -3px;
+        border-radius: 100%;
+      }
+      #deck input[type='range']::-moz-range-track {
+        height: 4px;
+        background: var(--line);
+      }
+      #deck input[type='range']::-moz-range-progress {
+        background: var(--ink);
+        height: 4px;
+      }
+      #deck input[type='range']::-moz-range-thumb {
+        background: var(--ink);
+        width: 10px;
+        height: 10px;
+        border: 1px solid Canvas;
+      }
+      #deck #seek {
+        flex: 1;
+      }
+      #deck #volume {
+        width: 58px;
+        margin-right: 6px;
+      }
+      #deck #time {
+        font-size: 12px;
+        white-space: nowrap;
+        min-width: 73px;
+      }
+      #deck #toggle,
+      #deck #sound,
+      #deck #full {
+        width: 30px;
+        padding: 0;
+      }
+      #deck #toggle svg {
+        fill: currentColor;
+        stroke: currentColor;
+        stroke-width: 1;
+      }
+      #deck #speed {
+        padding: 0 4px;
+        min-width: 39px;
+        font-size: 12px;
+      }
+      #deck .info {
+        color: var(--muted);
+        gap: 8px;
+        font-size: 12px;
+        min-height: 30px;
+      }
+      #deck #spec {
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        min-width: 0;
+      }
+      #deck #version {
+        font-size: 12px;
+        color: var(--ink);
+        max-width: 62%;
+        padding: 0 6px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        min-height: 26px;
+        background: var(--surface);
+      }
+      #deck #idLabel {
+        white-space: nowrap;
+        letter-spacing: 0.02em;
+      }
+      #deck #shots {
+        border-top: 1px solid var(--line);
+        margin-top: 6px;
+        padding: 9px 0;
+      }
+      #deck #shots button {
+        color: var(--muted);
+        font-weight: 550;
+        position: relative;
+      }
+      #deck #shots button[aria-pressed='true']:enabled,
+      #deck .primary {
+        background: var(--ink);
+        color: Canvas;
+      }
+      #deck .primary:hover:enabled {
+        background: color-mix(in srgb, var(--ink) 88%, Canvas);
+      }
+      #deck [data-mark='keep'],
+      #deck #keep {
+        --mark: var(--green);
+      }
+      #deck [data-mark='maybe'],
+      #deck #maybe {
+        --mark: var(--amber);
+      }
+      #deck [data-mark='drop'],
+      #deck #drop {
+        --mark: var(--drop);
+      }
+      #deck #numbers [data-mark]::after {
+        content: '';
+        position: absolute;
+        bottom: 2px;
+        height: 3px;
+        width: 10px;
+        border-radius: 4px;
+        background: var(--mark);
+      }
+      #deck #numbers [aria-pressed='true']::after {
+        background: color-mix(in srgb, var(--mark) 65%, Canvas);
+      }
+      #deck #ratings {
+        gap: 3px;
+        color: var(--muted);
+      }
+      #deck #ratings button[aria-pressed='true'] {
+        background: color-mix(in srgb, var(--mark) 10%, transparent);
+        color: var(--mark);
+      }
+      #deck #ratings .end {
+        color: var(--ink);
+        background: var(--surface);
+      }
+      #deck #ratings button svg {
+        width: 15px;
+        height: 15px;
+      }
+      #deck #noteLine {
+        gap: 6px;
+        margin-top: 7px;
+      }
+      #deck #note {
+        flex: 1;
+        min-width: 0;
+        height: 32px;
+        background: var(--surface);
+        border: 0;
+        border-radius: 8px;
+        padding: 0 10px;
+        user-select: text;
+      }
+      #deck #tray {
+        border-top: 1px solid var(--line);
+        margin-top: 11px;
+        padding-top: 9px;
+      }
+      #deck #tabs button[aria-pressed='true'] {
+        color: var(--ink);
+        background: var(--surface);
+      }
+      #deck #tabs {
+        font-size: 12px;
+        color: var(--muted);
+      }
+      #deck #rows {
+        max-height: 224px;
+        overflow: auto;
+        overscroll-behavior: contain;
+      }
+      #deck #search {
+        width: 100%;
+        height: 32px;
+        border: 0;
+        border-radius: 8px;
+        background: var(--surface);
+        padding: 0 11px;
+        margin: 8px 0 3px;
+        user-select: text;
+        font-weight: 400;
+        font-size: 12px;
+      }
+      #deck[data-loading] > :not(#shots) {
+        display: none;
+      }
+      #deck .take {
+        padding: 5px 0;
+        gap: 3px;
+        border-bottom: 1px solid var(--line);
+      }
+      #deck .take .clip {
+        display: block;
+        text-align: left;
+        flex: 1;
+        min-width: 0;
+        padding: 6px 8px;
+        font-size: 12px;
+        overflow: hidden;
+      }
+      #deck .clip span {
+        display: block;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        line-height: 19px;
+      }
+      #deck .clip[aria-pressed='true'] {
+        color: var(--green);
+        background: var(--surface);
+      }
+      #deck .take select {
+        padding: 0 3px;
+        color: var(--mark);
+        font-size: 12px;
+      }
+      #deck .take button:not(.clip) {
+        padding: 0;
+        width: 28px;
+      }
+      #deck .take b {
+        font-size: 11px;
+        min-width: 18px;
+        text-align: center;
+        color: var(--muted);
+        font-weight: 500;
+      }
+      #deck #actions {
+        margin-top: 9px;
+        flex-wrap: wrap;
+      }
+      #deck #feedback,
+      #deck #output {
+        margin: 6px 0 2px;
+        color: var(--muted);
+        font-size: 12px;
+        line-height: 17px;
+        overflow-wrap: anywhere;
+        user-select: text;
+      }
+      #deck #output {
+        color: var(--ink);
+        user-select: all;
+      }
+      #deck #feedback:empty,
+      #deck #output:empty {
+        display: none;
+      }
+      #deck #alert {
+        padding: 10px 0;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      #deck #alert p {
+        margin: 0 0 7px;
+      }
+      @media (max-width: 495px) {
+        #deck .rail {
+          gap: 5px;
+        }
+        #deck #volume {
+          display: none;
+        }
+        #deck button {
+          padding: 0 7px;
+        }
+        #deck #ratings button svg {
+          display: none;
+        }
+        #deck #ratings {
+          gap: 1px;
+        }
+        #deck #time {
+          min-width: 67px;
+          font-size: 11px;
+        }
+        #deck #speed {
+          min-width: 32px;
+        }
+        #deck #shots button {
+          min-width: 30px;
+          padding: 0 6px;
+        }
+        #deck #version {
+          max-width: 64%;
+        }
+      }
+      @media (max-width: 345px) {
+        #deck #speed {
+          display: none;
+        }
+        #deck #ratings {
+          flex-wrap: wrap;
+        }
+        #deck .info {
+          flex-wrap: wrap;
+          gap: 2px;
+        }
+        #deck #version {
+          max-width: 100%;
+        }
+        #deck #tabs button {
+          padding: 0 6px;
+        }
+        #deck #ratings button {
+          padding: 0 5px;
+          font-size: 12px;
+        }
+      }
+      #quick {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin-left: auto;
+      }
+      #quick button,
+      #quick select {
+        border: 0;
+        border-radius: 8px;
+        background: var(--surface);
+        padding: 6px 10px;
+        font: 500 13px system-ui;
+        color: var(--ink);
+        white-space: nowrap;
+        cursor: pointer;
+      }
+      #quick button {
+        background: var(--ink);
+        color: Canvas;
+      }
+      #card:has(#quick:not([hidden])) {
+        flex-wrap: wrap;
+      }
     </style>
   </head>
   <body>
@@ -159,24 +673,207 @@
         <span id="detail">等待 SparkAI 返回结果</span>
       </div>
       <span id="badge"></span>
+      <div id="quick" hidden>
+        <select id="chooseTake" aria-label="选择生成版本"></select>
+        <button id="openTake" type="button">播放</button>
+      </div>
     </section>
-    <video
-      aria-label="SparkAI 生成视频"
-      controls
-      playsinline
-      autoplay
-      muted
-      loop
-      controlslist="nodownload"
-    ></video>
+    <video aria-label="SparkAI 生成视频" playsinline autoplay muted loop controlslist="nodownload"></video>
+
+    <section id="deck" aria-label="播放与选片" hidden>
+      <div class="rail">
+        <button id="toggle" aria-label="播放"></button>
+        <span id="time">0:00 / 0:00</span>
+        <input id="seek" type="range" aria-label="播放进度" min="0" max="1" step="0.001" value="0" />
+        <button id="sound" aria-label="取消静音"></button>
+        <input id="volume" type="range" aria-label="音量" min="0" max="1" step="0.01" value="1" />
+        <button id="speed" title="切换播放速度" aria-label="切换播放速度">1×</button>
+        <button id="full" aria-label="全屏"></button>
+      </div>
+      <div class="line info">
+        <span id="spec"></span>
+        <span class="end" id="idLabel"></span>
+        <select id="version" title="切换版本" aria-label="切换段落版本" hidden></select>
+      </div>
+      <div id="shots" role="group" aria-label="镜头播放范围" hidden>
+        <button id="whole" type="button" title="从头播放整片">整片</button>
+        <div id="numbers" role="group" aria-label="选择单个镜头"></div>
+        <span id="hint" role="status"></span>
+        <button id="merge" type="button" title="与上一镜合并" aria-label="与上一镜合并" hidden>
+          <svg
+            width="17"
+            height="17"
+            viewBox="0 0 20 20"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            aria-hidden="true"
+          >
+            <path d="M2 10h6m-3-3 3 3-3 3m13-3h-6m3-3-3 3 3 3" />
+          </svg>
+        </button>
+        <button id="split" type="button" title="在当前位置切分镜头" aria-label="在当前位置切分镜头">
+          <svg
+            width="17"
+            height="17"
+            viewBox="0 0 20 20"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.55"
+            stroke-linecap="round"
+            aria-hidden="true"
+          >
+            <circle cx="5" cy="5" r="2.7" />
+            <circle cx="5" cy="15" r="2.7" />
+            <path d="m7 7 10 10M7 13 17 3" />
+          </svg>
+        </button>
+      </div>
+
+      <div id="ratings" class="line">
+        <button id="keep">采用</button>
+        <button id="maybe">备选</button>
+        <button id="drop">不用</button>
+        <button id="memo">备注</button>
+        <button id="library" class="end" aria-expanded="false" aria-controls="tray">选片夹</button>
+      </div>
+      <div id="noteLine" class="line" hidden>
+        <input
+          id="note"
+          type="text"
+          maxlength="120"
+          autocomplete="off"
+          placeholder="这一镜为什么值得留？"
+          aria-label="镜头备注"
+        />
+        <button id="saveNote">保存</button>
+      </div>
+      <div id="tray" hidden>
+        <div id="tabs" class="line">
+          <button id="kept">采用</button>
+          <button id="backup">备选</button>
+          <button id="rejected">不用</button>
+          <button id="sync" class="end" aria-label="刷新版本和选片"></button>
+        </div>
+        <input
+          id="search"
+          type="search"
+          aria-label="查找已标记的镜头"
+          placeholder="搜索段落 ID、镜头号或备注"
+          autocomplete="off"
+          maxlength="120"
+        />
+        <div id="rows"></div>
+        <div id="actions" class="line">
+          <span class="muted" id="total"></span>
+          <button id="sequence" class="end">连播</button>
+          <button id="render" class="primary">导出 MP4</button>
+        </div>
+        <div id="alert" hidden>
+          <p id="summary"></p>
+          <div class="line">
+            <button id="cancel" class="end">取消</button>
+            <button id="confirm" class="primary">确认导出</button>
+          </div>
+        </div>
+      </div>
+      <div id="feedback" role="status"></div>
+      <div id="output" aria-label="保存位置"></div>
+    </section>
     <script>
+      /* SHOT_CONTROLS */
       const video = document.querySelector('video');
+      const shots = mountShots(video, document.querySelector('#shots'));
+      let plan;
       const card = document.querySelector('#card');
       const statusLine = document.querySelector('#status');
       const detail = document.querySelector('#detail');
       const badge = document.querySelector('#badge');
       const send = (message) => window.parent.postMessage({ jsonrpc: '2.0', ...message }, '*');
-      let ready = false;
+      let ready = false,
+        canFollow = false,
+        sequence = 1,
+        pending;
+      const requests = new Map();
+      function request(name, args) {
+        if (
+          !ready ||
+          !canFollow ||
+          ![
+            'spark_cut_list',
+            'spark_cut_play',
+            'spark_cut_edit',
+            'spark_cut_export',
+            'spark_cut_status',
+          ].includes(name)
+        )
+          return Promise.reject();
+        const id = ++sequence;
+        return new Promise((resolve, reject) => {
+          const timer = setTimeout(() => {
+            requests.delete(id);
+            reject();
+          }, 45000);
+          requests.set(id, (response) => {
+            clearTimeout(timer);
+            requests.delete(id);
+            if (!response?.structuredContent || response.isError) reject();
+            else resolve(response);
+          });
+          send({ id, method: 'tools/call', params: { name, arguments: args } });
+        });
+      }
+      const deck = document.querySelector('#deck');
+      const desk = deck && mountDesk(video, deck, shots, request, replaceVideo);
+      const quick = document.querySelector('#quick');
+      const select = document.querySelector('#chooseTake');
+      const openTake = document.querySelector('#openTake');
+      let view = 0;
+      function offerPlayback(result) {
+        if (!quick || !canFollow || !result) return;
+        const versions =
+          result.state === 'multiple'
+            ? result.versions
+            : result.id
+              ? [{ taskId: result.id, source: result.source || 'session' }]
+              : [];
+        if (!versions?.length) return;
+        const origin = view;
+        quick.hidden = false;
+        select.hidden = versions.length === 1;
+        select.replaceChildren(
+          ...versions.map(({ taskId }, i) => {
+            const option = quick.ownerDocument.createElement('option');
+            option.value = taskId;
+            option.textContent = 'V' + (versions.length - i);
+            return option;
+          }),
+        );
+        select.value = versions[0].taskId;
+        openTake.disabled = false;
+        openTake.textContent =
+          result.state === 'playable' || result.state === 'no_preview' ? '刷新播放' : '播放';
+        openTake.onclick = async () => {
+          const target = versions.find((v) => v.taskId === select.value);
+          if (!target || origin !== view) return;
+          openTake.disabled = true;
+          try {
+            const payload = await request('spark_cut_play', {
+              taskId: target.taskId,
+              source: target.source,
+              ...(result.paragraphId && result.match !== 'prompt' ? { paragraphId: result.paragraphId } : {}),
+            });
+            if (origin !== view) return;
+            if (payload.structuredContent.id !== target.taskId) throw Error();
+            replaceVideo(payload);
+          } catch {
+            if (origin === view) {
+              statusLine.textContent = '暂时无法播放';
+              openTake.disabled = false;
+            }
+          }
+        };
+      }
       const show = (title, message, tone = 'normal') => {
         statusLine.textContent = title;
         detail.textContent = message;
@@ -206,7 +903,12 @@
         if (state === 'saved') return show('视频已保存', '成片已保存到本机。');
         if (state === 'multiple') return show('找到多个版本', '选择要播放的版本，或说“播放最新版”。');
         if (state === 'ready') return show('视频已生成', '说“播放这条视频”即可预览。');
-        const phases = { queued: '视频排队中', running: '视频生成中', preparing_preview: '正在准备视频预览' };
+        const phases = {
+          queued: '视频排队中',
+          pending: '视频排队中',
+          running: '视频生成中',
+          preparing_preview: '正在准备视频预览',
+        };
         if (
           Object.hasOwn(phases, state) ||
           submission === 'observed' ||
@@ -224,7 +926,12 @@
             : '';
           const hint = result.deliveryId ? '正在等待成片回传' : '可继续查询任务状态';
           // Keep the measurement time in the tooltip for retained receipts.
-          const tone = state === 'queued' ? 'queued' : state === 'waiting' || !state ? 'normal' : 'busy';
+          const tone =
+            state === 'queued' || state === 'pending'
+              ? 'queued'
+              : state === 'waiting' || !state
+                ? 'normal'
+                : 'busy';
           show(title, stamp || hint, tone);
           card.dataset.receipt = 'true';
           return;
@@ -232,20 +939,55 @@
         if (result.nodeId) return show('画布节点已读取', '已获取节点信息。');
         show('已获取任务信息', '请在对话中查看详情。');
       };
+      const stopFollowing = () => {
+        if (pending) clearTimeout(pending.timer);
+        pending = undefined;
+      };
+      const disconnected = () => {
+        stopFollowing();
+        show('任务已提交', '进度请看对话中的回传消息。');
+      };
+      const follow = ({ deliveryId, state = 'waiting' }) => {
+        if (!canFollow || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(deliveryId)) return;
+        const id = ++sequence;
+        pending = { id, deliveryId, timer: setTimeout(disconnected, 25000) };
+        send({
+          id,
+          method: 'tools/call',
+          params: {
+            name: 'spark_delivery',
+            arguments: { deliveryId, waitSeconds: 15, watchState: state },
+          },
+        });
+      };
       const clear = () => {
+        view++;
+        if (quick) quick.hidden = true;
+        stopFollowing();
+        desk?.reset();
+        for (const settle of requests.values()) settle();
+        shots.reset();
+        plan = undefined;
         video.tabIndex = -1;
         video.pause();
         video.removeAttribute('src');
         video.load();
       };
-      const error = () => {
+      const error = (result = plan) => {
         clear();
-        show('暂时无法播放', '可以说“刷新播放链接”，或按需保存视频。', 'notice');
+        show(
+          '暂时无法播放',
+          canFollow && result?.id ? '请刷新原视频的播放链接。' : '可刷新播放链接，或按需保存视频。',
+          'notice',
+        );
+        offerPlayback(result);
       };
       const reveal = () => {
         if (!ready || !video.hasAttribute('src')) return;
         video.tabIndex = 0;
         card.hidden = true;
+        shots.open(plan?.shotStarts, plan?.shotCount);
+        desk?.open(plan, canFollow);
       };
       video.addEventListener('loadeddata', reveal);
       video.addEventListener('canplay', reveal);
@@ -261,11 +1003,13 @@
         if (source !== window.parent || data?.jsonrpc !== '2.0') return;
         if (!ready && data.id === 1 && data.result?.protocolVersion === '2026-01-26') {
           ready = true;
+          canFollow = !!data.result.hostCapabilities?.serverTools;
           send({ method: 'ui/notifications/initialized', params: {} });
           resize();
           return;
         }
         if (!ready) return;
+        if (!data.method && requests.has(data.id)) return requests.get(data.id)(data.result);
         if (data.method === 'ping' || data.method === 'ui/resource-teardown') {
           if (data.method === 'ui/resource-teardown') {
             ready = false;
@@ -286,34 +1030,57 @@
           clear();
           return show('本次操作已取消', '已提交的任务可继续查询。', 'notice');
         }
-        if (data.method !== 'ui/notifications/tool-result') return;
+        // Match just the outstanding read for this particular submission.
+        // Late replies after cancellation, teardown or replacement are inert.
+        const update = pending && data.id === pending.id && !data.method;
+        if (!update && data.method !== 'ui/notifications/tool-result') return;
+        const payload = update ? data.result : data.params;
+        const result = payload?.structuredContent;
+        if (update && (data.error || payload?.isError || result?.deliveryId !== pending.deliveryId))
+          return disconnected();
         clear();
-        const result = data.params?.structuredContent;
         setBadge(result?.paragraphId);
-        if (!result || data.params?.isError) return show('本次操作未完成', '请核对对话中的提示。', 'notice');
-        if (result.display !== 'inline') return receipt(result);
+        if (!result || payload?.isError) return show('本次操作未完成', '请核对对话中的提示。', 'notice');
+        if (result.display !== 'inline') {
+          receipt(result);
+          if (['multiple', 'ready', 'no_preview'].includes(result.state)) offerPlayback(result);
+          if (result.done === false && (update || result.submission === 'observed')) follow(result);
+          return;
+        }
         try {
-          const url = new URL(data.params._meta['sparkprogram/video']);
-          if (
-            url.origin !== 'https://xh-sparkprogram.oss-cn-hangzhou.aliyuncs.com' ||
-            url.username ||
-            url.password ||
-            !url.searchParams.get('Signature') ||
-            !(Number(url.searchParams.get('Expires')) * 1000 > Date.now())
-          )
-            return error();
-          show('正在加载视频', '首帧就绪后即可播放', 'busy');
-          video.src = url.href;
+          replaceVideo(payload);
         } catch {
-          error();
+          error(result);
         }
       });
+      function replaceVideo(payload) {
+        const result = payload.structuredContent;
+        const url = new URL(payload._meta['sparkprogram/video']);
+        if (
+          url.origin !== 'https://xh-sparkprogram.oss-cn-hangzhou.aliyuncs.com' ||
+          url.username ||
+          url.password ||
+          !url.searchParams.get('Signature') ||
+          !(Number(url.searchParams.get('Expires')) * 1000 > Date.now())
+        )
+          throw new Error('播放地址不可用');
+        if (quick) quick.hidden = true;
+        shots.reset();
+        if (deck) {
+          deck.dataset.loading = 'true';
+          deck.hidden = !result.shotCount;
+        }
+        show('正在加载视频', '首帧就绪后即可播放', 'busy');
+        plan = result;
+        shots.prepare(plan.shotCount);
+        video.src = url.href;
+      }
       send({
         id: 1,
         method: 'ui/initialize',
         params: {
           protocolVersion: '2026-01-26',
-          appInfo: { name: 'sparkprogram-player', version: '1.1.0' },
+          appInfo: { name: 'sparkprogram-player', version: '2.0.0' },
           appCapabilities: {},
         },
       });

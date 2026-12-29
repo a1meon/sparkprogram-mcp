@@ -18,6 +18,10 @@ const receipts = z.array(
     taskId: key,
     createdAt: z.iso.datetime(),
     scope,
+    shotCount: z.number().int().min(1).max(120).optional(),
+    model: z.string().max(160).optional(),
+    resolution: z.string().max(16).optional(),
+    shotStarts: z.array(z.number().nonnegative()).max(120).optional(),
   }),
 );
 
@@ -45,13 +49,13 @@ export class ParagraphStore {
       throw new Error('本机段落记录无法安全读取，请保留原任务，勿重新生成。');
     }
   }
-  async record(session, paragraphId, taskId, body) {
+  async record(session, paragraphId, taskId, body, plan = {}) {
     const file = this.path(session, paragraphId);
     const versions = await this.read(session, paragraphId);
     const { conversationId, projectId, canvasId, canvasNodeId } = body;
     const origin = conversationId == null ? { projectId, canvasId, canvasNodeId } : { conversationId };
     const data = receipts.parse([
-      { taskId, createdAt: new Date().toISOString(), scope: origin },
+      { taskId, createdAt: new Date().toISOString(), scope: origin, ...plan },
       ...versions.filter((v) => v.taskId !== taskId),
     ]);
     const tmp = file + '.' + randomUUID();
@@ -119,7 +123,17 @@ export async function lookupParagraph(api, store, a, current) {
   }
   const state = taskState(task.status);
   if (preview && state === 'ready') {
-    return { ...result, ...(await previewTask(api, task, canvas ? task.result?.url : undefined)) };
+    return {
+      ...result,
+      ...(await previewTask(api, task, canvas ? task.result?.url : undefined, {
+        shotStarts: a.shotStarts ?? record.shotStarts,
+        shotCount: record.shotCount,
+        model: record.model,
+        resolution: record.resolution,
+        source: canvas ? 'canvas' : 'session',
+        prompt: match === 'prompt' ? a.ledgerPrompt : undefined,
+      })),
+    };
   }
   return { ...result, id: record.taskId, state };
 }

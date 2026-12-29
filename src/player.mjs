@@ -1,12 +1,15 @@
 import { readFileSync } from 'node:fs';
 import { mediaOrigin, playback, noPlayback } from './playback.mjs';
+import { detectCuts, mountShots } from './shot-controls.mjs';
+import { mountDesk } from './desk.mjs';
 
-const uri = 'ui://sparkprogram/player.html';
+// Use a fresh URI so clients don't reuse a cached, non-interactive receipt.
+const uri = 'ui://sparkprogram/player-v2.html';
 const mimeType = 'text/html;profile=mcp-app';
 const _meta = { ui: { csp: { resourceDomains: [mediaOrigin] } } };
 export const playerTools = [
   'spark_submit',
-  'spark_delivery',
+  'spark_replay',
   'spark_task',
   'spark_canvas_node',
   'spark_paragraph',
@@ -20,8 +23,14 @@ export function supportsPlayer(capabilities) {
   return Array.isArray(formats) && formats.includes(mimeType);
 }
 
+export function playerDocument() {
+  // MCP Apps loads one self-contained resource under a restrictive CSP.
+  return readFileSync(new URL('./player.html', import.meta.url), 'utf8').replace('/* SHOT_CONTROLS */', () =>
+    [detectCuts, mountShots, mountDesk].map(String).join('\n'),
+  );
+}
 export function registerPlayer(server) {
-  const text = readFileSync(new URL('./player.html', import.meta.url), 'utf8');
+  const text = playerDocument();
   server.registerResource('SparkAI 视频', uri, { mimeType, _meta }, async () => ({
     contents: [{ uri, mimeType, text, _meta }],
   }));

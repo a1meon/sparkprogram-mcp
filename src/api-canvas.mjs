@@ -234,6 +234,13 @@ export async function canvasAction(api, tool, args, saveMedia) {
         api,
         { taskId: d.taskId ? id(d.taskId) : undefined, result: { url: d.result } },
         d.result,
+        {
+          shotStarts: args.shotStarts,
+          prompt: d.prompt,
+          model: d.model,
+          resolution: d.resolution,
+          source: 'canvas',
+        },
       )),
     };
   }

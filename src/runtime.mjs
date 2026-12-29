@@ -22,6 +22,7 @@ export class Runtime {
     const current = previous.then(() => {
       const exclusive =
         tool === 'spark_submit' ||
+        tool === 'spark_cut_edit' ||
         (tool === 'spark_bind' && input?.project) ||
         ['spark_canvas_prepare', 'spark_canvas_connect', 'spark_canvas_add_node'].includes(tool);
       return exclusive ? this.enqueue(execute) : execute();
@@ -36,12 +37,23 @@ export class Runtime {
   }
   async #execute(client, tool, input) {
     check(Object.hasOwn(tools, tool), '未知操作。');
+    if (
+      (tool === 'spark_prepare' || tool === 'spark_canvas_prepare') &&
+      !input?.tag &&
+      !this.clients.has(client)
+    )
+      requireTag(input?.tag);
     const a = tools[tool].schema.parse(input);
     if (a.tag) requireTag(a.tag);
     let active = this.clients.get(client);
     if (tool === 'spark_health') return { mode: active ? 'api' : null };
     if (tool === 'spark_delivery') return this.deliveries.read(client, a);
-    if (tool === 'spark_open' || tool === 'spark_paragraph' || (!active && directTools.has(tool))) {
+    if (
+      tool === 'spark_open' ||
+      tool === 'spark_paragraph' ||
+      tool.startsWith('spark_cut_') ||
+      (!active && directTools.has(tool))
+    ) {
       const credentials = await this.read();
       if (!credentials) {
         this.clients.delete(client);

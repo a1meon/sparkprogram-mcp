@@ -6,6 +6,7 @@ import { system, workerEnvironment, ipcAddress, requirePlatform } from './platfo
 import { fileURLToPath } from 'node:url';
 import { lstat, mkdir, writeFile, readFile } from 'node:fs/promises';
 import { check, sleep, directTools } from './domain.mjs';
+import { requireTag } from './tags.mjs';
 
 export const dir = system.dir;
 export const socket = ipcAddress(system);
@@ -90,6 +91,9 @@ export async function callWorker(data) {
   } catch (e) {
     if (!unavailable(e)) throw e;
   }
+  // A stopped worker cannot hold a previously verified tag.
+  if ((data.tool === 'spark_prepare' || data.tool === 'spark_canvas_prepare') && !data.input?.tag)
+    requireTag();
   check(
     data.tool === 'spark_open' || directTools.has(data.tool),
     '请先调用 spark_open 连接 SparkAI。若刚提交过任务，请先查询原记录，勿重复提交。',
