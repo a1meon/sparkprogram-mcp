@@ -88,6 +88,7 @@ export function mountShots(video, root) {
   const estimates = new Set();
   let saved,
     advance,
+    slack = 0.001,
     onPersist = () => {},
     onChange = () => {};
   const duration = () => video.duration;
@@ -149,7 +150,12 @@ export function mountShots(video, root) {
     advance = next;
     selected = start;
     video.loop = start === null && !next;
-    if (video.currentTime !== (start ?? 0)) video.currentTime = start ?? 0;
+    // The next shot of the same film may already be running into view. Let it
+    // play on instead of seeking to the frame that is about to appear.
+    const flowing = next && start > 0 && !video.paused && Math.abs(video.currentTime - start) < 0.06;
+    const placed = next && Math.abs(video.currentTime - (start ?? 0)) < 0.02;
+    slack = flowing || placed ? 0.07 : 0.001;
+    if (!flowing && !placed && video.currentTime !== (start ?? 0)) video.currentTime = start ?? 0;
     refresh();
     play();
     schedule();
@@ -186,7 +192,7 @@ export function mountShots(video, root) {
   function advanceOnce() {
     const next = advance;
     advance = undefined;
-    video.pause?.();
+    if (!next.flows?.()) video.pause?.();
     selected = null;
     saved = undefined;
     refresh();
@@ -197,7 +203,7 @@ export function mountShots(video, root) {
     if (!active || selected === null) return;
     const now = video.currentTime;
     if (advance && now >= end() - 0.015) return advanceOnce();
-    if (now < selected - 0.001 || now >= end() - (video.paused ? 0 : 0.015)) video.currentTime = selected;
+    if (now < selected - slack || now >= end() - (video.paused ? 0 : 0.015)) video.currentTime = selected;
   }
   function schedule() {
     if (

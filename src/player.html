@@ -191,6 +191,18 @@
           }
         }
       }
+      /* The next film waits behind the current one, and takes over at once. */
+      body:has(#deck:not([hidden])) video.ahead {
+        animation: none;
+      }
+      body:has(#deck) video.standby {
+        opacity: 0;
+        pointer-events: none;
+        transition: none;
+      }
+      body:has(#deck[hidden]) video.standby {
+        display: none;
+      }
       body:has(#deck:not([hidden])) video {
         grid-column: 1;
         grid-row: 1;
@@ -1987,7 +1999,54 @@
           send({ id, method: 'ui/message', params: { role: 'user', content: [{ type: 'text', text }] } });
         });
       }
-      const desk = deck && mountDesk(video, deck, shots, request, replaceVideo, sendOpinions);
+      // Films for the next clips wait behind the current one, already decoded
+      // at their first frame. Switching then only changes which one is on top.
+      const spare = new Map();
+      const spareKey = (clip) => clip.taskId + '@' + clip.start;
+      const ahead = {
+        prepare(payload, clip) {
+          const key = spareKey(clip);
+          if (spare.has(key) || !deck || deck.hidden) return;
+          const { url, result } = checked(payload);
+          const film = createFilm();
+          const item = { film, url, result };
+          item.discard = () => {
+            if (spare.get(key) === item) spare.delete(key);
+            film.remove?.();
+            film.removeAttribute('src');
+            film.load();
+          };
+          film.className = 'ahead standby';
+          film.setAttribute('aria-hidden', 'true');
+          film.tabIndex = -1;
+          film.style.aspectRatio = video.style.aspectRatio;
+          film.addEventListener('loadedmetadata', () => {
+            if (spare.get(key) === item && clip.start > 0 && clip.start < film.duration)
+              film.currentTime = clip.start;
+          });
+          film.addEventListener('error', () => spare.get(key) === item && item.discard());
+          spare.set(key, item);
+          item.review = result.id === plan?.id ? null : desk.preload(result, canFollow);
+          film.src = url;
+          video.after(film);
+        },
+        ready(clip) {
+          const film = spare.get(spareKey(clip))?.film;
+          return !!film && film.readyState >= 3 && !film.seeking && Math.abs(film.currentTime - clip.start) < 0.02;
+        },
+        swap(clip) {
+          const item = spare.get(spareKey(clip));
+          spare.delete(spareKey(clip));
+          adopt(item.film, item.result, item.review, true);
+        },
+        cancel: () => cancelSwitch?.(),
+        // Keep only the clips that are still coming up.
+        drop(keep = []) {
+          const wanted = new Set(keep.map(spareKey));
+          for (const [key, item] of [...spare]) if (!wanted.has(key)) item.discard();
+        },
+      };
+      const desk = deck && mountDesk(video, deck, shots, request, replaceVideo, sendOpinions, ahead);
       const quick = document.querySelector('#quick');
       const select = document.querySelector('#chooseTake');
       const openTake = document.querySelector('#openTake');
@@ -2182,7 +2241,7 @@
         );
         offerPlayback(result);
       };
-      const reveal = () => {
+      const reveal = (reread = false) => {
         if (!ready || !video.hasAttribute('src')) return;
         clearTimeout(firstFrameTimer);
         if (video.style && !video.style.aspectRatio && video.videoWidth && video.videoHeight) {
@@ -2192,7 +2251,7 @@
         video.tabIndex = 0;
         card.hidden = true;
         shots.open(plan?.shotStarts, plan?.shotCount, review);
-        desk?.open(plan, canFollow, review);
+        desk?.open(plan, canFollow, reread === true ? undefined : review);
       };
       function listen(track) {
         const loaded = () => {
@@ -2294,15 +2353,72 @@
       });
       // Decode the incoming video offscreen. Keep the mounted frame, controls
       // and tray until the replacement is usable, including on network errors.
+      function createFilm() {
+        const film = document.createElement('video');
+        film.playsInline = true;
+        film.preload = 'auto';
+        film.muted = true;
+        film.setAttribute('aria-label', 'SparkAI 生成视频');
+        film.setAttribute('controlslist', 'nodownload');
+        return film;
+      }
+      function adopt(incoming, result, snapshot, waited) {
+        const previous = video;
+        const same = waited && plan?.id === result.id;
+        incoming.style.aspectRatio =
+          previous.style.aspectRatio ||
+          (previous.videoWidth && previous.videoHeight
+            ? previous.videoWidth + ' / ' + previous.videoHeight
+            : '');
+        incoming.muted = previous.muted;
+        incoming.volume = previous.volume;
+        incoming.defaultPlaybackRate = incoming.playbackRate = previous.playbackRate;
+        incoming.loop = !waited;
+        const release = () => {
+          previous.remove?.();
+          previous.removeAttribute('src');
+          previous.load();
+        };
+        if (waited) {
+          // Start first, then uncover. Keep the last frame below until the new
+          // film has been painted, so that no empty frame can show.
+          incoming.play()?.catch(() => {});
+          incoming.className = 'ahead';
+          incoming.removeAttribute('aria-hidden');
+          previous.pause();
+          if (typeof requestAnimationFrame === 'function')
+            requestAnimationFrame(() => requestAnimationFrame(release));
+          else release();
+        } else {
+          previous.pause();
+          previous.replaceWith(incoming);
+        }
+        // Another shot of the same film keeps its cuts, marks and opinions.
+        if (!same) shots.reset();
+        video = incoming;
+        shots.bind(video);
+        desk.bind(video);
+        listen(video);
+        retried = false;
+        if (same) video.tabIndex = 0;
+        else {
+          plan = result;
+          review = snapshot;
+          if (!waited) release();
+          // Marks may have changed since the spare was made. Read them again.
+          reveal(waited);
+        }
+      }
       function stageVideo(result, url, start) {
         cancelSwitch?.();
-        const incoming = document.createElement('video');
-        incoming.playsInline = true;
-        incoming.preload = 'auto';
-        incoming.muted = true;
-        incoming.setAttribute('aria-label', 'SparkAI 生成视频');
-        incoming.setAttribute('controlslist', 'nodownload');
-        const snapshot = desk.preload(result, canFollow);
+        const waiting = [...spare.values()].find(
+          (v) => v.result.id === result.id && v.url === url && spare.get(result.id + '@' + start) === v,
+        );
+        if (waiting) spare.delete(result.id + '@' + start);
+        const incoming = waiting?.film ?? createFilm();
+        // Its first frame is ready when it appears. Fading in would show the page.
+        if (!waiting) incoming.className = 'ahead';
+        const snapshot = waiting?.review ?? desk.preload(result, canFollow);
         return new Promise((resolve, reject) => {
           const stop = () => {
             if (cancelSwitch !== cancel) return false;
@@ -2312,6 +2428,7 @@
           };
           const cancel = () => {
             if (!stop()) return;
+            incoming.remove?.();
             incoming.removeAttribute('src');
             incoming.load();
             reject(new Error('无法载入视频'));
@@ -2319,29 +2436,7 @@
           const commit = () => {
             if (incoming.seeking || incoming.readyState < 2) return;
             if (!stop()) return;
-            const previous = video;
-            previous.pause();
-            incoming.style.aspectRatio =
-              previous.style.aspectRatio ||
-              (previous.videoWidth && previous.videoHeight
-                ? previous.videoWidth + ' / ' + previous.videoHeight
-                : '');
-            incoming.muted = previous.muted;
-            incoming.volume = previous.volume;
-            incoming.defaultPlaybackRate = incoming.playbackRate = previous.playbackRate;
-            incoming.loop = true;
-            shots.reset();
-            previous.replaceWith(incoming);
-            video = incoming;
-            plan = result;
-            retried = false;
-            review = snapshot;
-            shots.bind(video);
-            desk.bind(video);
-            listen(video);
-            previous.removeAttribute('src');
-            previous.load();
-            reveal();
+            adopt(incoming, result, snapshot, !!waiting);
             resolve();
           };
           cancelSwitch = cancel;
@@ -2354,10 +2449,11 @@
           incoming.addEventListener('canplay', commit);
           incoming.addEventListener('seeked', commit);
           incoming.addEventListener('error', cancel);
-          incoming.src = url;
+          if (waiting) commit();
+          else incoming.src = url;
         });
       }
-      function replaceVideo(payload, clip) {
+      function checked(payload) {
         const result = payload.structuredContent;
         if (result.display !== 'inline') throw Error('需要专属播放器');
         const url = new URL(payload._meta['sparkprogram/video']);
@@ -2371,7 +2467,11 @@
           throw new Error('播放地址不可用');
         if (result.id && result.shotCount) knownCounts.set(result.id, result.shotCount);
         else if (result.id && knownCounts.has(result.id)) result.shotCount = knownCounts.get(result.id);
-        if (clip) return stageVideo(result, url.href, clip.start);
+        return { result, url: url.href };
+      }
+      function replaceVideo(payload, clip) {
+        const { result, url } = checked(payload);
+        if (clip) return stageVideo(result, url, clip.start);
         if (quick) quick.hidden = true;
         shots.reset();
         if (deck) {
@@ -2388,14 +2488,14 @@
           if (ready && view === origin && plan === result && video.hasAttribute('src')) error(result);
         }, 12000);
         firstFrameTimer.unref?.();
-        video.src = url.href;
+        video.src = url;
       }
       send({
         id: 1,
         method: 'ui/initialize',
         params: {
           protocolVersion: '2026-01-26',
-          appInfo: { name: 'sparkprogram-player', version: '12.0.0' },
+          appInfo: { name: 'sparkprogram-player', version: '13.0.0' },
           appCapabilities: {},
         },
       });

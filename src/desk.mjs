@@ -2,9 +2,10 @@ import { mountOpinions } from './opinions.mjs';
 import { clipLabel, exportMarks, selectedClips } from './shot-controls.mjs';
 
 // Embedded in the player. User-provided notes and site labels are always text.
-export function mountDesk(video, root, shots, request, replaceVideo, sendOpinions) {
+export function mountDesk(video, root, shots, request, replaceVideo, sendOpinions, ahead) {
   const doc = root.ownerDocument;
   const get = (id) => root.querySelector('#' + id);
+  const links = new Map();
   const create = (tag, label, cls) => {
     const el = doc.createElement(tag);
     if (label != null) el.textContent = label;
@@ -80,6 +81,9 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     compare = 0,
     waiting,
     queue,
+    playing,
+    stepping = false,
+    lag,
     job,
     poll,
     generation = 0,
@@ -260,7 +264,7 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
   get('seek').oninput = (e) => {
     const length = video.duration;
     if (Number.isFinite(length) && shots.seek(Math.min(length - 0.02, Number(e.target.value) * length)) && queue) {
-      queue = null;
+      halt();
       draw();
     }
     progress();
@@ -344,6 +348,7 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     }
   };
   function switching(target) {
+    clearTimeout(lag);
     loading = !!target;
     const label = get('switchLabel');
     if (loading) {
@@ -563,7 +568,7 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
       link.title = title + '   ' + warning + span + '   ' + v.note;
       link.onclick = () => {
         if (loading) return;
-        queue = null;
+        halt();
         switchTo(v);
       };
       if (!row.children.length) row.append(create('b'), link, create('button', null, 'rating'));
@@ -762,44 +767,119 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     if (!queue) return;
     const item = queue.shift();
     if (item) return switchTo(item, true);
-    queue = null;
+    halt();
     video.pause();
     video.loop = true;
     report('连播结束');
     render();
   }
+  function halt() {
+    queue = null;
+    ahead?.drop();
+    if (!stepping) return;
+    // The next film was still loading. It must not take over after a stop.
+    stepping = false;
+    playId++;
+    waiting = null;
+    ahead?.cancel();
+    switching(null);
+  }
+  // Two shots that touch in one film need no switch at all.
+  const touches = (a, b) =>
+    !!a && !!b && a.taskId === b.taskId && a.shot !== 'whole' && b.shot !== 'whole' && Math.abs(a.end - b.start) < 0.05;
+  next.flows = () => touches(playing, queue?.[0]);
+  // Look up a playback link once per film, and only while it stays valid.
+  function link(item) {
+    const { taskId, source } = item;
+    const { paragraphId } = identity(item);
+    const known = links.get(taskId);
+    if (known && known.until > Date.now() + 60000) return known.answer;
+    const entry = { until: Infinity };
+    entry.answer = request('spark_cut_play', { taskId, source, ...(paragraphId ? { paragraphId } : {}) }).then(
+      (payload) => {
+        const { id, display } = payload.structuredContent;
+        if (id !== taskId || display !== 'inline') throw Error();
+        entry.until = Number(new URL(payload._meta['sparkprogram/video']).searchParams.get('Expires')) * 1000;
+        return payload;
+      },
+    );
+    entry.answer.catch(() => links.get(taskId) === entry && links.delete(taskId));
+    links.set(taskId, entry);
+    return entry.answer;
+  }
+  // While one clip plays, find the next films and decode the first frame of
+  // the next two clips. A failure here only means a normal switch later.
+  function lookAhead() {
+    if (!queue || !canEdit || !ahead) return;
+    const list = queue;
+    // The film on screen already has a link. Its later clips can use it too.
+    if (!links.has(meta.id)) {
+      const until = Number(new URL(video.src).searchParams.get('Expires')) * 1000;
+      const answer = Promise.resolve({ structuredContent: meta, _meta: { 'sparkprogram/video': video.src } });
+      links.set(meta.id, { until, answer });
+    }
+    const films = [...new Set(list.map((v) => v.taskId))].filter((id) => id !== meta.id).slice(0, 3);
+    for (const id of films) link(list.find((v) => v.taskId === id)).catch(() => {});
+    const jumps = list.filter((v, i) => !touches(i ? list[i - 1] : playing, v)).slice(0, 2);
+    ahead.drop(jumps);
+    for (const item of jumps) {
+      link(item)
+        .then((payload) => {
+          if (queue === list && list.includes(item)) ahead.prepare(copy(payload, item), item);
+        })
+        .catch(() => {});
+    }
+  }
+  function copy(payload, { taskId }) {
+    const known = takes.find((t) => t.taskId === taskId) ?? recent.find((t) => t.taskId === taskId);
+    const result = { ...payload.structuredContent };
+    result.shotCount ??= known?.shotCount;
+    return { ...payload, structuredContent: result };
+  }
+  function compareFor(item) {
+    const related = index() >= 0 && takes.some((t) => t.taskId === item.taskId);
+    return item.shot || !related ? 0 : shots.range()?.shot;
+  }
   function applyClip(item, continuous) {
+    playing = item;
     const ok = shots.cue(item, continuous ? next : undefined);
     if (!ok) {
-      queue = null;
+      halt();
       report('来源时长有变化，请核对镜头。');
     } else if (spansWhole(item) && !continuous) report('旧标记覆盖整片。只要第 1 镜时，请点 01 后重新标记。');
     draw();
+    if (ok && continuous) lookAhead();
   }
   async function switchTo(item, continuous = false) {
-    const { taskId, source } = item;
-    const { paragraphId } = identity(item);
-    if (!continuous) queue = null;
-    if (taskId === meta.id && item.shot) return applyClip(item, continuous);
+    const { taskId } = item;
+    if (!continuous) halt();
+    const same = taskId === meta.id;
+    if (continuous && !touches(playing, item) && ahead?.ready(item)) {
+      playId++;
+      if (!same) waiting = { item, continuous, compare: 0 };
+      ahead.swap(item);
+      if (same) applyClip(item, true);
+      return;
+    }
+    if (same && item.shot) return applyClip(item, continuous);
     if (!canEdit || writing) return;
     get('alert').hidden = true;
     const seq = ++playId;
-    switching(item);
-    if (continuous) video.pause();
+    // Hold the last frame quietly. Only a real wait needs a label.
+    if (continuous) {
+      stepping = true;
+      video.pause();
+      clearTimeout(lag);
+      lag = setTimeout(() => seq === playId && switching(item), 350);
+    } else switching(item);
     render();
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        const payload = await request('spark_cut_play', {
-          taskId,
-          source,
-          ...(paragraphId ? { paragraphId } : {}),
-        });
+        // A second attempt never reuses the link that has just failed.
+        if (!continuous || attempt) links.delete(taskId);
+        const payload = copy(await link(item), item);
         if (seq !== playId) return;
-        if (payload.structuredContent.id !== taskId || payload.structuredContent.display !== 'inline') break;
-        const related = index() >= 0 && takes.some((t) => t.taskId === taskId);
-        const known = takes.find((t) => t.taskId === taskId) ?? recent.find((t) => t.taskId === taskId);
-        payload.structuredContent.shotCount ??= known?.shotCount;
-        waiting = { item, continuous, compare: item.shot || !related ? 0 : shots.range()?.shot };
+        waiting = { item, continuous, compare: compareFor(item) };
         await replaceVideo(payload, item);
         return;
       } catch {
@@ -807,7 +887,8 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
       }
     }
     switching(null);
-    queue = waiting = null;
+    halt();
+    waiting = null;
     report('该版本暂时无法播放。可刷新选片夹或切换版本。');
     render();
   }
@@ -1013,9 +1094,14 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     else if (!get('ideas').hidden) get('closeIdeas').click();
     else if (!get('tray').hidden) get('closeTray').click();
   });
+  // The pointer arrives before the click. Use that time to find the first film.
+  get('sequence').onpointerenter = get('sequence').onfocus = () => {
+    const first = !queue && canEdit && kept()[0];
+    if (first && first.taskId !== meta.id) link(first).catch(() => {});
+  };
   get('sequence').onclick = () => {
     if (queue) {
-      queue = null;
+      halt();
       shots.chooseWhole();
       video.pause();
       draw();
@@ -1081,7 +1167,7 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     if (!get('tray').hidden) draw();
   });
   get('shots').addEventListener('click', () => {
-    queue = null;
+    halt();
     compare = 0;
     draw();
   });
@@ -1094,7 +1180,9 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     readId++;
     playId++;
     clearTimeout(poll);
-    job = waiting = queue = null;
+    halt();
+    links.clear();
+    job = waiting = playing = null;
     compare = 0;
     takes = [];
     catalog = [];
@@ -1119,6 +1207,7 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     if (meta === result && !root.hidden) return;
     const target = waiting;
     waiting = null;
+    stepping = false;
     switching(null);
     timelineKey = undefined;
     opinions.reset();

@@ -46,6 +46,7 @@ function fixture(
     messageFailure = false,
     opinions = new Map(),
     hostContext,
+    waits = false,
   } = {},
 ) {
   const html = playerDocument(),
@@ -61,6 +62,13 @@ function fixture(
       replaceWith(next) {
         assert.equal(nodes.video, this);
         nodes.video = next;
+      },
+      after(next) {
+        if (waits) next.mounted = true;
+        else throw Error('no room');
+      },
+      remove() {
+        this.mounted = false;
       },
       currentTime: 0,
       duration: 6,
@@ -237,6 +245,7 @@ function fixture(
     messages,
     events,
     newest: () => videos.at(-1),
+    videos,
     requests,
     items: () => items,
     receive,
@@ -1066,6 +1075,131 @@ test('switching versions and sequencing a whole take with a shot from another ve
   await flush();
   assert.equal(video.currentTime, 2);
   assert.equal(n.numbers.children[1]['aria-pressed'], 'true');
+});
+
+const clip = (taskId, shot) => ({
+  taskId,
+  paragraphId: takes.find((t) => t.taskId === taskId).paragraphId,
+  source: takes.find((t) => t.taskId === taskId).source,
+  shot,
+  start: (shot - 1) * 2,
+  end: shot * 2,
+  decision: 'keep',
+  note: '',
+});
+const decode = (film) => {
+  film.emit('loadedmetadata');
+  film.readyState = 4;
+};
+test('a sequence prepares the next films behind the current one and switches without a pause or a request', async () => {
+  const initial = [clip('10', 1), clip('10', 2), clip('11', 2), clip('10', 3)];
+  const { n, video, videos, requests } = fixture(true, { waits: true, initial });
+  await flush();
+  const lookups = () => requests.filter((r) => r.name === 'spark_cut_play').map((r) => r.a.taskId);
+  const standby = () => videos.filter((v) => v.mounted && v.className === 'ahead standby');
+  n.library.click();
+  await flush();
+  n.sequence.click();
+  await flush();
+  assert.deepEqual(lookups(), ['11']);
+  assert.equal(standby().length, 2);
+  const other = standby().find((v) => v.src.includes('/11.mp4'));
+  const later = standby().find((v) => v.src.includes('/10.mp4'));
+  standby().forEach(decode);
+  assert.deepEqual([other.currentTime, later.currentTime], [2, 4]);
+  // Shots 1 and 2 touch: the film simply plays on.
+  let paused = 0;
+  video.addEventListener('pause', () => paused++);
+  video.currentTime = 1.99;
+  video.emit('timeupdate');
+  assert.equal(paused, 0);
+  assert.equal(video.currentTime, 1.99);
+  assert.equal(n.numbers.children[1]['aria-pressed'], 'true');
+  // The switch happens within the same call. Nothing is loaded or awaited.
+  video.currentTime = 3.99;
+  video.emit('timeupdate');
+  assert.equal(other.className, 'ahead');
+  assert.equal(other.paused, false);
+  assert.equal(other.currentTime, 2);
+  assert.equal(video.mounted, false);
+  assert.equal(n.switchLabel.hidden, true);
+  assert.match(n.version.title, /V2/);
+  assert.deepEqual(lookups(), ['11']);
+  await flush();
+  standby().forEach(decode);
+  other.currentTime = 3.99;
+  other.emit('timeupdate');
+  await flush();
+  assert.equal(later.className, 'ahead');
+  assert.equal(later.currentTime, 4);
+  assert.equal(standby().length, 0);
+  later.currentTime = 6;
+  later.emit('ended');
+  await flush();
+  assert.equal(n.sequence.textContent, '连播');
+  assert.equal(later.loop, true);
+});
+
+test('a film that is not ready in time is awaited once, and stopping releases every waiting film', async () => {
+  const initial = [clip('10', 1), clip('11', 2), clip('10', 3)];
+  const { n, video, videos, requests } = fixture(true, { waits: true, initial });
+  await flush();
+  n.library.click();
+  await flush();
+  n.sequence.click();
+  await flush();
+  const slow = videos.find((v) => v.className === 'ahead standby' && v.src.includes('/11.mp4'));
+  slow.readyState = 0;
+  const count = videos.length;
+  video.currentTime = 1.99;
+  video.emit('timeupdate');
+  await flush();
+  assert.equal(video.paused, true);
+  assert.equal(videos.length, count, 'the same film is used, not a second one');
+  decode(slow);
+  slow.emit('seeked');
+  await flush();
+  assert.equal(slow.className, 'ahead');
+  assert.equal(slow.paused, false);
+  assert.equal(requests.filter((r) => r.name === 'spark_cut_play' && r.a.taskId === '11').length, 1);
+  assert.ok(videos.some((v) => v.mounted && v.className === 'ahead standby'));
+  n.sequence.click();
+  await flush();
+  assert.equal(n.sequence.textContent, '连播');
+  assert.ok(!videos.some((v) => v.mounted && v.className === 'ahead standby'));
+  assert.equal(slow.paused, true);
+  // A chosen version always asks for a current link.
+  const asked = () => requests.filter((r) => r.name === 'spark_cut_play').length;
+  const before = asked();
+  chooseVersion(n, '10');
+  await flush();
+  assert.equal(asked(), before + 1);
+});
+
+test('stopping while the next film is still loading keeps the current film', async () => {
+  const initial = [clip('10', 1), clip('11', 2)];
+  const { n, video, videos } = fixture(true, { waits: true, initial });
+  await flush();
+  n.library.click();
+  await flush();
+  n.sequence.click();
+  await flush();
+  const slow = videos.find((v) => v.className === 'ahead standby');
+  slow.readyState = 0;
+  video.currentTime = 1.99;
+  video.emit('timeupdate');
+  await flush();
+  n.sequence.click();
+  await flush();
+  decode(slow);
+  slow.emit('seeked');
+  slow.emit('canplay');
+  await flush();
+  assert.equal(slow.mounted, false);
+  assert.equal(slow.hasAttribute('src'), false);
+  assert.match(n.version.title, /V1/);
+  assert.equal(n.switchLabel.hidden, true);
+  assert.equal(n.sequence.textContent, '连播');
 });
 
 test('the actual embedded player compares a shot, saves three decisions, reorders, plays and exports from the card', async () => {
