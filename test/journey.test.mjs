@@ -290,8 +290,19 @@ test('every tool works from the client to the website and back', { timeout: 1500
     const sent = await make(video, { prompt: '@图片1 海浪', model: 'Seedance2.6', ratio: '16:9', resolution: '720p', duration: 5 });
     const done = await receive(sent.deliveryId);
     assert.deepEqual([done.state, done.source], ['playable', 'canvas']);
+    assert.equal(done.spend.cost, 70);
     await until(() => node(video).status === 'done');
     assert.equal(node(video).status, 'done');
+    const before = (await call('spark_spend')).all;
+    const again = await make(video, { prompt: '@图片1 远景', replace: true, model: 'Seedance2.6', ratio: '16:9', resolution: '720p', duration: 5 });
+    assert.notEqual(again.id, sent.id);
+    assert.equal((await receive(again.deliveryId)).spend.cost, 70);
+    assert.equal(node(video).taskId, again.id);
+    const after = (await call('spark_spend')).all;
+    assert.equal(after.videos, before.videos + 1);
+    assert.equal(after.cost, before.cost + 70);
+    assert.equal((await call('spark_spend', { taskId: sent.id })).task.cost, 70);
+    assert.deepEqual((await call('spark_spend')).all, after);
     assert.equal((await call('spark_canvas_graph', place)).edges.length, 1);
     assert.equal((await call('spark_canvas_node', { ...place, nodeId: video, preview: 'online' })).state, 'playable');
     const file = await call('spark_canvas_download', { ...place, nodeId: video, confirmDownload: true });
@@ -350,6 +361,23 @@ test('every tool works from the client to the website and back', { timeout: 1500
 });
 
 // A real installation in its own folder. Git reads a local copy instead of GitHub.
+test('expense lookup opens one login window without a saved session and opens it again on expiry', async (t) => {
+  const app = await startApp(t);
+  const { call } = await app.connect();
+  const windows = () => app.site.windows.filter((w) => w.kind === 'login').length;
+  assert.equal(windows(), 0);
+  assert.equal((await call('spark_spend')).all.videos, 0);
+  assert.equal(windows(), 1);
+  const dir = join(app.home, process.platform === 'win32' ? 'Local' : 'Library/Application Support', 'SparkProgram MCP');
+  const session = join(dir, 'api-session.json');
+  await writeFile(session, JSON.stringify({ uid: '123', spaceId: '42', token: 'expired-test' }));
+  assert.equal((await call('spark_spend')).all.videos, 0);
+  assert.equal(windows(), 2);
+  assert.equal((await call('spark_spend')).all.videos, 0);
+  assert.equal(windows(), 2);
+  assert.equal(app.site.paid.length, 0);
+});
+
 test('a verified update switches the existing connection and other live sessions without restarting the client', { timeout: 60000 }, async (t) => {
   const app = await startApp(t);
   const root = fileURLToPath(new URL('../', import.meta.url));

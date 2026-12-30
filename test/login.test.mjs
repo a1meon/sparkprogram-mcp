@@ -1,13 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, writeFile, readFile, rm, utimes } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { platformInfo } from '../src/platform.mjs';
-import { interact, showLogin, signInAttempt, nativeCommand } from '../scripts/login-window.mjs';
+import { signIn } from '../src/http.mjs';
+import { interact, showLogin, signInAttempt, nativeCommand, windowHeld, lockDialog } from '../scripts/login-window.mjs';
 
 const fake = () => ({ account: '演示账号', password: 'offline-测试! 42' });
 const session = { uid: '33', spaceId: '55', token: 'offline-session' };
@@ -86,13 +87,14 @@ test('registration offers the first window only, while manual sign-in can switch
       unlocked++;
     },
     read: async () => session,
+    verify: async () => {},
     launch: async () => {
       shown++;
       return 'cancelled';
     },
   };
   assert.match(await showLogin(start), /跳过/);
-  assert.match(await showLogin({ ...start, lock: async () => null }), /已打开/);
+  assert.match(await showLogin({ ...start, lock: async () => null }), /其他进程/);
   assert.equal(shown, 0);
   assert.match(await showLogin({ ...start, read: async () => null }), /取消/);
   assert.match(await showLogin({ ...start, afterSetup: false }), /取消/);
@@ -100,11 +102,39 @@ test('registration offers the first window only, while manual sign-in can switch
   assert.equal(unlocked, 3);
 });
 
+test('registration cannot skip a window just because a saved session exists', async () => {
+  let launched = 0;
+  const options = { afterSetup: true, read: async () => session, lock: async () => () => {},
+    launch: async () => { launched++; return 'cancelled'; } };
+  const expired = () => { throw Error('已过期。' + signIn); };
+  assert.match(await showLogin({ ...options, verify: expired }), /取消/);
+  assert.match(await showLogin({ ...options, read: expired }), /取消/);
+  assert.match(await showLogin({ ...options, verify: () => { throw Error('offline'); } }), /无法核验/);
+  assert.equal(launched, 2);
+});
+
 async function temporary(t) {
   const tmp = await mkdtemp(join(tmpdir(), 'Spark GUI '));
   t.after(() => rm(tmp, { recursive: true, force: true, maxRetries: 4 }));
   return tmp;
 }
+
+test('crashed login helpers leave no permanent lock and a starting window is not announced as visible', async (t) => {
+  const path = join(await temporary(t), 'window.lock');
+  await writeFile(path, '');
+  await utimes(path, new Date(0), new Date(0));
+  const release = await lockDialog(path);
+  assert.equal(typeof release, 'function');
+  try {
+    assert.equal(await windowHeld(path), 'starting');
+    assert.equal(await lockDialog(path), null);
+    await release.ready();
+    assert.equal(await windowHeld(path), true);
+  } finally {
+    await release();
+  }
+  assert.equal(await windowHeld(path), false);
+});
 
 test(
   'installer registers in an isolated profile, opens the window once, then skips it',
@@ -170,6 +200,7 @@ test(
       const path = join(await temporary(t), 'smoke.js');
       const src = (await readFile(args.at(-1), 'utf8'))
         .replace('win.makeKeyAndOrderFront(null);', 'win.alphaValue = 0; win.orderFront(null);')
+        .replace('return win.isVisible && win.isOnActiveSpace &&', 'return win.isVisible ||')
         .replace('app.activateIgnoringOtherApps(true);', '')
         .replace(
           'while (!done && win.isVisible) {',
@@ -276,6 +307,7 @@ if (process.platform === 'darwin') {
 `;
       const source = (await readFile(args.at(-1), 'utf8'))
         .replace('win.makeKeyAndOrderFront(null);', 'win.alphaValue = 0; win.makeKeyAndOrderFront(null);')
+        .replace('return win.isVisible && win.isOnActiveSpace &&', 'return win.isVisible ||')
         .replace('app.activateIgnoringOtherApps(true);', '')
         .replace('while (!done && win.isVisible) {', driver);
       assert.ok(source.includes('win.alphaValue = 0;') && source.includes('let phase = 0;'));

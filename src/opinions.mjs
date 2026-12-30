@@ -8,13 +8,20 @@ export function mountOpinions(get, create, request, send, info, report) {
   let active,
     shot = 'whole';
   const pad = (n) => String(n).padStart(2, '0');
-  const label = (id) => (id === 'whole' ? '整段' : '镜头 ' + pad(info().numberOf(id)));
+  // A one-shot retake still uses the player's "whole" tab. Resolve it to
+  // the take's only local shot before mapping it to the storyboard.
+  const localShot = (id, slots) => id === 'whole' && slots?.length === 1 ? 1 : id;
+  const label = (id) => {
+    const { numberOf, slots } = info();
+    const local = localShot(id, slots);
+    return local === 'whole' ? '整段' : '镜头 ' + pad(numberOf(local));
+  };
   const chips = new Map();
   // Kept shots need not be made again. A shot with a new opinion always is. d.reuse
   // holds what the user changed here: a version, or 0 to make the shot again.
   function reuse(d) {
     const { choices = [], slots = [], partial } = info();
-    const edited = new Set([...d.values].filter(([, text]) => text.trim()).map(([shot]) => slots[shot - 1]));
+    const edited = new Set(entries(d).map(({ shot }) => slots[localShot(shot, slots) - 1]).filter(Boolean));
     const state = choices.map((c) => {
       const locked = edited.has(c.slot);
       const wish = d.reuse.get(c.slot);
@@ -138,7 +145,7 @@ export function mountOpinions(get, create, request, send, info, report) {
     input.disabled = !d || !!d.sending;
     if (get('ideas').hidden) return;
     get('ideaTitle').textContent = label(shot) + ' · 修改意见';
-    input.placeholder = shot === 'whole' ? '写下整段的调整方向…' : '希望这个镜头怎么改？';
+    input.placeholder = localShot(shot, info().slots) === 'whole' ? '写下整段的调整方向…' : '希望这个镜头怎么改？';
     get('draftState').textContent = !d
       ? '读取中'
       : d.failed
@@ -150,12 +157,13 @@ export function mountOpinions(get, create, request, send, info, report) {
             : rows.length
               ? '已保存'
               : '';
-    sendButton.disabled = !(rows.length || chosen.length || again.length) || (!!chosen.length && !rest.length) || !!d?.sending || sent;
+    const allReused = !!chosen.length && !rest.length;
+    sendButton.disabled = (!rows.length && (allReused || !(chosen.length || again.length))) || !!d?.sending || sent;
     get('sendLabel').textContent = d?.sending
       ? '正在提交…'
       : sent
         ? '已提交到对话'
-        : chosen.length && !rest.length
+        : allReused && !rows.length
           ? '全部沿用，不需要生成'
           : '提交到对话' + (rows.length ? ' · ' + rows.length : '');
     const list = get('ideaRows');
@@ -235,6 +243,7 @@ export function mountOpinions(get, create, request, send, info, report) {
       rest.some((c) => origin(c) && (origin(c).shot !== c.n || origin(c).version !== version));
     const from = (v, n) => '（V' + v + ' 提示词的镜头 ' + n + '）';
     const ref = (id) => {
+      id = localShot(id, slots);
       if (id === 'whole' || !version) return label(id);
       const slot = slots[id - 1];
       if (slot && choices.length) {
@@ -252,10 +261,16 @@ export function mountOpinions(get, create, request, send, info, report) {
         : '请为「' + target + '」重新生成下面列出的镜头，提示词内容保持不变。') + '请先给我修改稿，等我确认后再生成。',
       ...(shifted ? ['镜头号都是整段分镜的编号。按注明的来源版本和提示词镜号找原文，避免把旧意见套到同号的新镜头。'] : []),
       ...rows.map((v) => ref(v.shot) + '  ' + v.text),
+      ...(rows.length && slots.length === 1
+        ? ['本版只有这一镜，请以本版为修改来源。保留旧版和采用标记，不要因旧版已采用而跳过修改。']
+        : []),
+      ...(rows.length && chosen.length && !rest.length
+        ? ['已采用的版本和标记都保留。请先根据意见给出修改稿，说明哪些镜头需要重出，等待我确认。']
+        : []),
       ...(again.length
         ? ['之前采用过、这次要重新生成：镜头 ' + again.map((c) => pad(c.n)).join('、') + '。旧版和标记都保留。']
         : []),
-      ...(chosen.length || again.length
+      ...(rest.length && (chosen.length || again.length)
         ? [
             ...(chosen.length
               ? [

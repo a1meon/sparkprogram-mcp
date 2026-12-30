@@ -175,7 +175,7 @@ export const instructions =
   '\ndone=false 时连续调用 spark_delivery 至完成，不 sleep、不查历史。视频仅用 SparkProgram 专属播放器，不发链接。用户要求保存才下载，传 confirmDownload。' +
   '\n回传后立即读 content 全部 image、audio。缺媒体或有 review.nextPage 用 taskId 调 spark_watch 到片尾。无需用户播放或展开侧栏。复用观察改稿。' +
   '\n压缩或重启后用 spark_resume。spark_segments 找旧片段，spark_paragraph 播放。要求更新时用 spark_update。' +
-  '\n查费用和用量用 spark_spend，按火山引擎 Seedance 官方价估算。不要向用户询问每百万 token 单价，缺资料时说明待补算。';
+  '\n查费用和用量必须调用 spark_spend，未登录先登录，核验失败不能报金额或引用旧账。按火山引擎 Seedance 官方价估算。不要向用户询问每百万 token 单价，缺资料时说明待补算。';
 export const tools = {
   spark_cut_list: tool(
     '播放器读取本段选片。', {
@@ -358,7 +358,7 @@ export const tools = {
     paragraphId: paragraphId.optional(),
     limit: z.number().int().min(1).max(20).default(5),
   }),
-  spark_spend: tool('查花费、用量或改提醒。按火山引擎 Seedance 官方价估算，不要向用户询问每百万 token 单价。', {
+  spark_spend: tool('查费用、用量或改提醒。未登录先登录，核验失败不报金额。按火山引擎 Seedance 官方价估算，不要向用户询问每百万 token 单价。', {
     period: z.enum(['today', 'month', 'all']).default('all'),
     taskId: taskId.optional().describe('只查一个任务时传'),
     remindEvery: z.number().int().min(0).max(1000000).optional().describe('用户要改提醒时传：每满多少元提醒一次，0 为关闭'),

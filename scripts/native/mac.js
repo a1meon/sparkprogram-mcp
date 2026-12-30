@@ -32,6 +32,10 @@ function run() {
   );
   win.title = 'SparkProgram MCP';
   win.releasedWhenClosed = false;
+  // A full-screen desktop client can be on a different Space from osascript.
+  win.collectionBehavior = $.NSWindowCollectionBehaviorCanJoinAllSpaces |
+    $.NSWindowCollectionBehaviorFullScreenAuxiliary;
+  win.level = $.NSFloatingWindowLevel;
   const view = win.contentView;
   function control(c, x, y, width, height) {
     c.frame = $.NSMakeRect(x, y, width, height);
@@ -68,7 +72,7 @@ function run() {
     N: '无法连接 SparkAI 或响应异常，请稍后再试。',
     W: '无法保存会话，请检查本机目录权限。',
   };
-  let done = false, busy = false;
+  let done = false, busy = false, ready = false;
   function error(text) {
     status.textColor = $.NSColor.systemRedColor;
     status.stringValue = text;
@@ -80,7 +84,7 @@ function run() {
     if (!success) write('cancel');
   }
   function send() {
-    if (busy) return;
+    if (busy || !ready) return;
     const user = ObjC.unwrap(account.stringValue).trim();
     const pass = ObjC.unwrap(password.stringValue);
     if (!user || !pass) {
@@ -131,12 +135,35 @@ function run() {
   win.initialFirstResponder = account;
   win.makeKeyAndOrderFront(null);
   app.activateIgnoringOtherApps(true);
+  win.orderFrontRegardless;
+  win.makeFirstResponder(account);
   // A sandboxed process gets no window server. AppKit still calls the window
   // visible there, but it has no number and no screen, and nobody can see it.
   if (!(Number(win.windowNumber) > 0) || !(Number($.NSScreen.screens.count) > 0)) {
     write('hidden');
     return;
   }
+  function onScreen() {
+    return win.isVisible && win.isOnActiveSpace &&
+      (win.occlusionState & $.NSWindowOcclusionStateVisible) !== 0;
+  }
+  const until = Date.now() + 2500;
+  // Dispatch AppKit activation events. Running NSRunLoop alone can leave an
+  // ordered window hidden, with no keyboard focus or occlusion-state update.
+  while (!done && win.isVisible && !onScreen() && Date.now() < until) {
+    const activation = app.nextEventMatchingMaskUntilDateInModeDequeue(
+      Number.MAX_SAFE_INTEGER, $.NSDate.dateWithTimeIntervalSinceNow(0.05), $.NSDefaultRunLoopMode, true,
+    );
+    if (!activation.isNil()) app.sendEvent(activation);
+    app.updateWindows;
+  }
+  if (done) return;
+  if (!onScreen()) {
+    write('hidden');
+    win.close;
+    return;
+  }
+  ready = true;
   write('ready');
   // JXA rounds AppKit's 64-bit NSEventMaskAny and drops the low bits for
   // keyboard and mouse events. All current event types fit in 53 exact bits.

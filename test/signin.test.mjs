@@ -65,6 +65,13 @@ test('a closed window stays closed until the user asks for it', async () => {
   assert.equal(state.opened, 2);
 });
 
+test('a new expense request opens a cancelled login again and cannot show a stale local result', async () => {
+  const { login, state, call } = setup(async (a) => a.state.opened === 1 ? '已取消登录' : succeed(a));
+  await assert.rejects(call('spark_spend'), /关闭了登录窗口/);
+  assert.deepEqual(await login.around(async () => ({ loggedIn: !!state.session }), { tool: 'spark_spend', mode: 'read' }), { loggedIn: true });
+  assert.equal(state.opened, 2);
+});
+
 test('an expired login never repeats a write', async () => {
   for (const [mode, runs] of [['read', 2], ['write', 1], ['sensitive', 1]]) {
     let count = 0;
@@ -109,6 +116,12 @@ test('a helper on a hidden desktop is reported instead of being announced', asyn
     (e) => e.code === 'WINDOW_HIDDEN' && /--terminal/.test(e.message),
   );
   assert.equal(shown, 0);
+});
+
+test('a startup lock is not proof that the user can see a login window', async () => {
+  const { login } = setup(async () => '登录窗口已打开', { waitMs: 20 });
+  login.held = async () => 'starting';
+  assert.equal(await login.request(), 'unavailable');
 });
 
 test('the client version is compared with the official list, and only for Codex', async () => {

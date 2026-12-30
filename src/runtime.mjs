@@ -4,7 +4,7 @@ import { Deliveries } from './delivery.mjs';
 import { tools } from './tools.mjs';
 import { watch } from './watch.mjs';
 import { ApiRuntime } from './api.mjs';
-import { loadSession, SparkHTTP, signIn } from './http.mjs';
+import { loadSession, SparkHTTP, signIn, needsLogin, verifyLogin } from './http.mjs';
 
 export class Runtime {
   constructor({ enqueue = (fn) => fn(), read = loadSession, receipts = null, review, spend = null } = {}) {
@@ -87,9 +87,14 @@ export class Runtime {
       const session = await this.read();
       if (!session || (owner && this.receipts.account(session) !== owner)) return result;
       const taskId = result.id ?? (await this.receipts.load(session, deliveryId))?.taskId;
+      if (!taskId) return result;
+      // A completed delivery may be replayed long after its original login expired.
+      await verifyLogin(session, fetch, AbortSignal.timeout(3000));
       const spend = taskId && (await this.spend.report(session, taskId));
+      if (hash(await this.read()) !== hash(session)) return result;
       return spend ? { ...result, spend } : result;
-    } catch {
+    } catch (error) {
+      if (needsLogin(error.message)) throw error;
       return result; // The film matters more than its price.
     }
   }

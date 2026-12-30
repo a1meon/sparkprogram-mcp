@@ -38,6 +38,7 @@ export const directTools = new Set([
   'spark_canvas_prepare',
   'spark_delivery',
   'spark_resume',
+  'spark_spend',
 ]);
 export const projectDir = fileURLToPath(new URL('../', import.meta.url));
 export const inbox = join(projectDir, 'inbox');

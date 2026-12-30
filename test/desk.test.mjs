@@ -1695,6 +1695,57 @@ test('the version menu names the actual storyboard shots of partial takes', asyn
   assert.match(n.options.children[1].children[1].textContent, /镜头 02、03、04/);
 });
 
+test('whole-take feedback on a one-shot revision overrides old keeps without dropping the old shot', async () => {
+  const board = [1, 2, 3, 4, 5, 6, 7];
+  const versions = [
+    { ...takes[0], version: 17, slots: board },
+    { ...takes[1], version: 19, slots: [5, 6], numbers: [5, 6] },
+    { ...takes[1], taskId: '12', version: 20, slots: [6], numbers: [6], origin: { taskId: '11', shot: 2 } },
+  ];
+  const initial = board.map((i) => clip('10', i));
+  initial[4] = clip('11', 1);
+  const options = { versions, board, initial, start: versions[2], reused: new Map([['12', [{ slot: 6, version: 17 }]]]) };
+  const { n, requests, messages } = fixture(true, options);
+  await flush();
+  n.suggest.click();
+  assert.equal(n.sendIdeas.disabled, true);
+  n.changeText.value = '动作轻一点';
+  n.changeText.oninput();
+  assert.equal(n.sendIdeas.disabled, false);
+  assert.equal(n.ideaTitle.textContent, '镜头 06 · 修改意见');
+  assert.ok(reuse(n).texts().includes('06 按意见重出'));
+  n.sendIdeas.click();
+  await flush();
+  const text = sentText(messages);
+  assert.match(text, /镜头 06（V20 提示词的镜头 1）  动作轻一点/);
+  assert.match(text, /需要重新生成：镜头 06（V20 提示词的镜头 1）\n/);
+  assert.doesNotMatch(text, /镜头 06 用 V17/);
+  assert.match(text, /镜头 05 用 V19/);
+  assert.ok(!requests.some((r) => ['spark_cut_edit', 'spark_cut_film', 'spark_submit'].includes(r.name)));
+  n.changeText.value = '';
+  n.changeText.oninput();
+  assert.ok(reuse(n).on().includes('06 沿用 V17'));
+  const later = fixture(true, { ...options, opinions: new Map([['12', [{ shot: 'whole', text: '已保存意见' }]]]) });
+  await flush();
+  later.n.suggest.click();
+  assert.equal(later.n.sendIdeas.disabled, false);
+  assert.equal(later.n.changeText.value, '已保存意见');
+});
+
+test('a whole-take opinion can be sent even when every shot is adopted', async () => {
+  const initial = [clip('10', 1), clip('10', 2), clip('10', 3), clip('11', 3)];
+  const { n, messages } = fixture(true, { ...boarded, initial });
+  await flush();
+  n.suggest.click();
+  n.changeText.value = '整体亮一点';
+  n.changeText.oninput();
+  assert.equal(n.sendIdeas.disabled, false);
+  n.sendIdeas.click();
+  await flush();
+  assert.match(sentText(messages), /整段  整体亮一点/);
+  assert.doesNotMatch(sentText(messages), /需要重新生成：镜头 \n/);
+});
+
 test('nothing is sent when every shot is already kept', async () => {
   const initial = [clip('10', 1), clip('10', 2), clip('10', 3), clip('11', 3)];
   const { n } = fixture(true, { ...boarded, initial });

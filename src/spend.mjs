@@ -300,7 +300,7 @@ export class Spend {
       const entry = await load();
       if (entry) await this.record(session, entry);
     })()
-      .catch(() => {})
+      .catch((error) => error)
       .finally(() => this.running.delete(taskId));
     this.work.set(taskId, job);
     if (this.work.size > 200) this.work.delete(this.work.keys().next().value);

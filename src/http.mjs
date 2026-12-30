@@ -11,6 +11,7 @@ const loginPath = '/sys/v1/user/login';
 const transient = '/sys/v1/oss/sts';
 export const signIn =
   '请调用 spark_open，MCP 会在桌面打开登录窗口，由用户亲自填写。不要在对话里发送账号密码或令牌。';
+export const needsLogin = (text) => typeof text === 'string' && text.includes(signIn);
 
 export function parseJSON(text) {
   return JSON.parse(text, (k, v, c) =>
@@ -29,7 +30,7 @@ export function unwrap(payload, status = 200, raw = false) {
   if (
     [401, 403].includes(status) ||
     [401, 403].includes(code) ||
-    String(payload?.code).toLowerCase() === 'x20003'
+    [payload?.code, payload?.status].some((v) => String(v).toLowerCase() === 'x20003')
   )
     throw new Error('登录已失效或账号无权限。' + signIn);
   if (status === 409 || code === 409) throw new Error('画布版本冲突，请重新读取节点。未强制覆盖。');
@@ -133,7 +134,11 @@ export async function loadSession() {
     } catch {
       throw new Error('会话文件不可读。' + signIn);
     }
-    return valid(session);
+    try {
+      return valid(session);
+    } catch {
+      throw new Error('本机登录记录不完整。' + signIn);
+    }
   } catch (err) {
     if (err.code === 'ENOENT') return null;
     throw err;

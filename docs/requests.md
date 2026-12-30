@@ -1,6 +1,6 @@
 # SparkAI 网站请求与返回字段
 
-**SparkProgram MCP 0.19.0 仅通过接口访问 SparkAI。** 登录使用本机独立窗口，生成、进度查询和画布读写直接请求服务端，不启动浏览器。工具列表及参数示例见 [README](https://github.com/a1meon/sparkprogram-mcp#readme)。
+**SparkProgram MCP 0.19.1 仅通过接口访问 SparkAI。** 登录使用本机独立窗口，生成、进度查询和画布读写直接请求服务端，不启动浏览器。工具列表及参数示例见 [README](https://github.com/a1meon/sparkprogram-mcp#readme)。
 
 `spark_update` 在用户明确要求后更新 MCP。已支持自动重载的连接会在自检后切换服务，并发出工具和资源列表变更通知。返回的 `version` 是已安装版本，`activeVersion` 是当前连接的运行版本。`reloadPending` 表示正在等调用结束，`reloaded` 表示本次已完成切换。通过 `spark_health` 核对实际运行的版本及 `autoReload`。不要重复提交原任务。
 
@@ -70,6 +70,10 @@
 画布任务读取 `ai/task/{id}`。状态先完成而播放地址未到时，继续查询最多 10 次，并从 `ai/video-generation/task/{id}` 按同一任务 ID 取播放地址。回传与写回节点分开进行，互不等待。写回遇到版本冲突时重新读取画布，只有节点仍关联该任务且提示词未变才写入。服务中途关闭后，用原 `deliveryId` 查询会继续这两件事。回执只保存提示词的哈希。
 
 ## Token 与费用
+
+- 查询费用、修改提醒或在回传中附带金额前，先请求 `GET /sys/v1/module/user/list` 核验当前登录。未登录或会话过期时打开原生登录窗口。网络异常时不展示缓存费用。核验通过后，只有外部价表不可用时才允许暂估。
+- 画布状态接口可能没有用量。通过 `GET /sys/v1/ai/video-generation/task/{taskId}` 逐次核对成功的视频任务。同节点多次生成按不同任务分别计费，同一任务出现在多个节点只计一次。
+- 汇总时从 `GET /sys/v1/ai/video-asset/page` 查找本账号、当前空间的画布作品。按生成任务 ID、作品 ID 和画布节点核对，缺少参考视频信息时读取该作品的 `generationTask.materialsJson`。不以节点现有素材推断旧版本。网页作品库无法完整核对时返回 `canvasHistoryIncomplete`，不把部分金额称为全账号总额。
 
 任务完成后读取 `usageCompletionTokens`，缺少时依次取 `usageJson`、`resultJson` 内的 `usage` 和总量 `usageTotalTokens`。火山引擎按 `usage.completion_tokens` 计费。状态先到而用量未到时，约 2.5 秒后再查一次。
 

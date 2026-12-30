@@ -1,7 +1,7 @@
 import { randomInt, randomUUID } from 'node:crypto';
 import { basename } from 'node:path';
 import { check, compact, hash, plan, publicPlan, validateFiles, unique, Tickets, sleep } from './domain.mjs';
-import { id, transientRead } from './http.mjs';
+import { id, transientRead, verifyLogin, needsLogin } from './http.mjs';
 import {
   tree,
   tagChoices,
@@ -10,6 +10,9 @@ import {
   conversations,
   conversationsList,
   projects,
+  projectList,
+  canvasBillingIndex,
+  canvasMaterials,
   findProject,
   history,
   taskDetail,
@@ -45,6 +48,10 @@ import {
 
 // The user may take a while to answer. A check holds no right to spend.
 const checkFor = 60 * 60000;
+function optionalBillingData(error) {
+  if (needsLogin(error.message)) throw error;
+  return null;
+}
 const contentOf = (a, build, settings) =>
   hash([a.tag, settings, build.canonical, build.files.map((f) => [f.label, f.stamp])]);
 function sameContent(agreed, a, build, settings) {
@@ -108,12 +115,12 @@ export class ApiRuntime {
   async open(area) {
     let session;
     if (area === 'generate') {
-      const items = await conversationsList(this.api);
+      const items = await conversationsList(this.api, { fresh: true });
       const match = items.find((r) => id(r.id) === this.current) ?? items[0];
       this.current = match ? id(match.id) : undefined;
       this.currentTitle = match?.title;
       session = this.currentTitle;
-    } else if (area === 'canvas') await canvasAction(this.api, 'spark_canvas_projects', {});
+    } else if (area === 'canvas') await projectList(this.api, { fresh: true });
     else await listAssets(this.api, this.keys, { offset: 0, limit: 1 });
     return { area, session, ready: true, mode: 'api', browserRequired: false };
   }
@@ -698,30 +705,49 @@ export class ApiRuntime {
     };
   }
   // Failed videos are free. Counting is separate from delivery and never delays it.
+  async videoUsage(record) {
+    const task = await pollTask(this.api, record.taskId);
+    if (record.scope?.canvasId) {
+      for (const [key, value] of Object.entries(record.scope))
+        check(task[key] == null || id(task[key]) === value, '用量记录与原画布不匹配。');
+    }
+    return task;
+  }
   charge(task, record) {
     if (!this.spend || record.isVideo === false) return;
     const { session } = this.api,
       taskId = record.taskId ?? task.taskId;
     return this.spend.start(session, taskId, async () => {
       let tokens = tokensOf(task);
+      if (!tokens && record.scope?.canvasId) {
+        // The canvas endpoint usually only contains status and result.url.
+        task = await this.videoUsage(record);
+        if (taskState(task.status) !== 'ready') return;
+        tokens = tokensOf(task);
+      }
       // The amount can follow shortly after the status.
       if (!tokens) {
         await sleep(this.usageDelay ?? 2500);
-        task = { ...task, ...(await pollTask(this.api, taskId, !!record.scope?.canvasId)) };
+        task = { ...task, ...(await this.videoUsage(record)) };
+        if (taskState(task.status) !== 'ready') return;
         tokens = tokensOf(task);
       }
       if (!tokens) return;
       let withVideo = hasVideoInput(task, record);
+      if (withVideo === undefined && task.canvasNodeId != null && task.videoAssetId != null) {
+        const original = await canvasMaterials(this.api, task).catch(optionalBillingData);
+        withVideo = hasVideoInput(original, record);
+      }
       // A video from the website has no receipt. Its conversation lists the media.
       if (withVideo === undefined && !record.scope?.canvasId && task.conversationId != null) {
-        const row = await history(this.api, { id: id(task.conversationId) }, { id: taskId, scrolls: 8 }).catch(() => null);
+        const row = await history(this.api, { id: id(task.conversationId) }, { id: taskId, scrolls: 8 }).catch(optionalBillingData);
         withVideo = hasVideoInput(row, record);
         task = { ...task, model: task.model ?? row?.model, resolution: task.resolution ?? row?.resolution };
       }
       let model = record.model ?? task.model;
       if (!/seedance/i.test(model) && /seedance/i.test(task.model)) model = task.model;
       if (model && !/seedance/i.test(model))
-        model = (await models(this.api).catch(() => [])).find((m) => !m.draft && m.endpoint === model)?.label ?? model;
+        model = (await models(this.api).catch(optionalBillingData))?.find((m) => !m.draft && m.endpoint === model)?.label ?? model;
       return {
         taskId,
         at: record.submittedAt ?? madeAt(task),
@@ -738,50 +764,79 @@ export class ApiRuntime {
   async spending({ period, remindEvery, taskId }) {
     check(this.spend, '本机没有费用记录。');
     const { session } = this.api;
+    // Do not read a cached ledger or change reminders on an unverified session.
+    try {
+      await verifyLogin(session, this.api.transport, AbortSignal.timeout(6000));
+    } catch (error) {
+      if (needsLogin(error.message)) throw error;
+      throw new Error('暂时无法核验 SparkAI 登录，请检查网络后重试。不得用本机缓存或旧对话估算费用。');
+    }
+    await this.api.verify();
     const { known, incomplete } = await this.spend.taskIndex(session);
     const over = ['failed', 'cancelled', 'expired'];
-    const rows = this.receipts
+    const receipts = this.receipts
       ? await this.receipts.list(session, (r) => r.isVideo && r.taskId && !over.includes(r.state) && !known.has(r.taskId))
       : [];
-    // Imported web tasks can have a token ledger entry but no local receipt.
-    // Prioritize new receipts and fill missing metadata on subsequent queries.
-    const listed = new Set(rows.map((r) => r.taskId));
-    for (const id of incomplete.keys())
-      if (!listed.has(id)) rows.push({ taskId: id });
-    if (taskId && !known.has(taskId) && !listed.has(taskId) && !incomplete.has(taskId)) rows.unshift({ taskId });
-    if (taskId) rows.sort((a, b) => (b.taskId === taskId) - (a.taskId === taskId));
+    const pending = new Map(receipts.map((r) => [r.taskId, r]));
+    // A targeted lookup should not require a full library scan.
+    const library = taskId ? new Map() : await canvasBillingIndex(this.api).catch(optionalBillingData);
+    for (const [key, assetId] of library ?? []) {
+      if (!known.has(key) && !pending.has(key)) pending.set(key, { taskId: key, assetId });
+    }
+    for (const key of incomplete.keys())
+      if (!pending.has(key)) pending.set(key, { taskId: key });
+    // Keep moving through this account's queue when early tasks are still
+    // running or have no usage. Retry them on the next complete pass.
+    const pass = !taskId && this.billingPass && Date.now() - this.billingPass.at < 300000
+      ? this.billingPass : { seen: new Set(), missing: new Set() };
+    const rows = taskId
+      ? (known.has(taskId) ? [] : [pending.get(taskId) ?? { taskId }])
+      : [...pending.values()].filter((r) => !pass.seen.has(r.taskId));
     const batch = rows.slice(0, 40);
-    let unread = 0;
+    const missing = new Set([...pass.missing].filter((key) => !known.has(key)));
     const next = async () => {
       for (let r; (r = batch.shift()); ) {
         try {
-          const task = await pollTask(this.api, r.taskId, !!r.scope?.canvasId);
+          const task = await this.videoUsage(r);
+          if (r.assetId && (!task.canvasNodeId || task.conversationId != null || String(task.videoAssetId) !== r.assetId)) continue;
           const state = taskState(task.status);
           if (state === 'ready') {
             const saved = incomplete.get(r.taskId);
-            if (tokensOf(task)) await this.charge(task, r);
-            else if (saved) await this.charge({ ...task, usageCompletionTokens: saved.tokens }, r);
-            else unread++;
+            if (!tokensOf(task) && !saved) { missing.add(r.taskId); continue; }
+            const error = await this.charge(tokensOf(task) ? task : { ...task, usageCompletionTokens: saved.tokens }, r);
+            if (error instanceof Error) throw error;
           } else check(r.taskId !== taskId, '这个任务还没有生成成功，没有费用。');
         } catch (error) {
-          if (r.taskId === taskId && !incomplete.has(r.taskId)) throw error;
-          unread++;
+          if (needsLogin(error.message) || (r.taskId === taskId && !incomplete.has(r.taskId))) throw error;
+          missing.add(r.taskId);
         }
       }
     };
     await Promise.all([next(), next(), next(), next()]);
     await this.spend.reprice(session).catch(() => {});
+    await this.api.verify();
     const result = await this.spend.summary(session, { period, remindEvery, taskId });
+    await this.api.verify();
     check(!taskId || result.task, 'SparkAI 未返回该任务的 token 用量，待后续查询补算，无需询问单价。');
+    if (!taskId) {
+      if (rows.length > 40) {
+        for (const row of rows.slice(0, 40)) pass.seen.add(row.taskId);
+        this.billingPass = { seen: pass.seen, missing, at: Date.now() };
+      } else this.billingPass = undefined;
+    }
+    const unread = missing.size;
     return {
       ...result,
+      ...(!library ? { canvasHistoryIncomplete: true } : {}),
       ...(rows.length > 40 ? { waiting: rows.length - 40 } : {}),
       ...(unread ? { unread } : {}),
       next:
         '用元和 token 简短告诉用户。费用按火山引擎 Seedance 官方刊例价估算，SparkAI 的实际扣费可能不同。不要向用户询问每百万 token 单价。' +
         (result.prices.warning ? result.prices.warning : '') +
         (result.unpriced ? result.unpriced + ' 条待补算，金额未计入合计，不能当成免费。' : '') +
-        '默认统计本机 MCP 的视频及单独查过的任务。' +
+        (unread ? unread + ' 条用量暂未读到，不计为免费。' : '') +
+        (!library ? '网页画布历史暂未完整核对，请说明统计范围。' : '') +
+        '统计本机 MCP 视频、已查过的任务及个人作品库可核实的画布视频，按任务去重。' +
         (rows.length > 40 ? 'waiting 段还没统计，再调用一次继续。' : ''),
     };
   }

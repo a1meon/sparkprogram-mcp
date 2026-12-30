@@ -4,8 +4,8 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { join, win32 } from 'node:path';
-import { access, open, readFile, unlink } from 'node:fs/promises';
-import { authenticate, verifyLogin, saveSession, loadSession } from '../src/http.mjs';
+import { open, readFile, unlink, stat } from 'node:fs/promises';
+import { authenticate, verifyLogin, saveSession, loadSession, needsLogin } from '../src/http.mjs';
 import { privateDir } from '../src/ipc.mjs';
 import { system, workerEnvironment, requirePlatform } from '../src/platform.mjs';
 
@@ -15,7 +15,7 @@ const script = fileURLToPath(new URL('./login.mjs', import.meta.url));
 export const manual =
   '请用户自己打开' +
   (system.windows ? ' PowerShell' : '「终端」') +
-  '运行 node "' +
+  '运行 ' + (system.windows ? '& ' : '') + '"' + process.execPath + '" "' +
   script +
   '" --terminal，在里面登录。不要由智能体代为执行，也不要在对话里发送密码。';
 const unavailable = '无法打开独立登录窗口。' + manual;
@@ -89,7 +89,7 @@ export async function interact([exe, args], attempt = signInAttempt, shown = () 
       if (line === 'ready' && !ready) {
         clearTimeout(startup);
         ready = true;
-        shown();
+        await shown();
         continue;
       }
       if (line === 'hidden' && !ready) {
@@ -122,39 +122,43 @@ export async function interact([exe, args], attempt = signInAttempt, shown = () 
   if (hidden) throw Object.assign(new Error('当前环境无法显示登录窗口。' + manual), { code: 'WINDOW_HIDDEN' });
   if (saved && code === 0) return 'success';
   if (saved) throw new Error('本机会话已保存，请确认登录窗口已关闭。');
-  if (ready && (cancelled || code === 0)) return 'cancelled';
+  if (cancelled || (ready && code === 0)) return 'cancelled';
   throw new Error(unavailable);
 }
 
 // One window per OS user, including installs targeting several clients at once.
 const lockPath = () => join(system.dir, 'login-window.lock');
-export const windowHeld = () =>
-  access(lockPath()).then(
-    () => true,
-    () => false,
-  );
-async function lockDialog() {
-  await privateDir();
-  const path = lockPath();
+export async function windowHeld(path = lockPath()) {
+  const [owner, ready] = (await readFile(path, 'utf8').catch(() => '')).split('\n');
+  const pid = Number(owner);
+  const age = Date.now() - (await stat(path).catch(() => null))?.mtimeMs;
+  // A process can die between exclusive creation and writing its PID.
+  if (!Number.isSafeInteger(pid) || pid <= 0) return age < 2000 ? 'starting' : false;
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    if (error.code === 'ESRCH') return false;
+  }
+  return ready === 'ready' ? true : age < 45000 ? 'starting' : false;
+}
+export async function lockDialog(path = lockPath()) {
+  if (path === lockPath()) await privateDir();
   for (let i = 0; i < 2; i++) {
     let file;
     try {
       file = await open(path, 'wx', 0o600);
       await file.writeFile(String(process.pid));
-      return async () => unlink(path).catch(() => {});
-    } catch (error) {
-      if (error.code !== 'EEXIST') throw error;
-      const pid = Number(await readFile(path, 'utf8').catch(() => ''));
-      if (!Number.isSafeInteger(pid) || pid <= 0) return null;
-      try {
-        process.kill(pid, 0);
-        return null;
-      } catch (err) {
-        if (err.code !== 'ESRCH') return null;
+      const release = async () => {
+        await file.close();
         await unlink(path).catch(() => {});
-      }
-    } finally {
+      };
+      release.ready = () => file.writeFile('\nready');
+      return release;
+    } catch (error) {
       await file?.close();
+      if (error.code !== 'EEXIST') throw error;
+      if (await windowHeld(path)) return null;
+      await unlink(path).catch(() => {});
     }
   }
   return null;
@@ -163,6 +167,7 @@ async function lockDialog() {
 export async function showLogin({
   afterSetup = false,
   read = loadSession,
+  verify = (s) => verifyLogin(s, fetch, AbortSignal.timeout(6000)),
   launch = interact,
   lock = lockDialog,
   say = console.log,
@@ -170,10 +175,22 @@ export async function showLogin({
 } = {}) {
   requirePlatform();
   const release = await lock();
-  if (!release) return '登录窗口已打开，请在原窗口继续。';
+  if (!release) return '其他进程正在处理登录，请等待窗口就绪。';
   try {
-    if (afterSetup && (await read())) return '已检测到本机登录记录，跳过登录窗口。';
-    const result = await launch(await nativeCommand(), signInAttempt, () => {
+    if (afterSetup) {
+      try {
+        const session = await read();
+        if (session) {
+          await verify(session);
+          return '已向 SparkAI 核验本机登录，跳过登录窗口。';
+        }
+      } catch (error) {
+        if (!needsLogin(error.message))
+          return '客户端已注册，暂时无法核验登录。请检查网络及会话文件权限，之后用 spark_open 检查登录。';
+      }
+    }
+    const result = await launch(await nativeCommand(), signInAttempt, async () => {
+      await release.ready?.();
       say('登录窗口已显示。请用户在 SparkProgram MCP 窗口中登录 SparkAI，请勿在对话中发送账号和密码。');
       shown();
     });
@@ -191,8 +208,8 @@ export async function afterRegistration() {
   } catch (error) {
     console.warn(
       error.code === 'WINDOW_HIDDEN'
-        ? '客户端已注册，尚未登录。这里显示不了窗口，不要让用户寻找登录框。重启客户端后第一次使用时，MCP 会自动弹出登录窗口。'
-        : '客户端已注册，尚未完成登录。重启客户端后第一次使用时，MCP 会自动弹出登录窗口。' + manual,
+        ? '客户端已注册，尚未登录。安装环境无法显示窗口。连接 MCP 后请立即调用 spark_open 并传 login=true，由桌面客户端打开窗口。'
+        : '客户端已注册，尚未完成登录。请调用 spark_open 并传 login=true 重试。' + manual,
     );
   }
 }

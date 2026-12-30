@@ -29,7 +29,7 @@ async function folder(t) {
 async function setup(t) {
   const dir = await folder(t);
   const receipts = new ReceiptStore(dir);
-  const site = { tasks: {}, page: official, priceReads: 0, taskReads: 0 };
+  const site = { tasks: {}, page: official, priceReads: 0, taskReads: 0, auth: 200, checks: 0, pages: [[]], details: {}, canvasReads: 0 };
   t.mock.method(globalThis, 'fetch', async (address, { method, headers }) => {
     assert.equal(method, 'GET', 'counting never writes or generates');
     if (address.href === priceURL) {
@@ -37,6 +37,22 @@ async function setup(t) {
       assert.equal(headers, undefined, 'the price page learns nothing about the user');
       if (!site.page) throw Error('offline');
       return new Response(site.page);
+    }
+    if (address.pathname === '/sys/v1/module/user/list') {
+      site.checks++;
+      if (site.auth === 'offline') throw Error('offline');
+      return Response.json({ status: site.auth, result: [] });
+    }
+    if (address.pathname === '/sys/v1/ai/video-asset/page') {
+      const records = site.pages[Number(address.searchParams.get('cursor')) - 1];
+      return Response.json({ status: site.indexStatus ?? 200, result: { pages: site.pages.length, records } });
+    }
+    const asset = /video-asset\/(\d+)\/detail$/.exec(address.pathname)?.[1];
+    if (asset) return Response.json({ status: site.detailStatus ?? 200, result: site.details[asset] });
+    const canvasId = /^\/sys\/v1\/ai\/task\/(\d+)$/.exec(address.pathname)?.[1];
+    if (canvasId) {
+      site.canvasReads++;
+      return Response.json({ status: 200, result: { taskId: canvasId, canvasNodeId: 'n', status: 'succeeded', result: { url: 'works/' + canvasId + '.mp4' } } });
     }
     if (address.pathname === '/sys/v1/ai/conversation/1')
       return Response.json({ status: 200, result: { id: '1', title: '网页', generationTaskPage: { pages: 1, records: [{ taskId: '950', conversationId: '1', materialsJson: '[{"type":"image_url"}]' }] } } });
@@ -54,7 +70,7 @@ async function setup(t) {
   };
   const spend = new Spend(dir);
   const chat = (session = account, book = spend) => {
-    const runtime = new Runtime({ read: async () => ({ ...session }), receipts, spend: book });
+    const runtime = new Runtime({ read: async () => session && ({ ...session }), receipts, spend: book });
     const client = randomUUID();
     return (tool, input = {}) => runtime.call(client, tool, input);
   };
@@ -200,6 +216,72 @@ test('offline prices distinguish draft, fast and video reference, with no guesse
   assert.match(r.next, /不要向用户询问.*单价/);
 });
 
+test('a cached bill requires fresh authentication, even without new receipts', async (t) => {
+  const { add, chat, site } = await setup(t);
+  const call = chat();
+  await add('701', 1000000);
+  assert.equal((await call('spark_spend')).all.cost, 70);
+  for (const status of [401, 403, 'X20003', 'offline']) {
+    site.auth = status;
+    await assert.rejects(call('spark_spend', { remindEvery: 0 }), status === 'offline' ? /网络|核验/ : /登录.*spark_open/);
+  }
+  site.auth = 200;
+  assert.equal((await call('spark_spend')).remindEvery, 200);
+  assert.equal(site.checks, 6);
+  site.indexStatus = 401;
+  await assert.rejects(call('spark_spend'), /登录.*spark_open/);
+  await assert.rejects(chat(null)('spark_spend'), /尚未登录/);
+});
+
+test('even a cached delivery never attaches spend to an expired login', async (t) => {
+  const { add, chat, site } = await setup(t);
+  const call = chat();
+  const deliveryId = await add('711', 1000000);
+  assert.equal((await call('spark_delivery', { deliveryId })).spend.cost, 70);
+  site.auth = 401;
+  await assert.rejects(call('spark_delivery', { deliveryId }), /登录.*spark_open/);
+  site.auth = 'offline';
+  assert.equal((await call('spark_delivery', { deliveryId })).spend, undefined);
+});
+
+test('successive canvas receipts recover each original video by ID even after a restart', async (t) => {
+  const { add, chat, site, dir } = await setup(t);
+  const scope = { projectId: '2', canvasId: '3', canvasNodeId: 'n' };
+  for (const id of ['721', '722']) await add(id, 1000000, {
+    receipt: { scope, withVideo: id === '722' }, task: { conversationId: null, canvasNodeId: 'n' },
+  });
+  await add('723', 1000000, { receipt: { scope, state: 'failed' } });
+  await add('724', 1000000, { receipt: { scope, isVideo: false } });
+  const first = await chat()('spark_spend');
+  assert.deepEqual(first.all, { videos: 2, tokens: 2000000, cost: 112 });
+  assert.equal(first.unread, undefined);
+  assert.deepEqual((await chat(account, new Spend(dir))('spark_spend')).all, first.all);
+  assert.equal(site.taskReads, 2);
+});
+
+test('the personal works library recovers older canvas versions without reading the latest node inputs', async (t) => {
+  const { chat, site, add } = await setup(t);
+  const asset = (n) => ({ id: String(n), generationTaskId: String(730 + n), userId: '123', spaceId: '42', conversationId: null });
+  const scope = { projectId: '2', canvasId: '3', canvasNodeId: 'n' };
+  await add('731', 1000000, { receipt: { scope, withVideo: false } });
+  site.pages = [
+    [asset(1), asset(1), { ...asset(3), userId: '9' }, { ...asset(4), spaceId: '9' }],
+    [{ items: [asset(2), asset(2), { ...asset(5), conversationId: '6' }, asset(6)] }],
+  ];
+  for (const n of [1, 2, 6]) {
+    const { id, generationTaskId: taskId } = asset(n);
+    site.tasks[taskId] = { conversationId: null, canvasNodeId: n === 6 ? null : 'n', videoAssetId: id,
+      usageCompletionTokens: 1000000, model: 'Seedance2.6', resolution: '720p' };
+    site.details[id] = { asset: asset(n), generationTask: { taskId, materialsJson: '[{"type":"video_url"}]' } };
+  }
+  const call = chat();
+  const r = await call('spark_spend');
+  assert.deepEqual(r.all, { videos: 2, tokens: 2000000, cost: 112 });
+  assert.equal(site.taskReads, 3);
+  assert.equal((await call('spark_spend', { taskId: '732' })).task.cost, 42);
+  assert.deepEqual((await call('spark_spend')).all, r.all);
+});
+
 test('films that finish together are all counted, and a damaged file is kept aside', async (t) => {
   const dir = await folder(t);
   const spend = new Spend(dir, async () => new Response(official));
@@ -211,4 +293,40 @@ test('films that finish together are all counted, and a damaged file is kept asi
   await writeFile(join(dir, file), '{broken');
   assert.equal((await spend.summary(account)).all.videos, 0);
   assert.ok((await readdir(dir)).some((f) => f.includes('.broken-')));
+});
+
+test('unreadable canvas versions at the front cannot starve a later batch', async (t) => {
+  const { site, chat } = await setup(t);
+  const call = chat();
+  site.pages = [Array.from({ length: 42 }, (_, i) => {
+    const id = String(800 + i);
+    site.tasks[id] = {
+      conversationId: null, canvasNodeId: 'same', videoAssetId: id, model: 'Seedance2.6',
+      resolution: '720p', materialsJson: '[]', usageCompletionTokens: i < 40 ? undefined : 1000000,
+    };
+    return { userId: '123', spaceId: '42', id, generationTaskId: id };
+  })];
+  const initial = await call('spark_spend');
+  assert.equal(initial.waiting, 2);
+  const later = await call('spark_spend');
+  assert.equal(later.waiting, undefined);
+  assert.equal(later.unread, 40);
+  assert.deepEqual(later.all, { videos: 2, tokens: 2000000, cost: 140 });
+  site.tasks['800'].usageCompletionTokens = 1000000;
+  assert.equal((await call('spark_spend')).all.cost, 210);
+});
+
+test('incomplete library coverage is disclosed, and a failed login on an asset is never swallowed', async (t) => {
+  const { site, chat, add } = await setup(t);
+  const call = chat();
+  await add('321', 1000000);
+  site.indexStatus = 503;
+  const partial = await call('spark_spend');
+  assert.equal(partial.canvasHistoryIncomplete, true);
+  assert.equal(partial.all.cost, 70);
+  site.indexStatus = 200;
+  site.pages = [[{ id: '222', generationTaskId: '222', userId: '123', spaceId: '42' }]];
+  site.tasks['222'] = { conversationId: null, canvasNodeId: 'same', videoAssetId: '222', usageCompletionTokens: 90 };
+  site.detailStatus = 401;
+  await assert.rejects(call('spark_spend'), /登录.*spark_open/);
 });

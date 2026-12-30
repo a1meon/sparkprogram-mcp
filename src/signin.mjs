@@ -1,9 +1,9 @@
 import { sleep } from './domain.mjs';
-import { loadSession, signIn } from './http.mjs';
+import { loadSession, needsLogin } from './http.mjs';
 import { showLogin, windowHeld, manual } from '../scripts/login-window.mjs';
 
 const reads = ['local', 'read', 'session'];
-export const needsLogin = (text) => typeof text === 'string' && text.includes(signIn);
+export { needsLogin };
 
 // The window belongs to this server, which the client starts on the user's own
 // desktop. A command run by the agent may sit in a sandbox that nobody can see.
@@ -24,7 +24,7 @@ export class SignIn {
       },
     })
       .then((text) => {
-        job.state = /已打开/.test(text) ? 'elsewhere' : /已取消/.test(text) ? 'cancelled' : 'done';
+        job.state = /已打开|其他进程正在处理/.test(text) ? 'elsewhere' : /已取消/.test(text) ? 'cancelled' : 'done';
       })
       .catch(() => {
         job.state = 'unavailable';
@@ -43,24 +43,27 @@ export class SignIn {
     return !!session && JSON.stringify(session) !== before;
   }
   // Returns done, open, cancelled or unavailable. Never throws.
-  async request({ manually = false } = {}) {
+  async request({ manually = false, retry = true } = {}) {
     // A cancelled window comes back only when it is asked for.
     if (!manually && !this.current && this.last === 'cancelled') return 'cancelled';
     const before = JSON.stringify(await this.read().catch(() => null));
     const job = this.start();
     const deadline = Date.now() + this.waitMs;
     await job.shown;
+    let visible = false;
     while (['open', 'elsewhere'].includes(job.state) && Date.now() < deadline) {
       if (job.state === 'open') await Promise.race([job.closed, sleep(this.step)]);
       else {
         // Opened by another conversation. It ends with a saved login or without.
         const open = await this.held();
         if (await this.#saved(before)) return 'done';
+        if (!open && !visible && retry) return this.request({ manually: true, retry: false });
         if (!open) return (this.last = 'cancelled');
+        visible = open === true;
         await sleep(this.step);
       }
     }
-    return job.state === 'elsewhere' ? 'open' : job.state;
+    return job.state === 'elsewhere' ? (visible ? 'open' : 'unavailable') : job.state;
   }
   message(state) {
     if (state === 'open')
@@ -76,7 +79,7 @@ export class SignIn {
       if (tool !== 'spark_open') throw new Error(this.message(state));
       return { mode: 'api', ready: false, loginRequired: true, loginWindow: state, message: this.message(state) };
     };
-    if (force) {
+    if (force || (tool === 'spark_spend' && await signedOut())) {
       const state = await this.request({ manually: true });
       return state === 'done' ? run() : fail(state);
     }
@@ -91,7 +94,7 @@ export class SignIn {
       if (!needsLogin(e.message)) throw e;
       error = e;
     }
-    const state = await this.request({ manually: tool === 'spark_open' && this.last !== 'cancelled' });
+    const state = await this.request({ manually: tool === 'spark_open' || tool === 'spark_spend' });
     if (state !== 'done') return fail(state);
     if (fresh || reads.includes(mode)) return run();
     throw new Error('已重新登录。' + (error ? '刚才的操作没有自动重做，请核对原任务后再继续。' : ''));

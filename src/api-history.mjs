@@ -226,3 +226,44 @@ export async function getAsset(api, keys, key) {
   check(id(item.asset?.id) === value, '作品标识不匹配。');
   return { asset: item.asset, task: item.generationTask };
 }
+
+// A canvas node only keeps its newest take. The personal works index keeps
+// generation IDs separately, even for replaced nodes. Never infer ownership
+// from a workspace alone or keep signed URLs or prompts in the index.
+function ownCanvasAsset(api, asset) {
+  return asset?.conversationId == null && asset?.generationTaskId != null &&
+    String(asset.userId) === String(api.session.uid) &&
+    String(asset.spaceId ?? '') === String(api.session.spaceId ?? '');
+}
+
+export async function canvasBillingIndex(api) {
+  const limit = 100;
+  const load = async (cursor) => {
+    const page = await api.get(assets + '/page', { cursor, limit, favoritedOnly: false });
+    const list = rows(page).flatMap((g) => g.items ?? [g]).map((item) => item.asset ?? item);
+    const more = page.pages != null ? cursor < Number(page.pages) : list.length >= limit;
+    return { list, more, total: page.total };
+  };
+  const first = await load(1);
+  const key = 'billing:' + hash([first.total ?? null, first.list.map((a) => [a.id, a.generationTaskId])]);
+  return cached(api, key, 300000, async () => {
+    const tasks = new Map();
+    let page = first;
+    for (let cursor = 1; ; cursor++) {
+      for (const asset of page.list) {
+        if (ownCanvasAsset(api, asset)) tasks.set(id(asset.generationTaskId), id(asset.id));
+      }
+      if (!page.more || !page.list.length) return tasks;
+      check(cursor < 100, '作品页过多，画布历史未完整核对。');
+      page = await load(cursor + 1);
+    }
+  });
+}
+
+export async function canvasMaterials(api, task) {
+  const assetId = id(task.videoAssetId);
+  const { asset, generationTask } = await api.get(assets + '/' + assetId + '/detail');
+  check(ownCanvasAsset(api, asset) && id(asset.id) === assetId && id(asset.generationTaskId) === task.taskId &&
+    id(generationTask?.taskId) === task.taskId, '画布作品与原任务不匹配。');
+  return generationTask;
+}
