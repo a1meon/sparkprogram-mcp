@@ -106,10 +106,14 @@ test('the card plays, marks, comments and exports in a real browser', { skip: no
     assert.match(await text('#retakeTitle'), /V1 镜头 02/);
     await click('#retakeText');
     await card.type('回头慢一点');
+    // Nothing about the pictures has to be chosen. Those who want to can.
+    assert.equal(await text('#retakeAuto'), '素材和衔接画面由智能体判断');
+    assert.equal(await inside((d) => d.querySelector('#sendRetake').disabled), false);
+    await click('#retakeOwn');
     await click('#retakeFrames button');
     await click('#sendRetake');
     await wait('the request', () => messages.length > sent);
-    assert.match(messages.at(-1), /只单独重拍一个镜头[\s\S]*V1 镜头 2[\s\S]*任务 ID：900[\s\S]*回头慢一点[\s\S]*spark_shot/);
+    assert.match(messages.at(-1), /只生成这 1 个镜头[\s\S]*V1 镜头 2[\s\S]*任务 ID：900[\s\S]*回头慢一点[\s\S]*spark_shot/);
     assert.equal(site.paid.length, 1);
     await click('#closeRetake');
   });
@@ -159,14 +163,18 @@ test('the card plays, marks, comments and exports in a real browser', { skip: no
     assert.equal(await text('#vLabel'), 'V2');
     await click('#versus');
     await wait('the old shot', async () => (await text('#vLabel')) === 'V1' && (await time()) >= shots[1] - 0.05);
+    // One click leads back to the new shot.
+    assert.equal(await inside((d) => d.querySelector('#versus').hidden), true);
+    await click('#homeward');
+    await wait('the new shot', async () => (await text('#vLabel')) === 'V2' && (await inside((d) => d.querySelector('#homeward').hidden && !d.querySelector('#context').hidden)));
     // The state of the preview is shown in the tray.
     if (await inside((d) => d.querySelector('#tray').hidden)) await click('#library');
     await click('#context');
     const label = () => text('#sequence');
     await wait('the preview', async () => (await label()) === '停止预览');
     await wait('its end', async () => (await label()) === '预览成片');
-    // A wrong place shows at once. The shot repeats in its own range.
-    await wait('the shot alone', async () => (await time()) >= shots[1] - 0.05 && (await time()) < shots[2] + 0.05);
+    // It ends where it began, with nothing left to go back to.
+    await wait('the shot alone', async () => (await text('#vLabel')) === 'V2' && (await inside((d) => d.querySelector('#homeward').hidden)));
     assert.equal(site.paid.length, 2);
   });
   assert.deepEqual(card.problems, [], 'no error in the page');

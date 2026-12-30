@@ -43,7 +43,7 @@ function indexCsv(rows) {
       v.name,
       v.file,
       v.replaced ? '已换下' : decisions[v.decision],
-      v.shot === 'whole' ? '整片' : v.shot,
+      v.shot === 'whole' ? '整段' : v.shot,
       v.startTime,
       v.endTime,
       v.startSeconds,
@@ -162,7 +162,7 @@ export async function exportOriginals(
   marks,
   { source, catalog = [], pick = chooseDirectory, read = fetch, progress = () => {} },
 ) {
-  check(marks.length, '请先采用整片或镜头。');
+  check(marks.length, '请先采用整段或镜头。');
   const selected = await pick();
   if (!selected) return { cancelled: true };
   check(isLocalPath(selected), '请选择本机文件夹。');

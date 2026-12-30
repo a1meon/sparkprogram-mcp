@@ -32,7 +32,7 @@ const retakeMedia = z
   )
   .max(36)
   .default([]);
-const retake = originSchema.optional().describe('只重拍一个旧镜头时传，先看 spark_shot');
+const retake = originSchema.optional().describe('只重拍一个旧镜头时传，先看 spark_shot。prompt 只写这一镜');
 const tag = z
   .strictObject(
     {

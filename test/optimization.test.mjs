@@ -566,7 +566,7 @@ test('watching reads frames online, by shot or time, and hands the picture over 
     { count: 6, start: 5, end: undefined },
     { count: 4, start: 1, end: 2.5 },
   ]);
-  assert.match((await see({ shot: 9 })).warning, /整片/);
+  assert.match((await see({ shot: 9 })).warning, /整段/);
   await assert.rejects(see({ start: 3, end: 2 }), /范围/);
   await assert.rejects(watch(api, store, null, {}, { frames, keep }), /taskId/);
   // Codex ignores pictures next to structured data, so there must be none.

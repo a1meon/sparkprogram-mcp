@@ -1,6 +1,6 @@
 # SparkAI 网站请求与返回字段
 
-**SparkProgram MCP 0.18.5 仅通过接口访问 SparkAI。** 登录使用本机独立窗口，生成、进度查询和画布读写直接请求服务端，不启动浏览器。工具列表及参数示例见 [README](https://github.com/a1meon/sparkprogram-mcp#readme)。
+**SparkProgram MCP 0.18.6 仅通过接口访问 SparkAI。** 登录使用本机独立窗口，生成、进度查询和画布读写直接请求服务端，不启动浏览器。工具列表及参数示例见 [README](https://github.com/a1meon/sparkprogram-mcp#readme)。
 
 ## MCP 常用操作与接口
 
@@ -26,12 +26,12 @@
 
 **智能体视听回执**　原卡已连接时，`spark_delivery` 的智能体回执可附带 `review` 和仅面向助手的 MCP `image`、`audio` 内容块。原卡不等解码，卡片订阅不接收这些媒体。重播、批量回传或未赶上回执时，同轮按 `taskId` 调用 `spark_watch`。媒体返回只用 `content`，第一块为 JSON 文本。模型需要读取全部媒体块。
 
-- `spark_watch({taskId})` 默认读取整片。只给 `paragraphId` 时选择最新任务，后续分页固定用已返回的 `id`。每页最多六张 8×8 连续帧图和对应的单声道 WAV。有 `review.nextPage` 时继续传 `page`。全片完整性以解码帧数与容器帧数一致为前提，缺帧或解码失败不会退化为静帧预览。
-- `review` 给出 `duration`、`totalFrames`、从零开始的 `firstFrame`、`frameCount`、`start`、`end`、`hasAudio` 和可选的 `audioSeconds`。匀速帧用 `firstTime` 和 `frameInterval`，其余用 `timestamps`，单位均为秒。手动修改切点会更新 `shotStarts`，整片缓存无需重新解码。
+- `spark_watch({taskId})` 默认读取整段。只给 `paragraphId` 时选择最新任务，后续分页固定用已返回的 `id`。每页最多六张 8×8 连续帧图和对应的单声道 WAV。有 `review.nextPage` 时继续传 `page`。全片完整性以解码帧数与容器帧数一致为前提，缺帧或解码失败不会退化为静帧预览。
+- `review` 给出 `duration`、`totalFrames`、从零开始的 `firstFrame`、`frameCount`、`start`、`end`、`hasAudio` 和可选的 `audioSeconds`。匀速帧用 `firstTime` 和 `frameInterval`，其余用 `timestamps`，单位均为秒。手动修改切点会更新 `shotStarts`，整段缓存无需重新解码。
 - 只看静帧细节可传 `shot`、`start`、`end` 或 `frames`，不能与页码混用。仅在用户明确要求临时副本时使用 `local=true`。
 - 本机完整解码支持有帧数信息的 MP4，输入上限 128 MiB、185 秒、12000 帧和 4096×2160 像素总量。文件过大、超时或不兼容时保留原播放结果，不能据此声称看过。单份缓存超过 48 MiB 时仅返回当前结果。缓存内容和清理规则见 README。
 
-播放器在进度条两端显示当前时间和总时长，选中单镜时仍显示整片时间，并高亮该镜头的位置。模型名与分辨率并排显示在播放控件右侧，随版本切换更新。点分割图标后用上一帧、下一帧图标微调切点，画面停在所选位置。`spark_cut_list` 的 `board` 是最新分镜的槽位顺序，`takes` 里的 `slots` 是该版各镜头对应的槽位，`numbers` 是它们在当时分镜里的编号。对应关系单独存在本机 `board-*.json`，删除后各版恢复自己的编号，不影响任务和选片。修改意见输入框固定高度，输入文字和意见列表可独立滚动。
+播放器在进度条两端显示当前时间和总时长，选中单镜时仍显示整段时间，并高亮该镜头的位置。模型名与分辨率并排显示在播放控件右侧，随版本切换更新。点分割图标后用上一帧、下一帧图标微调切点，画面停在所选位置。`spark_cut_list` 的 `board` 是最新分镜的槽位顺序，`takes` 里的 `slots` 是该版各镜头对应的槽位，`numbers` 是它们在当时分镜里的编号。对应关系单独存在本机 `board-*.json`，删除后各版恢复自己的编号，不影响任务和选片。修改意见输入框固定高度，输入文字和意见列表可独立滚动。
 
 播放器专用的十个工具声明 `visibility: ["app"]`，均不绑定新视图。每个选片夹只收纳同一段落及其修订版。读取、编辑和导出都由服务端核对任务范围，清单版本号也按范围计算。
 
@@ -44,12 +44,12 @@
 | `spark_cut_list` | 按账号和空间读取 `items`、`revision`、同段 `takes`、最近播放的 `recent` 和来源索引 `catalog`。指定任务时还返回 `timelineKey` 和已有的 `timeline`。按同一会话或画布节点内的同一段落和 `supersedes` 修订顺序计算 `version`。凭任务 ID 恢复已关联的段落 ID，不改动标记，也不将会话 ID 或提示词发给播放器。 |
 | `spark_cut_play` | 核对原任务，向原卡提供所选版本的播放信息。普通会话旧任务缺少镜头数时，优先读取该任务已知的分镜信息，必要时按原会话和任务 ID 补查历史，不切换当前会话。 |
 | `spark_cut_fullscreen` | 只接受经过核对的任务定位信息、播放参数和 `confirmFullscreen: true`。临时链接由服务端取得，通过私有管道交给 macOS AVPlayer 或 Windows MediaElement。 |
-| `spark_cut_opinions` | 按当前任务、账号和空间保存 `opinions`。用 `spark_cut_list` 返回的 `opinionRevision` 检查冲突。每条包含 `shot`（整片用 `whole`）和 `text`。可选的 `reuse` 保存已采用镜头的选择，`version` 为 0 表示重新生成。不影响选片、备注或生成。 |
+| `spark_cut_opinions` | 按当前任务、账号和空间保存 `opinions`。用 `spark_cut_list` 返回的 `opinionRevision` 检查冲突。每条包含 `shot`（整段用 `whole`）和 `text`。可选的 `reuse` 保存已采用镜头的选择，`version` 为 0 表示重新生成。不影响选片、备注或生成。 |
 | `spark_cut_timeline` | 按 `key` 核对账号、空间及任务，单独保存 `timeline` 的任务 ID、时长、镜头起点、估算切点与手动校准标志，不改变选片版本。 |
 | `spark_cut_name` | 按任务与 `key` 验证当前账号和空间后保存本段 `segmentName`。使用项目简称加集、场、段编号。播放器按生成版次和镜头号补齐名称。准备视频草稿时也可传此字段，只有提交成功后才在本机记录，不进入 SparkAI 请求。 |
-| `spark_cut_edit` | 按 `revision` 保存顺序、起止秒、备注和 `keep`、`maybe` 两档，兼容旧记录里的 `drop`。整片使用 `shot: "whole"`，单镜用从 1 开始的序号。旧卡片可带 `baseItems` 合并无冲突的单项变更。 |
-| `spark_cut_export` | 需本段 `taskId`、`confirmExport: true` 和匹配的 `revision`。`selection` 为 `keep`（默认，仅采用）、`usable`（采用和备选）或 `all`（含不用）。返回 `jobId`。目录只由本机选择框提供。按版本保存完整视频，按标记生成 CSV / JSON 索引，整片与单镜分别记录。 |
-| `spark_cut_film` | 只改成片顺序，不改标记。`act.do` 为 `order`（按 `cells` 排序）、`split` 和 `join`（拆开、合回整片）、`omit`（移出）、`add` 和 `restore`（放回、换回旧版）或 `only`（只用这版）。返回新的 `film`。顺序存在本机 `film-*.json`。 |
+| `spark_cut_edit` | 按 `revision` 保存顺序、起止秒、备注和 `keep`、`maybe` 两档，兼容旧记录里的 `drop`。整段使用 `shot: "whole"`，单镜用从 1 开始的序号。旧卡片可带 `baseItems` 合并无冲突的单项变更。 |
+| `spark_cut_export` | 需本段 `taskId`、`confirmExport: true` 和匹配的 `revision`。`selection` 为 `keep`（默认，仅采用）、`usable`（采用和备选）或 `all`（含不用）。返回 `jobId`。目录只由本机选择框提供。按版本保存完整视频，按标记生成 CSV / JSON 索引，整段与单镜分别记录。 |
+| `spark_cut_film` | 只改成片顺序，不改标记。`act.do` 为 `order`（按 `cells` 排序）、`split` 和 `join`（拆开、合回整段）、`omit`（移出）、`add` 和 `restore`（放回、换回旧版）或 `only`（只用这版）。返回新的 `film`。顺序存在本机 `film-*.json`。 |
 | `spark_cut_shot` | 按 `taskId` 和 `shot` 返回这一版这一镜的参数、成片前后镜头和素材名称。缩略图由服务端读取后只放在 `_meta`，不返回地址和存储路径。`spark_shot` 供智能体读取同一镜的原提示词、素材和看片参数。 |
 | `spark_cut_pick` | 传 `confirmPick: true` 后打开系统选文件窗口，返回用户选中的本机素材，不上传。 |
 | `spark_cut_save` | 传任务和 `confirmSave: true` 后打开另存为窗口，只保存这一版的完整原视频，不生成索引。用 `spark_cut_status` 查进度。 |
@@ -81,7 +81,7 @@
 
 `spark_tags` 可传本地比对用的 `script`、本段 `paragraphId` 或原段 `supersedes`，也可按 `session` 或 `project` 找回当前连接的决定。匹配成功返回 `tag` 和 `source`，来源为 `script`、`paragraph` 或 `project`。未匹配时返回选项供智能体核对。标签树仍从站点读取，剧本片段不会附加到标签请求。生成前校验绑定，正式提交仍需传准备结果中的 `tag` 和 `confirmSpend: true`。
 
-`shotCount` 和 `shotStarts` 是 MCP 从提示词镜头标题和时间码整理的播放参数。确认任务后可随本机段落记录保存，不发送到生成接口。播放器在取首帧的同时读取本机切点，时长误差小于 0.1 秒且已知镜头数一致时复用。手动校准优先于提示词时间码，时间码优先于自动检测。缺少可用切点时，播放器按需读取同一临时媒体地址，比较画面变化并逐个开放镜头，可能增加媒体流量。静音播放受限、解码停滞或跳过较大区间时，播放器改用同一静音视频流逐点取帧。主视频不跳转。识别期间可进入整片时间轴，点击刻度手动校准，取消后恢复识别。若无法读取画面，未完成的切分不会写入本机缓存。完整识别和手动校准结果按任务保存在本机 `timeline-*.json`，不写回 SparkAI。
+`shotCount` 和 `shotStarts` 是 MCP 从提示词镜头标题和时间码整理的播放参数。确认任务后可随本机段落记录保存，不发送到生成接口。播放器在取首帧的同时读取本机切点，时长误差小于 0.1 秒且已知镜头数一致时复用。手动校准优先于提示词时间码，时间码优先于自动检测。缺少可用切点时，播放器按需读取同一临时媒体地址，比较画面变化并逐个开放镜头，可能增加媒体流量。静音播放受限、解码停滞或跳过较大区间时，播放器改用同一静音视频流逐点取帧。主视频不跳转。识别期间可进入整段时间轴，点击刻度手动校准，取消后恢复识别。若无法读取画面，未完成的切分不会写入本机缓存。完整识别和手动校准结果按任务保存在本机 `timeline-*.json`，不写回 SparkAI。
 
 ## 清单来源与范围
 

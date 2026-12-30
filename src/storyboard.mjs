@@ -32,8 +32,9 @@ const pad = (n) => String(n).padStart(2, '0');
 const range = (n, from = 1) => Array.from({ length: n }, (_, i) => from + i);
 
 // Boards of all versions, oldest first. Takes made before boards existed, or
-// without a mapping, continue the previous one only when the counts agree.
-export function boards(takes, saved) {
+// without a mapping, continue the previous one only when the counts agree. A
+// kept film with an unknown number of shots counts as one, so it never vanishes.
+export function boards(takes, saved, kept = new Set()) {
   let last,
     most = 0,
     top = 0;
@@ -44,7 +45,11 @@ export function boards(takes, saved) {
     let board = known && { ...known, known: true };
     if (!board) {
       const n = take.shotCount;
-      if (!n) return;
+      if (!n) {
+        if (!kept.has(take.taskId)) return;
+        const own = { order: [...(last?.order ?? []), ++top], shots: [top] };
+        return last ? { ...own, single: true } : (last = own);
+      }
       if (last?.shots.length === n) board = { order: last.order, shots: last.shots, guess: n < most };
       else if (last?.order.length === n) board = { order: last.order, shots: last.order, guess: n < most };
       else {
@@ -132,7 +137,7 @@ export const revisionRules = [
   '只有 adopted 能沿用。只有 backup 或没标记的镜头要重新生成。写了修改意见的镜头也要重新生成。',
   '跳过镜头前，先用 spark_watch 看前后镜头的画面，核对站位、朝向、动作、情绪、道具、服装和光线。接不上就改写下一个要生成的镜头，写清人物起始位置、姿势和情绪，并填 continuity.adjusted。',
   '准备跳过或删除的镜头里，缺了会让站位或剧情接错的，填 continuity.keep 强烈建议保留，并在 storyboard 用 bridge 让它一起生成来带出站位，成片仍用旧镜头。用户坚持就照做。',
-  '两个沿用的镜头本身接不上时直接指出，建议重出其中一个。整片意见会让沿用的镜头不一致时也要提醒。',
+  '两个沿用的镜头本身接不上时直接指出，建议重出其中一个。整段意见会让沿用的镜头不一致时也要提醒。',
   '用户说删掉某镜而它已采用时，先问清是成片里不要，还是沿用旧的不再生成。整段重写时 storyboard 每镜都不写 from。',
   '不相邻的镜头放在同一次生成，每镜单独写起始状态。总时长不足模型最短时长时，先带上相邻镜头，再适当加长。',
   '提示词的镜头从 1 连续编号，不用 A、B。先发修改稿和警告，再调 spark_check，参数只在选择框里确认一次。',

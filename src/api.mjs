@@ -282,6 +282,14 @@ export class ApiRuntime {
     const item = { key, args: a, board: shots?.board, at: Date.now(), sessionId, digest: contentOf(a, build, settings), retake: a.retake };
     remember(this.checks, checkId, item, 60);
     const { references, unused, prompt } = publicPlan(build);
+    // The agent chooses the files of a retake. One without a use in the text
+    // was most likely needed by another shot only.
+    check(
+      !a.retake || !unused.length,
+      unused.map((label) => label + '（' + references.find((r) => r.label === label)?.name + '）').join('、') +
+        ' 没有写进提示词。这一镜用得到就用 @ 引用，用不到就从 references 去掉，编号重新排。',
+    );
+    const added = references.filter((_, i) => !a.references?.[i]?.from);
     const waiting = [...this.checks.values()].filter((v) => v !== item && Date.now() - v.at < checkFor).length;
     return {
       status: 'needs_confirmation',
@@ -290,6 +298,10 @@ export class ApiRuntime {
       uploaded: false,
       ...(prompt === a.prompt ? {} : { prompt }),
       ...(unused.length ? { unused } : {}),
+      // Numbers change when files are left out, so show what each one is now.
+      ...(a.retake && references.length
+        ? { materials: references.map((r, i) => r.label + '：' + r.name + (a.references[i]?.from ? '（原' + a.references[i].from + '）' : '')) }
+        : {}),
       question: confirmQuestion({
         name: segmentLabel(a),
         tag,
@@ -298,12 +310,14 @@ export class ApiRuntime {
         create: !session,
         settings,
         sources,
-        uploads: references,
+        // Files of the earlier version are already stored there.
+        uploads: added,
         shots: shots?.lines,
         continuity: a.continuity,
       }),
       next:
         showQuestion +
+        (references.length && !added.length ? '素材全部沿用 SparkAI 里已有的文件，不会再上传。' : '') +
         '同意后用 checkId 和相同的 references 调 spark_prepare。要修改就带新参数重新 spark_check。' +
         (waiting ? '还有 ' + waiting + ' 段在等确认，可合并成一次询问，每段的内容都要列全。' : ''),
     };

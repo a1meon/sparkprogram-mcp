@@ -175,16 +175,34 @@ test('one shot of an old version is made again alone and takes its own place', a
   const before = { paid: site.paid.length, uploads: site.uploads.length };
   await assert.rejects(call('spark_check', { retake, prompt: write(8, 2), references: swapped }), /只能有一个镜头，提示词里有 2 个/);
   await assert.rejects(call('spark_check', { retake, prompt, references: [{ from: '图片9' }] }), /没有素材 图片9/);
+  // The rest of the segment never comes along, with or without its headings.
+  const line = write(8, 4).split('\n').slice(1, 5).map((l) => l.replace(/^镜头\d：/, '')).join('。');
+  for (const [text, reason] of [
+    [prompt + '\n其他镜头保持不变', /其他镜头怎么处理/],
+    ['共4个镜头\n' + prompt, /共4个镜头/],
+    [prompt + '。接着镜头2：她跪下', /镜头2/],
+    ['镜头1：' + line, /只能写这一个镜头/],
+  ])
+    await assert.rejects(call('spark_check', { retake, prompt: text, references: swapped }), reason);
+  await assert.rejects(call('spark_check', { retake, prompt: prompt.replace('在@图片2', ''), references: swapped }), /图片2（沙滩\.png） 没有写进提示词/);
   await assert.rejects(call('spark_check', { retake: { ...retake, shot: 9 }, prompt }), /V8 没有镜头 9/);
   const check = await call('spark_check', { retake, prompt, references: swapped, duration: 5 });
+  assert.deepEqual(check.materials, ['图片1：正确的林夏.png', '图片2：沙滩.png（原图片2）']);
   const { text } = check.question;
   assert.match(text, /单独重拍：V8 镜头 4（成片 04），其他镜头不参与生成/);
   assert.match(text, /离线模型（沿用 V8）/);
   assert.match(text, /16:9（沿用 V8）/);
   assert.doesNotMatch(text, /林夏|回头/);
+  assert.match(text, /同意上传素材并按[\s\S]*1\. 确认同意，上传并生成/);
+  assert.doesNotMatch(check.next, /不会再上传/);
+  // Nothing is uploaded when every file is taken over, so the question must not say so.
+  const same = await call('spark_check', { retake, prompt, references: [{ from: '图片1' }, { from: '图片2' }], duration: 5, replace: true });
+  assert.match(same.question.text, /^是否确认同意按以下参数生成视频[\s\S]*1\. 确认同意，生成/);
+  assert.match(same.next, /素材全部沿用 SparkAI 里已有的文件，不会再上传/);
   assert.deepEqual([site.paid.length, site.uploads.length], [before.paid, before.uploads]);
 
-  const draft = await call('spark_prepare', { checkId: check.checkId, references: swapped });
+  const { checkId } = await call('spark_check', { retake, prompt, references: swapped, duration: 5, replace: true });
+  const draft = await call('spark_prepare', { checkId, references: swapped });
   const made = await call('spark_submit', { ticket: draft.ticket, tag, confirmSpend: true, autoDeliver: false });
   ids[18] = made.id;
   assert.deepEqual(made.retakeOf, retake);

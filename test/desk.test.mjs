@@ -363,7 +363,7 @@ test('whole and shot feedback are independent of ratings, saved by version and s
   const text = content[0].text;
   assert.match(text, /SD-A10000/);
   assert.match(text, /V1/);
-  assert.match(text, /整片.*色调更暖[\s\S]*镜头 01.*改成近景[\s\S]*镜头 02.*让人物先停顿/);
+  assert.match(text, /整段.*色调更暖[\s\S]*镜头 01.*改成近景[\s\S]*镜头 02.*让人物先停顿/);
   assert.doesNotMatch(text, /私人选片备注|https|Signature|任务/);
   assert.equal(n.sendIdeas.disabled, true);
   assert.ok(!requests.some((q) => q.name === 'spark_submit' || q.name === 'spark_cut_edit'));
@@ -1016,7 +1016,7 @@ test('previous unlinked tasks can be chosen and marked, and an old whole-range s
   video = newest();
   video.emit('loadeddata');
   await flush();
-  assert.match(n.feedback.textContent, /覆盖整片/);
+  assert.match(n.feedback.textContent, /覆盖整段/);
   assert.equal(n.numbers.children.length, 3);
   assert.equal(items()[0].end, 6);
   n.numbers.children[0].click();
@@ -1067,9 +1067,9 @@ test('the default whole take has its own decision, note, search result and playb
   n.library.click();
   await flush();
   n.backup.click();
-  n.search.value = '整片';
+  n.search.value = '整段';
   n.search.oninput();
-  assert.match(n.rows.children[0].children[1].title, /整片/);
+  assert.match(n.rows.children[0].children[1].title, /整段/);
   n.rows.children[0].children[1].click();
   assert.equal(video.currentTime, 0);
   assert.equal(video.loop, true);
@@ -1081,9 +1081,9 @@ test('the default whole take has its own decision, note, search result and playb
   await flush();
   n.kept.click();
   n.version.click();
-  assert.match(n.options.children[0].title, /整片采用/);
+  assert.match(n.options.children[0].title, /整段采用/);
   n.version.click();
-  assert.match(n.total.textContent, /1 条整片.*6\.0 秒/);
+  assert.match(n.total.textContent, /1 条整段.*6\.0 秒/);
   n.render.click();
   assert.match(n.summary.textContent, /1 条原片.*2 条标记/);
   n.sequence.click();
@@ -1120,7 +1120,7 @@ test('switching versions and sequencing a whole take with a shot from another ve
   await flush();
   n.library.click();
   await flush();
-  assert.match(n.total.textContent, /1 条整片.*1 镜.*8\.0 秒/);
+  assert.match(n.total.textContent, /1 条整段.*1 镜.*8\.0 秒/);
   n.sequence.click();
   await flush();
   assert.ok(newest().src.includes('/10.mp4'));
@@ -1559,7 +1559,6 @@ test('the first time kept shots are left out only on request, one version per sh
   assert.equal(n.sendIdeas.disabled, true);
   for (const i of [0, 1, 2]) chips()[i].click();
   assert.deepEqual(texts(), ['01 沿用 V1', '02 · V2', '02 沿用 V1']);
-  assert.equal(n.reuseNote.textContent, '这次生成 03');
   assert.equal(n.sendIdeas.disabled, false, 'no opinion is needed');
   n.numbers.children[1].click();
   n.changeText.value = '转身慢一点';
@@ -1567,7 +1566,6 @@ test('the first time kept shots are left out only on request, one version per sh
   assert.deepEqual(on(), ['01 沿用 V1']);
   assert.ok(chips()[1].disabled && chips()[2].disabled);
   assert.equal(chips()[1].textContent, '02 按意见重出');
-  assert.equal(n.reuseNote.textContent, '这次生成 02、03');
   n.sendIdeas.click();
   await flush();
   const text = sentText(messages);
@@ -1590,7 +1588,7 @@ test('after a partial revision kept shots stay out by themselves, and any of the
   n.suggest.click();
   const { chips, on } = reuse(n);
   assert.deepEqual(on(), ['01 沿用 V1', '02 沿用 V2'], 'nothing has to be chosen again');
-  assert.equal(n.reuseNote.textContent, '这次生成 03、04');
+  assert.equal(n.reuseNote, undefined, 'the chips say it all');
 
   // An opinion names both numbers, so nobody corrects shot 2 of the prompt.
   n.numbers.children[1].click();
@@ -1655,7 +1653,7 @@ test('nothing is sent when every shot is already kept', async () => {
   const { n } = fixture(true, { ...boarded, initial });
   await flush();
   n.suggest.click();
-  assert.match(n.reuseNote.textContent, /全部沿用/);
+  assert.equal(n.sendLabel.textContent, '全部沿用，不需要生成');
   assert.equal(n.sendIdeas.disabled, true);
 });
 test('the preview follows the storyboard, and a partial take shows its original shot numbers', async () => {
@@ -1723,6 +1721,13 @@ test('one shot of an old version is handed over with its own source, pictures an
   assert.deepEqual([n.retakeTitle.textContent, n.retakeState.textContent], ['修改 V1 镜头 02', '成片 02']);
   assert.match(n.retakeLength.textContent, /原镜头 2\.0 秒，多出的留作剪辑余量/);
 
+  // The agent judges the pictures. Only someone who wants to choose opens the list.
+  assert.deepEqual([n.retakeAuto.textContent, n.retakeChoice.hidden], ['素材和衔接画面由智能体判断', true]);
+  n.retakeText.value = '走得慢一点';
+  n.retakeText.oninput();
+  assert.equal(n.sendRetake.disabled, false, 'text alone is enough');
+  n.retakeOwn.click();
+  assert.equal(n.retakeChoice.hidden, false);
   const tiles = () => n.retakeMedia.children.map(({ children: [main, label, swap] }) => ({ main, label: label.textContent, swap }));
   assert.deepEqual(tiles().map((t) => t.label), ['图片1', '图片2', '音频1', '添加']);
   tiles()[0].swap.click(); // another picture for the same person
@@ -1742,20 +1747,23 @@ test('one shot of an old version is handed over with its own source, pictures an
   await flush();
   const text = sentText(messages);
   for (const part of [
-    '只单独重拍一个镜头',
+    '只生成这 1 个镜头',
+    '最终提示词只写这一个镜头，编号镜头1。不要输出整段提示词',
     A + ' · V1 镜头 2（成片 02）',
     '任务 ID：10，这一镜在 2.00–4.00 秒',
     '修改要求：只换成正确的林夏',
     '图片1 换成 /fake/new.png，仍对应原来 @图片1 的对象',
     '去掉 图片2',
     '新增 /fake/new.png',
-    '音频1 沿用',
+    '其余素材由你根据修改要求和实际画面判断',
     '时长：15 秒',
-    '衔接参考图：成片上一镜的末帧（V1 镜头 1）',
+    '我指定的衔接参考图：成片上一镜的末帧（V1 镜头 1）',
     'spark_shot',
     'spark_watch',
   ])
     assert.ok(text.includes(part), part + '\n' + text);
+  assert.doesNotMatch(text, /其他镜头不动|音频1/);
+  assert.equal(n.retakeAuto.textContent, '已指定 换图片1、不用图片2、新增 1 个、上一镜尾帧，其余由智能体判断');
   assert.deepEqual([n.retakeLabel.textContent, n.sendRetake.disabled], ['已提交到对话', true]);
   assert.ok(requests.every((q) => q.name.startsWith('spark_cut_')));
 
@@ -1802,6 +1810,49 @@ test('a retake is a candidate until it is kept, then takes the place of the old 
   undo.click();
   await flush();
   assert.deepEqual(film(), ['10:1', '10:2', '11:3']);
+});
+test('a version that was kept whole offers each of its shots, also when a single one is kept as well', async () => {
+  const whole = { ...clip('11', 1), shot: 'whole', start: 0, end: 6 };
+  const { n, messages } = fixture(true, { ...boarded, start: takes[1], initial: [clip('10', 1), whole] });
+  await flush();
+  n.suggest.click();
+  const { chips, texts, on } = reuse(n);
+  assert.deepEqual(on(), ['01 沿用 V1', '02 沿用 V2', '03 沿用 V2', '04 沿用 V2']);
+  chips()[2].click();
+  assert.deepEqual(texts(), ['01 沿用 V1', '02 沿用 V2', '03 重新生成', '04 沿用 V2']);
+  n.sendIdeas.click();
+  await flush();
+  assert.match(sentText(messages), /镜头 02 用 V2（该版第 1 镜）、镜头 04 用 V2（该版第 3 镜）/);
+  // The same shot kept on its own and in a whole film is offered once per version.
+  const both = fixture(true, { ...boarded, start: takes[1], initial: [clip('10', 2), whole, clip('11', 1)] });
+  await flush();
+  both.n.suggest.click();
+  assert.deepEqual(reuse(both.n).texts().filter((t) => t.startsWith('02')), ['02 沿用 V2', '02 · V1']);
+});
+test('looking at other versions always leaves one way back to the shot', async () => {
+  const versions = [...boarded.versions, { ...takes[1], taskId: '12', paragraphId: 'SD-C30000', version: 3, slots: [2], numbers: [2], origin: { taskId: '10', shot: 2 } }];
+  const { n, newest, requests } = fixture(true, { ...boarded, versions, start: { ...takes[1], taskId: '12', paragraphId: 'SD-C30000' }, initial: [clip('10', 1), clip('11', 3)] });
+  await flush();
+  assert.equal(n.homeward.hidden, true);
+  n.context.click();
+  await flush();
+  assert.deepEqual([n.homeward.hidden, n.versus.hidden, n.context.hidden], [false, true, true]);
+  assert.match(n.homeward.title, /回到 V3 · 02/);
+  assert.ok(requests.some((q) => q.name === 'spark_cut_play' && q.a.taskId === '10'), 'the shot before it, from another version');
+  n.homeward.click();
+  await flush();
+  assert.equal(n.vLabel.textContent, 'V3');
+  assert.deepEqual([n.homeward.hidden, n.versus.hidden], [true, false]);
+  // The same after comparing, but not once another version is picked by hand.
+  n.versus.click();
+  await flush();
+  newest().emit('loadeddata');
+  await flush();
+  assert.deepEqual([n.vLabel.textContent, n.homeward.hidden, n.versus.hidden], ['V1', false, true]);
+  n.version.click();
+  n.options.children.find((b) => b.value === '11').click();
+  await flush();
+  assert.equal(n.homeward.hidden, true);
 });
 test('a film that was kept whole is split into its shots, and rows move by button', async () => {
   const versions = [{ ...boarded.versions[0], ends: [2, 4, 6] }, boarded.versions[1]];

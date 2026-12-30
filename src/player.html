@@ -242,16 +242,24 @@
         flex: 1;
         gap: 2px;
       }
-      /* Many shots wrap instead of scrolling sideways. */
+      /* Always one row. Arrows turn to the shots that do not fit, and nothing
+         here can be dragged or swiped sideways. */
       #numbers {
-        flex-wrap: wrap;
-        max-height: 106px;
-        overflow: hidden auto;
-        overscroll-behavior: contain;
-        scrollbar-width: none;
+        position: relative;
+        overflow: hidden;
       }
-      #numbers::-webkit-scrollbar {
-        display: none;
+      #numbers[data-more~='on'] {
+        mask-image: linear-gradient(to left, transparent, #000 12px);
+      }
+      #numbers[data-more~='back'] {
+        mask-image: linear-gradient(to right, transparent, #000 12px);
+      }
+      #numbers[data-more='back on'] {
+        mask-image: linear-gradient(to right, transparent, #000 12px calc(100% - 12px), transparent);
+      }
+      #shots > button,
+      #numbers > button {
+        flex: none;
       }
       #hint {
         font-size: 10px;
@@ -796,9 +804,20 @@
       #deck #shots #whole {
         padding: 0 8px;
       }
+      #deck #shots #numbers[data-many] {
+        gap: 0;
+      }
+      #deck #shots #numbers[data-many] button {
+        min-width: 24px;
+        padding: 0 3px;
+      }
+      #deck #shots .turn {
+        padding: 0;
+        width: 18px;
+        min-width: 18px;
+      }
       #deck #shots #split,
       #deck #shots #remake,
-      #deck #shots #context,
       #deck #shots #merge {
         padding: 0;
         width: 25px;
@@ -809,19 +828,35 @@
         height: 15px;
       }
       #deck #shots #remake svg,
-      #deck #shots #context svg,
-      #deck #shots #versus svg,
+      #deck #views svg,
       #deck #shots #split svg {
         width: 18px;
         height: 18px;
       }
-      #deck #shots #versus {
-        gap: 3px;
-        padding: 0 5px;
+      #deck #views {
+        flex: none;
+        display: flex;
+        align-items: center;
+        gap: 2px;
       }
-      #deck #shots #versus .label {
+      #deck #views button {
+        gap: 4px;
+        padding: 0 5px;
+        min-height: 28px;
+        border-radius: 7px;
+        color: var(--muted);
+      }
+      #deck #views button:hover:enabled {
+        color: var(--ink);
+      }
+      #deck #views .label {
         font-size: 11px;
+        white-space: nowrap;
         font-variant-numeric: tabular-nums;
+      }
+      #deck #views #homeward {
+        color: var(--ink);
+        background: color-mix(in srgb, var(--ink) 9%, transparent);
       }
       #deck #shots #remake[aria-expanded='true'] {
         background: var(--ink);
@@ -844,6 +879,22 @@
         display: flex;
         flex-wrap: wrap;
         gap: 7px 6px;
+      }
+      #deck #retakeAuto {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        color: var(--muted);
+      }
+      #deck #retake #retakeOwn {
+        flex: none;
+      }
+      #deck #retakeChoice:not([hidden]) {
+        flex: none;
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
       }
       #deck #retakeMedia[hidden] {
         display: none;
@@ -1197,8 +1248,10 @@
         min-height: 30px;
         padding: 0 9px;
       }
+      /* All kept shots are in view while there is room for them. */
       #deck #reuse {
-        flex: none;
+        flex: 0 1 auto;
+        min-height: 64px;
         display: flex;
         flex-direction: column;
         gap: 5px;
@@ -1215,10 +1268,6 @@
         justify-content: space-between;
         gap: 2px 8px;
       }
-      #deck #reuseNote {
-        flex: 1;
-        color: var(--muted);
-      }
       #deck #reuseAll {
         min-height: 0;
         padding: 0 2px;
@@ -1232,9 +1281,13 @@
         display: flex;
         flex-wrap: wrap;
         gap: 4px;
-        max-height: 58px;
+        min-height: 0;
         overflow: hidden auto;
+        overscroll-behavior: contain;
         scrollbar-width: thin;
+      }
+      #deck #reuseShots[data-more] {
+        mask-image: linear-gradient(to top, transparent, #000 22px);
       }
       #deck :is(#ideas, #retake) .chip {
         min-height: 26px;
@@ -1810,6 +1863,10 @@
           --tray-height: 218px;
           --stage-height: 334px;
         }
+        body:has(#deck:not([data-fullscreen]) #tray:not([hidden]) #ideas:not([hidden]) #reuse[data-many]:not([hidden])) {
+          --tray-height: 326px;
+          --stage-height: 442px;
+        }
       }
       @media (max-width: 599px) {
         body:has(#deck[data-panel='retake']:not([data-fullscreen])) {
@@ -1857,6 +1914,9 @@
         #deck #spec {
           gap: 5px;
           margin-inline: 0;
+        }
+        #deck .transport:has(#views > :not([hidden])) #spec > * {
+          display: none;
         }
         #deck .edit {
           gap: 3px;
@@ -2049,7 +2109,7 @@
               <button id="cutNew" type="button" hidden></button>
             </div>
             <div class="ruler">
-              <input id="cutDrag" type="range" step="0.001" aria-label="整片进度，拖动调整当前切点" />
+              <input id="cutDrag" type="range" step="0.001" aria-label="整段进度，拖动调整当前切点" />
               <div id="cutMarkers" class="ticks" role="group" aria-label="选择切点"></div>
             </div>
             <input id="cutTime" type="number" step="0.001" aria-label="切点秒数，精确到毫秒" />
@@ -2079,6 +2139,11 @@
             <button id="toggle" aria-label="播放"></button>
             <button id="sound" aria-label="取消静音"></button>
             <input id="volume" type="range" aria-label="音量" min="0" max="1" step="0.01" value="1" />
+            <div id="views" role="group" aria-label="对比和连看">
+              <button id="homeward" type="button" hidden></button>
+              <button id="versus" type="button" hidden></button>
+              <button id="context" type="button" hidden></button>
+            </div>
             <span id="spec"><span id="modelName"></span><span id="resolution"></span></span>
             <button id="segments" aria-controls="segmentPanel" aria-expanded="false" hidden></button>
             <button id="speed" title="切换播放速度" aria-label="切换播放速度">1×</button>
@@ -2127,8 +2192,10 @@
             <div id="options" role="group" aria-label="选择视频版本"></div>
           </div>
           <div id="shots" role="group" aria-label="镜头播放范围" hidden>
-            <button id="whole" type="button" title="从头播放整片">整片</button>
+            <button id="whole" type="button" title="从头播放整段">整段</button>
+            <button id="numbersBack" type="button" class="turn" title="前面的镜头" aria-label="前面的镜头" hidden></button>
             <div id="numbers" role="group" aria-label="选择单个镜头"></div>
+            <button id="numbersOn" type="button" class="turn" title="后面的镜头" aria-label="后面的镜头" hidden></button>
             <span id="hint" role="status"></span>
             <button id="split" type="button" aria-controls="trim" aria-label="调整切点"></button>
             <button id="remake" type="button" aria-controls="retake" aria-expanded="false" disabled></button>
@@ -2145,8 +2212,6 @@
                 <path d="M2 10h6m-3-3 3 3-3 3m13-3h-6m3-3-3 3 3 3" />
               </svg>
             </button>
-            <button id="versus" type="button" hidden></button>
-            <button id="context" type="button" hidden></button>
           </div>
 
           <div id="ratings" class="line">
@@ -2201,7 +2266,7 @@
           <button id="copyIdeas" hidden>复制意见</button>
           <div id="reuse" role="group" aria-label="已采用的镜头，沿用或重新生成" hidden>
             <div class="reuseHead">
-              <span>已采用的镜头</span><span id="reuseNote" role="status"></span><button id="reuseAll" hidden></button>
+              <span>已采用的镜头</span><button id="reuseAll" hidden></button>
             </div>
             <div id="reuseShots"></div>
           </div>
@@ -2226,14 +2291,20 @@
             aria-label="这一镜的修改要求"
           ></textarea>
           <textarea id="retakeCopy" aria-label="待发送的修改要求" readonly hidden></textarea>
-          <div id="retakeMedia" role="group" aria-label="参考素材" hidden></div>
           <div class="retakeLine">
-            <span class="retakeHead">衔接参考</span>
-            <div id="retakeFrames" role="group" aria-label="衔接参考图"></div>
+            <span id="retakeAuto" role="status"></span>
+            <button id="retakeOwn" class="chip" aria-controls="retakeChoice" aria-expanded="false" hidden>自己指定</button>
+          </div>
+          <div id="retakeChoice" hidden>
+            <div id="retakeMedia" role="group" aria-label="参考素材" hidden></div>
+            <div class="retakeLine">
+              <span class="retakeHead">衔接参考</span>
+              <div id="retakeFrames" role="group" aria-label="衔接参考图"></div>
+            </div>
           </div>
           <label class="retakeLine">
             <span class="retakeHead">生成时长</span>
-            <input id="retakeSeconds" type="number" step="1" aria-label="生成秒数" disabled />
+            <input id="retakeSeconds" type="number" step="1" placeholder="自动" aria-label="生成秒数" disabled />
             <span id="retakeLength" class="muted"></span>
           </label>
           <button id="sendRetake" class="primary" disabled>
@@ -2257,7 +2328,7 @@
           <input
             id="search"
             type="search"
-            aria-label="查找已标记的整片或镜头"
+            aria-label="查找已标记的整段或镜头"
             placeholder="名称、段落 ID 或镜头"
             autocomplete="off"
             maxlength="120"
@@ -2281,7 +2352,7 @@
           <div id="exportScope" role="group" aria-label="选择导出范围">
             <button id="scopeKeep">仅采用</button>
             <button id="scopeUsable">采用和备选</button>
-            <button id="scopeAll" title="包括标为不用的整片和镜头">全部标记</button>
+            <button id="scopeAll" title="包括标为不用的整段和镜头">全部标记</button>
           </div>
           <div class="manifest">
             <div id="summary" role="status"></div>

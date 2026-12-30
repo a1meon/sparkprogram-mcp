@@ -303,7 +303,7 @@ export function toolResponse(input, options) {
   )
     result.next =
       (result.next ?? '') +
-      '智能体现在调用 spark_watch，taskId 传本次 id，读取整片连续画面和声音，按 review.nextPage 读到片尾。不要等用户操作、展开侧栏或重复打开播放器。';
+      '智能体现在调用 spark_watch，taskId 传本次 id，读取整段连续画面和声音，按 review.nextPage 读到片尾。不要等用户操作、展开侧栏或重复打开播放器。';
   if (result.spend && !options?.watchState)
     result.next =
       (result.next ?? '') +

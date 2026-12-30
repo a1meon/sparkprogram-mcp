@@ -16,7 +16,7 @@ const base = {
   end: 6,
   decision: 'keep',
   shot: 'whole',
-  note: '整片',
+  note: '整段',
 };
 const marks = [
   { ...base, shot: 1, start: 0.185, end: 2.548, note: '=SUM(2,3)' },
@@ -74,7 +74,7 @@ test('one complete source per version, relative index entries for each mark, no 
     ['2', 'SD-A00001', 'canvas'],
   ]);
   assert.deepEqual(reads, [url('1'), url('2')]);
-  const names = ['示例8-5-1-1-整片.mp4', '示例8-5-1-2-整片.mp4'];
+  const names = ['示例8-5-1-1-整段.mp4', '示例8-5-1-2-整段.mp4'];
   assert.deepEqual((await readdir(path)).sort(), [...names, '选片索引.json', '选片索引.csv'].sort());
   for (const file of names) assert.deepEqual(await readFile(join(path, file)), bytes);
   const json = await readFile(join(path, '选片索引.json'), 'utf8');
@@ -83,7 +83,7 @@ test('one complete source per version, relative index entries for each mark, no 
   const rows = JSON.parse(json).clips;
   assert.deepEqual(
     rows.map((v) => v.name),
-    ['示例8-5-1-1-01', '示例8-5-1-2-03', '示例8-5-1-1-整片', '示例8-5-1-2-02'],
+    ['示例8-5-1-1-01', '示例8-5-1-2-03', '示例8-5-1-1-整段', '示例8-5-1-2-02'],
   );
   assert.deepEqual(
     rows.map((v) => v.file),

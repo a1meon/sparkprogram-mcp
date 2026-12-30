@@ -36,7 +36,7 @@ const mark = z
     decision: z.enum(['keep', 'maybe', 'drop']),
     note: z.string().trim().max(120).default(''),
   })
-  .refine((v) => v.shot !== 'whole' || v.start === 0, '整片必须从 0 秒开始。')
+  .refine((v) => v.shot !== 'whole' || v.start === 0, '整段必须从 0 秒开始。')
   .refine((v) => v.end - v.start >= 0.04, '结束时间必须晚于开始时间。');
 const uniqueMarks = z
   .array(mark)
@@ -178,13 +178,22 @@ const originFile = (store, session, id) =>
 export const saveOrigin = (store, session, taskId, origin) =>
   writePrivate(originFile(store, session, taskId), originSchema.parse(origin));
 // The boards are a separate record. Without them every take keeps its own numbers.
-async function readBoards(store, session, takes) {
+async function readBoards(store, session, takes, items = []) {
+  // The prompt did not tell how many shots there are. The film itself may.
+  await Promise.all(
+    takes.map(async (take) => {
+      if (take.shotCount) return;
+      const known = await readPrivate(timelineFile(store, session, take.taskId), timelineSchema).catch(() => null);
+      if (known?.shotStarts?.length) take.shotCount = known.shotStarts.length;
+    }),
+  );
   const load = (file, schema) =>
     Promise.all(takes.map((t) => readPrivate(file(store, session, t.taskId), schema).catch(() => undefined)));
   const [files, origins] = await Promise.all([load(boardFile, boardSchema), load(originFile, originSchema)]);
   for (const [i, origin] of origins.entries())
     if (origin && takes.some((t) => t.taskId === origin.taskId)) takes[i].origin = origin;
-  return boards(takes, new Map(takes.flatMap((t, i) => (files[i] ? [[t.taskId, files[i]]] : []))));
+  const whole = new Set(items.filter((v) => v.shot === 'whole' && v.decision === 'keep').map((v) => v.taskId));
+  return boards(takes, new Map(takes.flatMap((t, i) => (files[i] ? [[t.taskId, files[i]]] : []))), whole);
 }
 
 const cellId = z.number().int().min(1).max(1000000);
@@ -208,7 +217,7 @@ export const filmAct = z.discriminatedUnion('do', [
 // The film of a segment in one record of its own. Older versions of this
 // program neither read nor change it.
 async function filmOf(store, session, { takes, scope }, items) {
-  const mapped = await readBoards(store, session, takes);
+  const mapped = await readBoards(store, session, takes, items);
   const kept = new Set(items.filter((v) => v.shot === 'whole' && v.decision === 'keep').map((v) => v.taskId));
   await Promise.all(
     takes.map(async (take, i) => {
@@ -259,7 +268,7 @@ async function filmOf(store, session, { takes, scope }, items) {
 // A film record that cannot be read must not stop the marks from working.
 const filmOrNone = (store, session, group, items) =>
   filmOf(store, session, group, items).catch(async () => {
-    const mapped = await readBoards(store, session, group.takes);
+    const mapped = await readBoards(store, session, group.takes, items);
     return { mapped, broken: true, arrange: (items, act, from) => arrangeFilm(from, items, group.takes, act), describe: () => ({ numbers: [] }), save: async () => {} };
   });
 // What is kept of a segment, for the conversation and for the next revision.
@@ -626,7 +635,7 @@ export async function cutAction(
   const film = await filmOrNone(store, api.session, group, visible);
   const state = film.arrange(visible);
   const marks = filmMarks(state, visible, a.selection);
-  check(marks.length > 0, '请先采用整片或镜头。');
+  check(marks.length > 0, '请先采用整段或镜头。');
   const { numbers } = film.describe(state);
   for (const [i, { taskId }] of takes.entries()) {
     const take = catalog.find((t) => t.taskId === taskId);

@@ -8,7 +8,7 @@ export function mountOpinions(get, create, request, send, info, report) {
   let active,
     shot = 'whole';
   const pad = (n) => String(n).padStart(2, '0');
-  const label = (id) => (id === 'whole' ? '整片' : '镜头 ' + pad(info().numberOf(id)));
+  const label = (id) => (id === 'whole' ? '整段' : '镜头 ' + pad(info().numberOf(id)));
   const chips = new Map();
   // Kept shots need not be made again. A shot with a new opinion always is. d.reuse
   // holds what the user changed here: a version, or 0 to make the shot again.
@@ -28,6 +28,13 @@ export function mountOpinions(get, create, request, send, info, report) {
       again: state.filter((c) => !c.use && !c.locked && c.kept.length && (d.reuse.get(c.slot) === 0 || partial)),
     };
   }
+  // Fade the last row while there are more shots below it.
+  function more() {
+    const box = get('reuseShots');
+    if (box.scrollHeight - box.clientHeight - box.scrollTop > 4) box.dataset.more = '';
+    else delete box.dataset.more;
+  }
+  get('reuseShots').addEventListener('scroll', more);
   function drawReuse(d) {
     const { state, chosen, rest, again } = d ? reuse(d) : { state: [], chosen: [], rest: [], again: [] };
     const kept = state.filter((c) => c.kept.length);
@@ -61,17 +68,15 @@ export function mountOpinions(get, create, request, send, info, report) {
     );
     const box = get('reuseShots');
     if (box.children.length !== nodes.length || nodes.some((n, i) => n !== box.children[i])) box.replaceChildren(...nodes);
+    if (nodes.length > 8) get('reuse').dataset.many = '';
+    else delete get('reuse').dataset.many;
+    more();
     const all = get('reuseAll');
     const free = kept.filter((c) => !c.locked);
     all.hidden = free.length < 2;
     all.disabled = !!d?.sending;
     all.textContent = chosen.length ? '全部重出' : '全部沿用';
     all.onclick = () => choose(free.map((c) => [c.slot, chosen.length ? 0 : c.kept[0].version]));
-    get('reuseNote').textContent = !chosen.length
-      ? ''
-      : rest.length
-        ? '这次生成 ' + rest.map((c) => pad(c.n)).join('、')
-        : '全部沿用，点一下要重出的镜头';
     return { chosen, rest, again };
   }
   function entries(draft) {
@@ -133,7 +138,7 @@ export function mountOpinions(get, create, request, send, info, report) {
     input.disabled = !d || !!d.sending;
     if (get('ideas').hidden) return;
     get('ideaTitle').textContent = label(shot) + ' · 修改意见';
-    input.placeholder = shot === 'whole' ? '写下整片的调整方向…' : '希望这个镜头怎么改？';
+    input.placeholder = shot === 'whole' ? '写下整段的调整方向…' : '希望这个镜头怎么改？';
     get('draftState').textContent = !d
       ? '读取中'
       : d.failed
@@ -150,7 +155,9 @@ export function mountOpinions(get, create, request, send, info, report) {
       ? '正在提交…'
       : sent
         ? '已提交到对话'
-        : '提交到对话' + (rows.length ? ' · ' + rows.length : '');
+        : chosen.length && !rest.length
+          ? '全部沿用，不需要生成'
+          : '提交到对话' + (rows.length ? ' · ' + rows.length : '');
     const list = get('ideaRows');
     const top = list.scrollTop;
     list.replaceChildren(
@@ -248,7 +255,7 @@ export function mountOpinions(get, create, request, send, info, report) {
               : []),
             '需要重新生成：镜头 ' + rest.map(source).join('、'),
             '先用 spark_paragraph 读取本段 storyboard 的规则。请先看相邻镜头的实际画面，判断站位、动作、情绪、道具、服装和光线能不能接上。接不上就补写分镜和人物状态并提醒我。缺了会接错的镜头请强烈建议保留，由我决定。' +
-              (rows.some((v) => v.shot === 'whole') ? '整片意见如果会让沿用的镜头不一致，也请提醒我。' : ''),
+              (rows.some((v) => v.shot === 'whole') ? '整段意见如果会让沿用的镜头不一致，也请提醒我。' : ''),
             '提示词的镜头从 1 连续编号，修改稿里标明原镜头号。先发修改稿和衔接提醒，再调 spark_check，我只在弹出的选择框里确认一次。',
           ]
         : []),

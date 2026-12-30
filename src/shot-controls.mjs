@@ -4,7 +4,7 @@ import { cutFinder, frameDistance } from './exact.mjs';
 // These helpers are shared by the player and the local selection index.
 export function clipLabel({ segmentName, paragraphId, version, shot, numbers }) {
   const prefix = segmentName || paragraphId || '未命名片段';
-  return prefix + '-' + (version ?? 1) + '-' + (shot === 'whole' ? '整片' : String(numbers?.[shot - 1] ?? shot).padStart(2, '0'));
+  return prefix + '-' + (version ?? 1) + '-' + (shot === 'whole' ? '整段' : String(numbers?.[shot - 1] ?? shot).padStart(2, '0'));
 }
 
 // Only continuous playback skips individual shots already covered by the whole take.
@@ -55,6 +55,8 @@ export function mountShots(video, root) {
     list = get('#numbers'),
     split = get('#split'),
     merge = get('#merge'),
+    back = get('#numbersBack'),
+    on = get('#numbersOn'),
     hint = get('#hint');
   let starts = [],
     wanted = 0,
@@ -86,6 +88,42 @@ export function mountShots(video, root) {
   const range = () =>
     saved ?? (selected === null ? null : { shot: starts.indexOf(selected) + 1, start: selected, end: end() });
   const enabled = (i) => active && i < starts.length && (i + 1 < starts.length || complete);
+  // The numbers stay in one row. Arrows appear only while some do not fit.
+  function fit(show) {
+    if (!back || !on) return;
+    const arrows = back.hidden ? 0 : back.offsetWidth + on.offsetWidth + 4;
+    const over = list.scrollWidth > list.clientWidth + arrows + 1;
+    back.hidden = on.hidden = !over;
+    if (!over) {
+      list.scrollLeft = 0;
+      delete list.dataset.more;
+      return;
+    }
+    if (show) {
+      const left = show.offsetLeft - 14,
+        right = show.offsetLeft + show.offsetWidth + 14 - list.clientWidth;
+      if (list.scrollLeft > left) list.scrollLeft = left;
+      else if (list.scrollLeft < right) list.scrollLeft = right;
+    }
+    back.disabled = list.scrollLeft < 1;
+    on.disabled = list.scrollLeft > list.scrollWidth - list.clientWidth - 1;
+    list.dataset.more = [!back.disabled && 'back', !on.disabled && 'on'].filter(Boolean).join(' ');
+  }
+  function turn(way) {
+    list.scrollLeft += way * Math.max(24, list.clientWidth - 40);
+    fit();
+  }
+  if (back && on) {
+    for (const [button, way] of [[back, -1], [on, 1]])
+      button.onclick = (e) => {
+        // Looking for a number does not stop what is playing.
+        e?.stopPropagation?.();
+        turn(way);
+      };
+    list.addEventListener?.('scroll', () => fit());
+    if (typeof ResizeObserver === 'function') new ResizeObserver(() => fit(shown)).observe(list);
+  }
+  let shown;
   function refresh() {
     if (marks) marks.hidden = starts.length < 2;
     whole.disabled = !active;
@@ -106,6 +144,10 @@ export function mountShots(video, root) {
     split.title = starts.length > 1 ? '逐帧调整切点' : '手动添加切点';
     split.setAttribute('aria-label', split.title);
     onChange(range());
+    // Follow the selection, but leave the row alone while the user turns it.
+    const now = Array.from(list.children).find((b) => b.getAttribute?.('aria-pressed') === 'true');
+    fit(now === shown ? undefined : now);
+    shown = now;
   }
   function render() {
     if (marks)
@@ -129,6 +171,8 @@ export function mountShots(video, root) {
           return button;
         }),
       );
+      if (n > 7) list.dataset.many = '';
+      else delete list.dataset.many;
     }
     refresh();
   }

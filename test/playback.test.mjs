@@ -113,6 +113,7 @@ async function playerFixture(hostCapabilities = {}, autoInit = true) {
     '#hint': btn(),
     '#numbers': {
       children: [],
+      dataset: {},
       replaceChildren(...nodes) {
         this.children = nodes;
       },

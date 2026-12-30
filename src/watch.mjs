@@ -230,7 +230,7 @@ export async function watch(
   if (saved && JSON.stringify(saved) !== JSON.stringify(sheet.shots))
     result.warning = '切点已更新，以 shotStarts 和画面秒数为准，忽略图中旧镜号。';
   if (a.shot && a.shot > shots.length && a.start === undefined && a.end === undefined)
-    result.warning = '没有该镜头的时间，已查看整片。';
+    result.warning = '没有该镜头的时间，已查看整段。';
   if (cache) result.cached = sheet.cached;
   return {
     ...result,

@@ -455,7 +455,7 @@ test('confirmed local export hydrates names and source URLs, isolates the segmen
   const json = await readFile(join(output.path, '选片索引.json'), 'utf8');
   assert.deepEqual(
     JSON.parse(json).clips.map((v) => v.name),
-    ['示例8-5-1-2-02', '示例8-5-1-2-整片'],
+    ['示例8-5-1-2-02', '示例8-5-1-2-整段'],
   );
   assert.doesNotMatch(json, /mock-secret|Signature|SD-C10000/);
   await call('spark_cut_name', { taskId: '13', key: view.timelineKey, segmentName: '示例9-2-3' });

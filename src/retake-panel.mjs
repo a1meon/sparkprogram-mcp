@@ -31,7 +31,7 @@ export function mountRetake({ get, create, icon, request, send, report, pick, ar
     const shown = m.file?.name ?? m.name;
     main.title = [
       name + ' · ' + shown,
-      m.unavailable && !m.file ? '现在读取不到，请换一个' : m.off ? '已移除，点一下恢复沿用' : m.label ? '沿用中，点一下移除' : '点一下移除',
+      m.off ? '已指定不用，点一下交回智能体判断' : m.unavailable && !m.file ? '现在读取不到，可以换一个' : m.file ? '已指定，点一下移除' : '由智能体判断，点一下指定不用',
     ].join('\n');
     main.setAttribute('aria-label', main.title);
     main.setAttribute('aria-pressed', String(!m.off));
@@ -83,6 +83,15 @@ export function mountRetake({ get, create, icon, request, send, report, pick, ar
     get('retakeCopy').value = text;
     get('retakeCopy').hidden = !text;
   }
+  // Only what the user decided. Everything else is up to the agent.
+  function chosen(d) {
+    return [
+      ...d.media.filter((m) => m.label && m.file && !m.off).map((m) => '换' + m.label),
+      ...d.media.filter((m) => m.off).map((m) => '不用' + m.label),
+      ...(d.media.some((m) => !m.label) ? ['新增 ' + d.media.filter((m) => !m.label).length + ' 个'] : []),
+      ...frames(d).filter((f) => d.frames.has(f.id)).map((f) => f.name),
+    ];
+  }
   function touched(d) {
     return !!(d.text.trim() || d.media.some((m) => m.off || m.file) || d.frames.size || d.seconds);
   }
@@ -96,6 +105,17 @@ export function mountRetake({ get, create, icon, request, send, report, pick, ar
     get('retakeState').textContent = d.about ? (own.position ? '成片 ' + pad(own.position) : '') : d.failed ? '素材没读到' : '正在读取';
     if (input.value !== d.text) input.value = d.text;
     input.disabled = !!d.sending;
+    const mine = chosen(d);
+    get('retakeAuto').textContent = mine.length
+      ? '已指定 ' + mine.join('、') + (canvas ? '' : '，其余由智能体判断')
+      : canvas
+        ? '素材沿用画布节点，衔接画面由智能体判断'
+        : '素材和衔接画面由智能体判断';
+    get('retakeAuto').title = get('retakeAuto').textContent;
+    get('retakeOwn').hidden = !d.about;
+    get('retakeOwn').textContent = d.open ? '收起' : '自己指定';
+    get('retakeOwn').setAttribute('aria-expanded', String(!!d.open));
+    get('retakeChoice').hidden = !d.about || !d.open;
     const add = create('button', null, 'thumb');
     icon(add, 'plus', '添加本机素材');
     add.disabled = !!d.sending || d.picking || !!canvas;
@@ -112,7 +132,7 @@ export function mountRetake({ get, create, icon, request, send, report, pick, ar
         const chip = create('button', f.name, 'chip');
         const on = d.frames.has(f.id);
         chip.setAttribute('aria-pressed', String(on));
-        chip.title = on ? '会作为衔接参考图，上传前仍会先核对' : '用作衔接参考图。人物或服装有错的画面不要选';
+        chip.title = on ? '已指定作为衔接参考图，上传前仍会先核对' : '指定用作衔接参考图。人物或服装有错的画面不要选';
         chip.disabled = !!d.sending;
         chip.onclick = () => {
           if (on) d.frames.delete(f.id);
@@ -137,22 +157,24 @@ export function mountRetake({ get, create, icon, request, send, report, pick, ar
   function message(d) {
     const own = describe(d.clip);
     const { taskId, shot, start, end } = d.clip;
-    const kept = d.media.filter((m) => m.label && !m.off && !m.file).map((m) => m.label);
     const media = [
       ...d.media.filter((m) => m.label && m.file && !m.off).map((m) => m.label + ' 换成 ' + m.file.path + '，仍对应原来 @' + m.label + ' 的对象'),
       ...d.media.filter((m) => m.off).map((m) => '去掉 ' + m.label),
       ...d.media.filter((m) => !m.label).map((m) => '新增 ' + m.file.path),
-      ...(kept.length ? [kept.join('、') + ' 沿用'] : []),
     ];
     const wanted = frames(d).filter((f) => d.frames.has(f.id));
     return [
-      '请只单独重拍一个镜头，其他镜头不动。',
+      '请单独重拍一个镜头，这次只生成这 1 个镜头。',
       '来源：' + [own.segmentName, own.paragraphId, 'V' + (own.version ?? 1) + ' 镜头 ' + shot].filter(Boolean).join(' · ') + (own.position ? '（成片 ' + pad(own.position) + '）' : ''),
       '任务 ID：' + taskId + (end > start ? '，这一镜在 ' + start.toFixed(2) + '–' + end.toFixed(2) + ' 秒' : ''),
-      '修改要求：' + (d.text.trim() || '提示词内容不变，只按下面的素材或参数调整'),
-      ...(media.length ? ['素材：' + media.join('；')] : []),
+      '修改要求：' + (d.text.trim() || '这一镜的内容不变，只按下面的素材或参数调整'),
+      ...(media.length ? ['我指定的素材：' + media.join('；')] : []),
       ...(d.seconds ? ['时长：' + d.seconds + ' 秒'] : []),
-      ...(wanted.length ? ['衔接参考图：' + wanted.map((f) => f.text).join('、')] : []),
+      ...(wanted.length ? ['我指定的衔接参考图：' + wanted.map((f) => f.text).join('、')] : []),
+      ...(d.about?.canvas
+        ? []
+        : [(media.length || wanted.length ? '其余素材' : '素材') + '由你根据修改要求和实际画面判断：这一镜用得到的沿用，只属于其他镜头的去掉，不用让我选。']),
+      '最终提示词只写这一个镜头，编号镜头1。不要输出整段提示词，不要写出其他镜头，也不要写“其他镜头不变”。',
       '请先用 spark_shot 读取这一镜的原提示词和素材，再用 spark_watch 实际看这一镜，以及成片里它前后的镜头。读不到画面就直接告诉我。以这一版的原提示词为底稿，只改我说的，其他效果尽量保留。先给我修改稿，再用 spark_check 传 retake 核对，由我确认后生成。',
     ].join('\n');
   }
@@ -170,6 +192,11 @@ export function mountRetake({ get, create, icon, request, send, report, pick, ar
     active.seconds = value === suggested ? undefined : value;
     seconds.value = String(value ?? '');
     changed(active);
+  };
+  get('retakeOwn').onclick = () => {
+    if (!active) return;
+    active.open = !active.open;
+    draw();
   };
   get('retakeAround').onclick = () => active && around(active.clip);
   get('sendRetake').onclick = async () => {

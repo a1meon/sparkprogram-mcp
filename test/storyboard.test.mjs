@@ -211,3 +211,39 @@ test('a rewritten segment starts a new storyboard and older marks stay readable'
   assert.deepEqual(view.gone, [1, 4, 5].map((n) => view.takes[0].slots[n - 1]));
   assert.deepEqual([v1.id, v2.id, id], view.takes.map((v) => v.taskId));
 });
+
+// Two shots were added and both are good, so the version is kept as a whole.
+for (const [name, prompt] of [
+  ['with headings', at(2)],
+  ['in brackets', '【镜头1】海浪\n【分镜2】海浪'],
+  ['without headings', '先是海浪拍岸，然后镜头切到礁石'],
+])
+  test('a version kept whole counts for each of its shots, prompt ' + name, async (t) => {
+    const { call, list, keep, told, generate } = await reviewed(t);
+    // An agent may leave out the mapping. The kept shots must show all the same.
+    const v3 = await generate(3, { prompt });
+    const whole = { ...mark(v3.id, v3.paragraphId, 1), shot: 'whole', start: 0, end: 4 };
+    await keep(whole);
+    const shown = async () => {
+      const { takes, board, items } = await list(v3);
+      const own = takes.find((v) => v.taskId === v3.id);
+      assert.ok(items.some((v) => v.taskId === v3.id && v.shot === 'whole'));
+      return own.slots.filter((slot) => board.includes(slot)).length;
+    };
+    if (name === 'without headings') {
+      assert.equal(await shown(), 1, 'one row until the film was looked at');
+      const { timelineKey: key } = await list(v3);
+      await call('spark_cut_timeline', { key, timeline: { taskId: v3.id, duration: 4, shotStarts: [0, 2], estimates: [], manual: false } });
+    }
+    assert.equal(await shown(), 2);
+    const { shots } = await told(v3.paragraphId);
+    const mine = shots.filter((s) => s.adopted?.includes('V3'));
+    assert.deepEqual([mine.length, mine.every((s) => s.reuse === 'V3')], [2, true]);
+    assert.deepEqual(shots.filter((s) => s.reuse).map((s) => s.reuse), ['V1', 'V2', 'V2', 'V3', 'V3']);
+    // They can really be left out of the next version.
+    const next = await call('spark_check', {
+      tag, session: '样片', model, resolution: '720p', ratio: '16:9', suggestedDuration: 5, paragraphId: 'SD-CCCCC9', supersedes: v3.paragraphId,
+      prompt: at(1), storyboard: shots.map((s) => (s.reuse ? { from: [s.shot], reuse: Number(s.reuse.slice(1)) } : { from: [s.shot] })).concat(shots.every((s) => s.reuse) ? [{}] : []),
+    });
+    assert.match(next.question.text, /用 V3[\s\S]*用 V3/);
+  });

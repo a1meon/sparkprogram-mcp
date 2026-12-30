@@ -101,6 +101,7 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     compare = 0,
     waiting,
     queue,
+    home,
     playing,
     stepping = false,
     lag,
@@ -205,11 +206,11 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     (Number.isFinite(video.duration) && video.duration > 0
       ? { shot: 'whole', start: 0, end: video.duration }
       : null);
-  const clipName = (shot, taskId) => (alone({ shot, taskId: taskId ?? meta.id }) ? '镜头 ' + pad(numberOf(1, taskId)) : shot === 'whole' ? '整片' : '镜头 ' + pad(numberOf(shot, taskId)));
+  const clipName = (shot, taskId) => (alone({ shot, taskId: taskId ?? meta.id }) ? '镜头 ' + pad(numberOf(1, taskId)) : shot === 'whole' ? '整段' : '镜头 ' + pad(numberOf(shot, taskId)));
   const countLabel = (clips) => {
     const whole = clips.filter((c) => c.shot === 'whole' && !alone(c)).length;
     const singles = clips.length - whole;
-    return [whole && whole + ' 条整片', singles && singles + ' 镜'].filter(Boolean).join(' + ') || '0 镜';
+    return [whole && whole + ' 条整段', singles && singles + ' 镜'].filter(Boolean).join(' + ') || '0 镜';
   };
   const length = (clips) => clips.reduce((s, c) => s + c.end - c.start, 0);
   const fill = (el, v) => el.style.setProperty('--fill', Math.max(0, Math.min(1, v)) * 100 + '%');
@@ -454,7 +455,7 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
       const marks = items.filter((v) => v.taskId === take.taskId);
       const whole = marks.find((v) => v.shot === 'whole');
       const n = marks.filter((v) => v.decision === 'keep').length;
-      const status = whole ? '整片' + decisions[whole.decision] : n ? '采用 ' + n : '';
+      const status = whole ? '整段' + decisions[whole.decision] : n ? '采用 ' + n : '';
       const count =
         take.shotCount ??
         catalog.find((t) => t.taskId === take.taskId)?.shotCount ??
@@ -529,7 +530,7 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     const buttons = Array.from(get('numbers').children);
     for (const [i, b] of [get('whole'), ...buttons].entries()) {
       const entry = marked(i || 'whole');
-      if (!i) b.title = '从头播放整片';
+      if (!i) b.title = '从头播放整段';
       if (entry) {
         b.dataset.mark = entry.decision;
         b.title =
@@ -608,7 +609,15 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     b.title = r ? '修改并单独生成' : '修改并单独生成，请先选一个镜头';
     b.setAttribute('aria-label', '修改并单独生成');
     b.setAttribute('aria-expanded', String(!get('retake').hidden));
-    const other = canEdit ? counterpart() : undefined;
+    // Other versions were opened from this shot. Offer one way back to it.
+    if (home && meta.id === home.taskId && !queue && !loading && !waiting) home = undefined;
+    get('homeward').hidden = !home || !canEdit;
+    if (home) {
+      const name = 'V' + identity(home).version + ' · ' + pad(numberOf(home.shot, home.taskId));
+      icon(get('homeward'), 'undo', '回到 ' + name);
+      get('homeward').append(create('span', '回到 ' + name, 'label'));
+    }
+    const other = canEdit && !home ? counterpart() : undefined;
     get('versus').hidden = get('context').hidden = !other?.version;
     if (!other?.version) return;
     icon(get('versus'), 'versus', '对比 V' + other.version + ' 的这一镜');
@@ -621,9 +630,15 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     const { taskId, source = 'session', paragraphId } = takeOf(clip.taskId) ?? current();
     const own = { taskId, source, paragraphId, shot: clip.shot, start: clip.start, end: clip.end, note: '' };
     halt();
+    home = own;
     queue = [before, own, after].filter(Boolean).map(({ part, cell, ...v }) => v);
     queue.back = own;
     next();
+  }
+  function goHome() {
+    const item = home;
+    home = undefined;
+    if (item) switchTo(item);
   }
   const slotOf = (v) => arranged().slotsOf(v)[0];
   // The field takes the place of the title, so the menu keeps its size.
@@ -689,7 +704,7 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     return list.length ? '  ·  还缺 ' + list.join('、') : '';
   }
   // A kept clip that is not in the film, and why.
-  const leftOut = (v, now) => (now.aside.some((o) => o.taskId === v.taskId && o.shot === v.shot) ? '已换下' : '已包含在整片中');
+  const leftOut = (v, now) => (now.aside.some((o) => o.taskId === v.taskId && o.shot === v.shot) ? '已换下' : '已包含在整段中');
   const rowNodes = new Map();
   const actions = {
     keep: '采用',
@@ -697,7 +712,7 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     only: '只用这版',
     add: '放回成片',
     omit: '移出成片',
-    join: '合回整片',
+    join: '合回整段',
     clear: '移除',
     close: '关闭',
   };
@@ -767,7 +782,7 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
       const twin =
         i >= 0 && slots.length === 1 && sequence.some((c) => c.cell !== v.cell && now.slotsOf(c).length === 1 && now.slotsOf(c)[0] === slots[0]);
       const warning = spansWhole(v)
-        ? '范围覆盖整片'
+        ? '范围覆盖整段'
         : covered
           ? leftOut(v, now)
           : twin
@@ -1029,6 +1044,7 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
       }
     }
   }
+  const wholeOf = (taskId) => items.some((v) => v.taskId === taskId && v.shot === 'whole' && v.decision === 'keep');
   async function save(next) {
     if (writing) return;
     if (canEdit && !revision) {
@@ -1052,6 +1068,8 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
         if (token !== generation) return;
         accept(response.structuredContent);
         report('');
+        // A film without a known number of shots gets its place only now.
+        reload = takes.some((t) => !t.slots && wholeOf(t.taskId));
       } else {
         filmState = orderOf(arranged(undefined, next, orderOf(arranged())));
         items = next;
@@ -1242,13 +1260,15 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     if (!ok) {
       halt();
       report('来源时长有变化，请核对镜头。');
-    } else if (spansWhole(item) && !continuous) report('旧标记覆盖整片。只要第 1 镜时，请点 01 后重新标记。');
+    } else if (spansWhole(item) && !continuous) report('旧标记覆盖整段。只要第 1 镜时，请点 01 后重新标记。');
     draw();
     if (ok && continuous) lookAhead();
   }
   async function switchTo(item, continuous = false) {
     const { taskId } = item;
     if (!continuous) halt();
+    // Someone who picks another version by hand is not on the way back.
+    if (!continuous && home && taskId !== home.taskId && !item.visit) home = undefined;
     const same = taskId === meta.id;
     if (continuous && !touches(playing, item) && ahead?.ready(item)) {
       playId++;
@@ -1298,7 +1318,7 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     const marks = filmMarks(arranged(), items, scope);
     const files = new Set(marks.map((m) => m.taskId)).size;
     get('summary').textContent = !items.length
-      ? '请先标记整片或镜头'
+      ? '请先标记整段或镜头'
       : files + ' 条原片 · ' + marks.length + ' 条标记';
     get('confirm').disabled = !files || get('render').disabled;
   }
@@ -1353,6 +1373,8 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     get(key).onclick = () => mark(key);
   }
   icon(get('split'), 'split', '调整切点');
+  icon(get('numbersBack'), 'left', '前面的镜头');
+  icon(get('numbersOn'), 'right', '后面的镜头');
   icon(get('remake'), 'remake', '修改并单独生成');
   icon(get('framePrev'), 'previousFrame', '上一帧');
   icon(get('frameNext'), 'nextFrame', '下一帧');
@@ -1617,8 +1639,12 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
   get('versus').onclick = () => {
     const other = counterpart();
     const take = other && takeOf(other.taskId);
-    if (take) switchTo({ taskId: take.taskId, source: take.source, paragraphId: take.paragraphId });
+    if (!take) return;
+    const { source = 'session', paragraphId } = current();
+    home = { taskId: meta.id, source, paragraphId, ...oneShot(), note: '' };
+    switchTo({ taskId: take.taskId, source: take.source, paragraphId: take.paragraphId, visit: true });
   };
+  get('homeward').onclick = goHome;
   get('context').onclick = () => {
     const r = oneShot();
     if (r) playAround({ taskId: meta.id, ...r });
@@ -1655,6 +1681,8 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     try {
       if (!key) throw Error();
       await request('spark_cut_timeline', { key, timeline: { taskId, ...timeline } });
+      // Now the number of its shots is known, also for the list of kept shots.
+      if (token === generation && meta.id === taskId && takeOf(taskId) && !takeOf(taskId).shotCount && wholeOf(taskId)) refresh();
     } catch {
       if (token === generation && meta.id === taskId) report('切点未保存到本机，下次打开可能需要重新识别。');
     }
@@ -1664,11 +1692,7 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     ratings();
     if (!get('tray').hidden) draw();
   });
-  get('shots').addEventListener('click', (e) => {
-    // These two start something of their own. Their icon may have been drawn
-    // again by now, so the node that was clicked is no longer inside them.
-    const path = e?.composedPath?.() ?? [e?.target];
-    if (['versus', 'context'].some((id) => path.includes(get(id)))) return;
+  get('shots').addEventListener('click', () => {
     halt();
     compare = 0;
     draw();
@@ -1685,6 +1709,7 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     halt();
     links.clear();
     job = waiting = playing = null;
+    home = undefined;
     compare = 0;
     takes = [];
     catalog = [];
