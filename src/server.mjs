@@ -11,7 +11,7 @@ import { present } from './present.mjs';
 import { callWorker, safeError, workerStatus } from './ipc.mjs';
 import { plan, publicPlan, validateFiles } from './domain.mjs';
 import { health } from './doctor.mjs';
-import { withSelections } from './parameters.mjs';
+import { stepFor, withSelections } from './parameters.mjs';
 import { toolResponse, firstDelivery, attachReview } from './delivery.mjs';
 import { registerPlayer, playerMeta, playerTools, supportsPlayer } from './player.mjs';
 
@@ -33,7 +33,7 @@ server.registerResource(
   }),
 );
 const listing = [];
-for (const [tool, { description, schema, mode }] of Object.entries(tools)) {
+for (const [tool, { description, schema, listed, mode }] of Object.entries(tools)) {
   const appOnly = tool.startsWith('spark_cut_');
   const reads = ['local', 'read'].includes(mode);
   const annotations = {
@@ -50,7 +50,7 @@ for (const [tool, { description, schema, mode }] of Object.entries(tools)) {
   listing.push({
     name: tool,
     description,
-    inputSchema: inputSchema(schema, appOnly),
+    inputSchema: inputSchema(listed ?? schema, appOnly),
     annotations,
     ...(_meta ? { _meta } : {}),
   });
@@ -61,6 +61,8 @@ for (const [tool, { description, schema, mode }] of Object.entries(tools)) {
       try {
         const started = Date.now();
         const input = parseInput(schema, raw);
+        // Nothing is uploaded before the user has agreed to the listed files.
+        const step = stepFor(tool, input);
         let result;
         const capabilities = server.server.getClientCapabilities();
         if (tool === 'spark_health')
@@ -88,9 +90,9 @@ for (const [tool, { description, schema, mode }] of Object.entries(tools)) {
         } else
           result = await withSelections(
             server.server,
-            tool,
+            step,
             input,
-            (args) => callWorker({ client, tool, input: args }),
+            (args) => callWorker({ client, tool: step, input: args }),
             extra,
           );
         if (tool === 'spark_submit')
@@ -104,7 +106,7 @@ for (const [tool, { description, schema, mode }] of Object.entries(tools)) {
             Math.min(10000, 52000 - (Date.now() - started)),
           );
         }
-        return toolResponse(present(tool, input, result), {
+        return toolResponse(present(step, input, result), {
           capabilities,
           tool,
           watchState: input.watchState,

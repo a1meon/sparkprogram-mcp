@@ -184,11 +184,12 @@ export async function exportOriginals(
         files.set(taskId, { ...take, file });
       }
       const take = files.get(taskId);
+      const { numbers } = catalog.find((t) => t.taskId === taskId) ?? {};
       clips.push({
         order: clips.length + 1,
         ...take,
-        name: clipLabel({ ...take, shot }),
-        shot,
+        name: clipLabel({ ...take, shot, numbers }),
+        shot: numbers?.[shot - 1] ?? shot,
         decision,
         startSeconds: start,
         endSeconds: end,

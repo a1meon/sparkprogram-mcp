@@ -23,7 +23,7 @@ test('SDK client initializes over stdio and discovers declared tools', async (t)
   assert.match(client.getInstructions(), /spark_update/);
   assert.match(client.getInstructions(), /suggestedDuration/);
   assert.match(client.getInstructions(), /spark_paragraph/);
-  for (const name of ['spark_prepare', 'spark_canvas_prepare']) {
+  for (const name of ['spark_check', 'spark_canvas_prepare']) {
     const input = list.tools.find((t) => t.name === name).inputSchema;
     assert.ok(input.properties.suggestedDuration && input.properties.paragraphId);
     assert.ok(!input.required.includes('capability'));
@@ -39,7 +39,7 @@ test('SDK client initializes over stdio and discovers declared tools', async (t)
   }
   assert.deepEqual(list.tools.find((t) => t.name === 'spark_replay')._meta.ui, app);
   assert.deepEqual(list.tools.find((t) => t.name === 'spark_paragraph')._meta.ui, app);
-  assert.equal(app.resourceUri, 'ui://sparkprogram/player-v13.html');
+  assert.equal(app.resourceUri, 'ui://sparkprogram/player-v14.html');
   for (const name of ['spark_download', 'spark_canvas_download', 'spark_asset_download']) {
     const item = list.tools.find((t) => t.name === name);
     assert.ok(item.inputSchema.required.includes('confirmDownload'));
@@ -66,6 +66,7 @@ test('SDK client initializes over stdio and discovers declared tools', async (t)
     'ui://sparkprogram/player-v8.html',
     'ui://sparkprogram/player-v9.html',
     'ui://sparkprogram/player-v10.html',
+    'ui://sparkprogram/player-v13.html',
     'ui://sparkprogram/player-v12.html',
     'ui://sparkprogram/player-v11.html',
   ]) {
@@ -86,7 +87,7 @@ test('SDK client initializes over stdio and discovers declared tools', async (t)
   for (const n of [
     'spark_new_session',
     'spark_review',
-    'spark_prepare',
+    'spark_check',
     'spark_canvas_prepare',
     'spark_submit',
     'spark_bind',
@@ -96,11 +97,17 @@ test('SDK client initializes over stdio and discovers declared tools', async (t)
     const spec = list.tools.find((x) => x.name === n);
     assert.equal(
       spec.inputSchema.required.includes('tag'),
-      !['spark_prepare', 'spark_canvas_prepare'].includes(n),
+      !['spark_check', 'spark_canvas_prepare'].includes(n),
       n,
     );
     assert.ok(spec.inputSchema.properties.tag.required.includes('primary'), n);
   }
+  // Checking is read-only. Uploading stays a write that hosts may review.
+  const spec = (n) => list.tools.find((x) => x.name === n);
+  assert.equal(spec('spark_check').annotations.readOnlyHint, true);
+  assert.equal(spec('spark_prepare').annotations.readOnlyHint, false);
+  assert.equal(spec('spark_prepare').annotations.destructiveHint, true);
+  assert.deepEqual(Object.keys(spec('spark_prepare').inputSchema.properties), ['checkId', 'references']);
   const status = await client.callTool({ name: 'spark_health', arguments: {} });
   assert.equal(status.structuredContent.tools, Object.keys(tools).length);
   assert.equal(status.structuredContent.videoDisplay, 'unavailable');

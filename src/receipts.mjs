@@ -36,8 +36,9 @@ const receipt = z.strictObject({
   references: z.array(text).max(60).optional(),
 });
 const name = /^receipt-([a-f0-9-]{36})\.json$/;
-const keepFor = 14 * 24 * 3600000;
-const keepAtMost = 200;
+// Long enough to find the segments of a whole production again.
+const keepFor = 180 * 24 * 3600000;
+const keepAtMost = 600;
 
 export class ReceiptStore {
   constructor(dir = system.dir) {

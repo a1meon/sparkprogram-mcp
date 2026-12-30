@@ -85,7 +85,10 @@ export function selectVideo(list, a, session) {
     a.suggestedDuration >= m.duration.min &&
     a.suggestedDuration <= m.duration.max;
   const duration = validSuggestion ? a.suggestedDuration : a.duration;
-  const pending = askParameters(choices, { ...a, duration }, session);
+  // Only a new segment has a default. A revision must keep its earlier frame.
+  const assumed = !edit && !extend && a.ratio == null && a.isNew === true;
+  const ratio = assumed ? '16:9' : a.ratio;
+  const pending = askParameters(choices, { ...a, duration, ratio }, session);
   if (pending) {
     if (suggested && !validSuggestion) {
       const question = pending.questions.find((q) => q.key === 'duration');
@@ -96,7 +99,7 @@ export function selectVideo(list, a, session) {
   const resolution = compact(a.resolution);
   check(
     m.resolution.includes(resolution) &&
-      (!a.ratio || ratios.includes(a.ratio)) &&
+      (!ratio || ratios.includes(ratio)) &&
       (edit || (duration >= m.duration.min && duration <= m.duration.max)),
     '所选分辨率、比例或时长不适用于该模型。',
   );
@@ -106,8 +109,14 @@ export function selectVideo(list, a, session) {
       model: m.label,
       capability,
       resolution,
-      ratio: a.ratio ?? 'adaptive',
+      ratio: ratio ?? 'adaptive',
       duration: edit ? -1 : duration,
+    },
+    // Shown next to the value, so that a default never passes unnoticed.
+    sources: {
+      ...(a.capability ? {} : { capability: '默认' }),
+      ...(assumed ? { ratio: '默认' } : {}),
+      ...(validSuggestion ? { duration: 'Skill 建议' } : {}),
     },
   };
 }

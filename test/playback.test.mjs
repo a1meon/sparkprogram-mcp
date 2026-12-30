@@ -142,8 +142,13 @@ async function playerFixture(hostCapabilities = {}, autoInit = true) {
       observe() {}
     },
     URL,
-    setTimeout,
-    clearTimeout,
+    // The page's own time limits must not keep a finished test process open.
+    setTimeout: (...args) => {
+      const timer = setTimeout(...args);
+      if (args[1] > 1000) timer.unref?.();
+      return timer;
+    },
+    clearTimeout: (timer) => clearTimeout(timer),
   });
   const receive = (data, source = parent) => onMessage({ source, data: { jsonrpc: '2.0', ...data } });
   const init = messages[0];
@@ -343,4 +348,64 @@ test('the inline view never leaves a blank receipt, including while awaiting too
   assert.equal(video.src, undefined);
   assert.match(status.textContent, /无法播放/);
   assert.ok(!messages.some((m) => m.method === 'tools/call'));
+});
+
+test('a card reopened in an older conversation finds its film by task ID, also after a late reconnection', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const settle = async () => {
+    for (let i = 0; i < 12; i++) await Promise.resolve();
+  };
+  const submitted = { ...start, id: '901', paragraphId: 'SD-ABC234' };
+  const open = async () => {
+    const card = await playerFixture({ serverTools: {} });
+    card.receive({ method: 'ui/notifications/tool-result', params: { structuredContent: submitted } });
+    let seen = 0;
+    const calls = () => {
+      const found = card.messages.filter((m) => m.method === 'tools/call').slice(seen);
+      seen += found.length;
+      return found;
+    };
+    const refuse = async (list) => {
+      for (const { id } of list) card.receive({ id, error: { code: -1, message: 'thread not loaded' } });
+      await settle();
+    };
+    return { ...card, calls, refuse };
+  };
+  const film = toolResponse({ ...ready, id: '901' }, { capabilities });
+
+  // No receipt for this task: the delivery is refused, the task itself is not.
+  const lost = await open();
+  const [delivery] = lost.calls();
+  assert.equal(delivery.params.name, 'spark_delivery');
+  await lost.refuse([delivery]);
+  const [linked] = lost.calls();
+  assert.deepEqual({ ...linked.params.arguments }, { taskId: '901', source: 'session', paragraphId: 'SD-ABC234' });
+  await lost.refuse([linked]);
+  const [exact] = lost.calls();
+  assert.deepEqual({ ...exact.params.arguments }, { taskId: '901', source: 'session' });
+  lost.receive({ id: exact.id, result: film });
+  await settle();
+  assert.match(lost.video.src, /^https:/);
+
+  // The client reconnects the conversation only after a few seconds.
+  const late = await open();
+  for (let i = 0; i < 3; i++) await late.refuse(late.calls());
+  assert.match(late.status.textContent, /正在找回/);
+  assert.equal(late.calls().length, 0, 'it waits between attempts');
+  t.mock.timers.tick(1500);
+  const [again] = late.calls();
+  assert.equal(again.params.name, 'spark_delivery');
+  late.receive({ id: again.id, result: toolResponse({ ...ready, id: '901', deliveryId }, { capabilities, tool: 'spark_delivery', watchState: 'waiting' }) });
+  assert.match(late.video.src, /^https:/);
+
+  // Never an endless loop, and never a dead end that looks finished.
+  const gone = await open();
+  for (let round = 0; round < 8; round++) {
+    for (let i = 0; i < 3; i++) await gone.refuse(gone.calls());
+    t.mock.timers.tick(25000);
+    await settle();
+  }
+  assert.equal(gone.calls().length, 0);
+  assert.match(gone.status.textContent, /暂时没有取到视频/);
+  assert.match(gone.detail.textContent, /不会重新生成/);
 });

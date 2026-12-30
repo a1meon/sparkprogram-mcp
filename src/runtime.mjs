@@ -92,9 +92,10 @@ export class Runtime {
   async #execute(client, tool, input) {
     check(Object.hasOwn(tools, tool), '未知操作。');
     if (
-      (tool === 'spark_prepare' || tool === 'spark_canvas_prepare') &&
+      ['spark_check', 'spark_prepare', 'spark_canvas_prepare'].includes(tool) &&
       !input?.tag &&
       !input?.prompt &&
+      !input?.checkId &&
       !this.clients.has(client)
     )
       requireTag(input?.tag);
@@ -118,6 +119,7 @@ export class Runtime {
     if (
       tool === 'spark_open' ||
       tool === 'spark_paragraph' ||
+      tool === 'spark_segments' ||
       tool === 'spark_watch' ||
       tool === 'spark_resume' ||
       tool.startsWith('spark_cut_') ||
@@ -126,7 +128,7 @@ export class Runtime {
       const credentials = await this.read();
       if (!credentials) {
         this.clients.delete(client);
-        if (tool === 'spark_prepare' || tool === 'spark_canvas_prepare') requireTag(a.tag);
+        if (['spark_check', 'spark_prepare', 'spark_canvas_prepare'].includes(tool) && !a.checkId) requireTag(a.tag);
         check(tool === 'spark_open', '请先调用 spark_open 连接 SparkAI。' + signIn);
         return { area: a.area, mode: 'api', ready: false, loginRequired: true, message: signIn };
       }

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { basename } from 'node:path';
-import { check, hash, plan, publicPlan, validateFiles, unique, Tickets } from './domain.mjs';
+import { check, compact, hash, plan, publicPlan, validateFiles, unique, Tickets } from './domain.mjs';
 import { id } from './http.mjs';
 import {
   tree,
@@ -24,11 +24,13 @@ import { models, selectVideo, modelChoices, validateMedia, videoRequest } from '
 import { kinds, upload, saveMedia } from './api-media.mjs';
 import { previewTask, taskPlayback, shotPlan, noPlayback } from './playback.mjs';
 import { ParagraphStore, lookupParagraph } from './paragraphs.mjs';
-import { directorInput } from './parameters.mjs';
+import { confirmQuestion, directorInput, showQuestion } from './parameters.mjs';
 import { TagMemory, requireTag, scriptTag, askTag } from './tags.mjs';
 import { askSession, checkReplace, misplaced, placeSession, readChoice, segmentKey, sessionQuestion } from './sessions.mjs';
 import { watch } from './watch.mjs';
-import { linkTake, cutAction, saveSegmentName, pickSummary } from './cuts.mjs';
+import { allSegments, linkTake, cutAction, saveBoard, saveSegmentName, pickSummary, storyboardOf } from './cuts.mjs';
+import { planBoard, reviewSummary } from './storyboard.mjs';
+import { failed, findSegments } from './segments.mjs';
 import { invalidate, remember, withFresh } from './cache.mjs';
 import {
   canvas,
@@ -39,6 +41,18 @@ import {
   finishNode,
 } from './api-canvas.mjs';
 
+// The user may take a while to answer. A check holds no right to spend.
+const checkFor = 60 * 60000;
+const contentOf = (a, build, settings) =>
+  hash([a.tag, settings, build.canonical, build.files.map((f) => [f.label, f.stamp])]);
+function sameContent(agreed, a, build, settings) {
+  check(
+    agreed.digest === contentOf(a, build, settings),
+    '素材文件或参数在用户同意后有变化。请重新调用 spark_check 并再次确认，未上传或提交。',
+  );
+}
+const segmentLabel = ({ segmentName, paragraphId }) =>
+  segmentName && paragraphId ? segmentName + '（' + paragraphId + '）' : (segmentName ?? paragraphId);
 // One state per MCP connection. Only scoped playback URLs can reach the renderer.
 export class ApiRuntime {
   constructor(
@@ -59,6 +73,8 @@ export class ApiRuntime {
     // One draft per segment, so preparing the next never cancels the last.
     this.drafts = new Map();
     this.keys = new Map();
+    this.checks = new Map();
+    this.made = new Map();
     this.receipts = receipts;
     this.uploads = new Map();
     this.hints = new Map();
@@ -199,17 +215,107 @@ export class ApiRuntime {
     this.tags.rebind({ project: a.project, session: updated.title }, a.tag);
     return { changed: true, title: updated.title, tag };
   }
-  issue(draft, scope, tag) {
+  issue(draft, scope, tag, confirmed = false) {
     const waiting = scope === 'canvas' ? [] : this.others(draft);
     return {
       ...draft.result,
       tag,
       ...this.tickets.issue(this.client, scope, draft.identity, { draft, tag }),
       ...(waiting.length ? { alsoPrepared: waiting } : {}),
-      next: waiting.length
-        ? '其他段的草稿和凭据仍然有效。全部备好后一并展示各段的标签、素材、参数和提示词，用户确认总额度后，每段各用自己的 ticket 提交一次。'
-        : '展示标签、素材、参数和提示词，不再询问标签。用户确认本次额度消耗后，用返回的 ticket 和 tag 提交。',
+      ...(confirmed
+        ? {
+            confirmed: true,
+            next:
+              '用户已同意这份内容，用本次的 ticket 和 tag 调 spark_submit，不再重复询问。' +
+              (waiting.length ? '其他已同意的段也各用自己的 ticket 提交一次。' : ''),
+          }
+        : {
+            question: confirmQuestion({
+              name: segmentLabel(draft.result),
+              tag,
+              session: draft.result.session,
+              settings: draft.result.settings,
+              sources: draft.sources,
+              prompt: draft.result.prompt,
+            }),
+            next:
+              showQuestion + '用户同意后用 ticket 和 tag 提交。' +
+              (waiting.length ? '其他段的凭据仍然有效，可合并成一次询问，再逐段提交。' : ''),
+          }),
     };
+  }
+  // Everything is known and nothing has been sent. Hold exactly this content
+  // until the user agrees, then prepare it only if it is still the same.
+  async propose(a, { build, settings, sources, session, tag }) {
+    const key = segmentKey(a);
+    const shots = a.storyboard && (await this.planShots(a));
+    for (const [checkId, item] of this.checks) {
+      if (item.key !== key || Date.now() - item.at > checkFor) continue;
+      check(
+        key || a.replace || item.args.prompt === a.prompt,
+        '有另一段尚未命名的内容在等用户确认。多段一起生成时，每段传各自的 paragraphId 或 segmentName。改写同一段才传 replace=true。',
+      );
+      this.checks.delete(checkId);
+    }
+    const checkId = randomUUID();
+    const sessionId = session && id(session.id);
+    const item = { key, args: a, board: shots?.board, at: Date.now(), sessionId, digest: contentOf(a, build, settings) };
+    remember(this.checks, checkId, item, 60);
+    const { references, unused, prompt } = publicPlan(build);
+    const waiting = [...this.checks.values()].filter((v) => v !== item && Date.now() - v.at < checkFor).length;
+    return {
+      status: 'needs_confirmation',
+      checkId,
+      submitted: false,
+      uploaded: false,
+      ...(prompt === a.prompt ? {} : { prompt }),
+      ...(unused.length ? { unused } : {}),
+      question: confirmQuestion({
+        name: segmentLabel(a),
+        tag,
+        tagSource: a.tagSource,
+        session: session?.title ?? a.newSession,
+        create: !session,
+        settings,
+        sources,
+        uploads: references,
+        prompt,
+        shots: shots?.lines,
+        continuity: a.continuity,
+      }),
+      next:
+        showQuestion +
+        '同意后用 checkId 和相同的 references 调 spark_prepare。要修改就带新参数重新 spark_check。' +
+        (waiting ? '还有 ' + waiting + ' 段在等确认，可合并成一次询问，每段的内容都要列全。' : ''),
+    };
+  }
+  // Shots that are already good are not paid for again. Work out which ones are
+  // made, and refuse anything that was never kept.
+  async planShots({ storyboard, prompt, supersedes, paragraphId }) {
+    check(supersedes || paragraphId, '传 storyboard 时需要 supersedes 指明上一版。');
+    const now = await storyboardOf(this.paragraphs, this.api.session, { paragraphId: supersedes ?? paragraphId });
+    return planBoard(storyboard, now, shotPlan(prompt).shotCount);
+  }
+  async prepareChecked({ checkId, references = [], ...rest }) {
+    const again = '请重新调用 spark_check，未上传或提交。';
+    const item = this.checks.get(checkId);
+    check(item && Date.now() - item.at < checkFor, '核对结果已失效或已使用。' + again);
+    const extra = Object.keys(rest).filter((k) => rest[k] !== undefined && rest[k] !== false);
+    check(!extra.length, '参数以用户同意的内容为准，不能在这一步改 ' + extra.join('、') + '。要改' + again);
+    const paths = (list) => hash(list.map((r) => r.path));
+    check(paths(references) === paths(item.args.references), 'references 与用户同意的素材不一致，请传相同的素材。');
+    let args = item.args;
+    // Another segment of this batch may have created the same session meanwhile.
+    const target = item.sessionId ?? this.made.get(hash([args.newSession, args.tag]))?.after(item.at);
+    if (target) {
+      check(!this.held || this.current === target, '存在尚未提交的草稿，未切换会话。');
+      this.current = target;
+      args = { ...args, session: undefined, newSession: undefined, separateSession: undefined, pinned: true };
+    }
+    const result = await this.prepare(args, { agreed: item });
+    check(result.ticket, '会话或参数情况已变化。' + again);
+    this.checks.delete(checkId);
+    return result;
   }
   // Binding and titles must be live: a wrong guess mixes projects or episodes.
   async place(a, tags) {
@@ -252,9 +358,10 @@ export class ApiRuntime {
     check(session, '草稿所在的会话已不存在，请重新准备。');
     return [id(session.id), session.title, selectTag(tags, tag), binding(tags, session, tag)];
   }
-  async prepare(a) {
+  // dry: check only, without any upload, write or change to a waiting draft.
+  async prepare(a, { dry = false, agreed } = {}) {
     const api = this.api;
-    if (a.newSession) return this.prepareInNewSession(a);
+    if (a.newSession) return this.prepareInNewSession(a, { dry, agreed });
     let question;
     const [session, tags, list, tag] = await withFresh(api, async (fresh) => {
       let [session, tags, list] = await Promise.all([
@@ -263,7 +370,7 @@ export class ApiRuntime {
         tree(api, { fresh }),
         models(api, { fresh }),
       ]);
-      if (!a.session && !this.held) {
+      if (!a.session && !a.pinned && !this.held) {
         const { bound, other } = misplaced(session, { ...a, tagId: selectTag(tags, a.tag) });
         const place = bound && !other ? {} : await this.place(a, tags);
         if (place.use) {
@@ -275,29 +382,33 @@ export class ApiRuntime {
       return [session, tags, list, binding(tags, session, a.tag)];
     });
     // No conversation of this episode exists yet. Creating one is the user's call.
+    const taken = checkReplace(this.drafts, a);
+    a = { ...a, isNew: await this.isNew(a, taken) };
     if (question) return askSession(question, selectVideo(list, a).pending);
     this.tags.remember({ ...a, session: session.title }, a.tag);
     const identity = [id(session.id), session.title, selectTag(tags, a.tag), tag];
-    const taken = checkReplace(this.drafts, a);
-    for (const key of taken) this.tickets.invalidate('generate:' + key);
+    if (!dry) for (const key of taken) this.tickets.invalidate('generate:' + key);
     const build = plan(a.prompt, a.references);
     await validateFiles(build.files);
     const options = selectVideo(list, a, session.title);
     if (options.pending) return options.pending;
-    const { m, settings } = options;
+    const { m, settings, sources } = options;
     validateMedia(
       m,
       settings,
       build.files.map((f) => ({ kind: kinds[f.kind] })),
     );
-    return this.compose(a, { build, m, settings, session, identity, tag, taken });
+    if (dry) return this.propose(a, { build, settings, sources, session, tag });
+    if (agreed) sameContent(agreed, a, build, settings);
+    return this.compose(a, { build, m, settings, sources, session, identity, tag, taken, agreed });
   }
   // Check everything that can fail before creating the session, so a missing
   // parameter or a wrong file never leaves an empty session behind.
-  async prepareInNewSession(a) {
+  async prepareInNewSession(a, { dry, agreed }) {
     const api = this.api,
       title = a.newSession;
     const taken = checkReplace(this.drafts, a);
+    a = { ...a, isNew: await this.isNew(a, taken) };
     const [tags, list] = await withFresh(api, async (fresh) => {
       const found = await Promise.all([tree(api, { fresh }), models(api, { fresh })]);
       selectTag(found[0], a.tag);
@@ -308,12 +419,17 @@ export class ApiRuntime {
     const [options, place] = [selectVideo(list, a), await this.place(a, tags)];
     if (place.ask) return askSession(place.ask, options.pending);
     if (options.pending) return options.pending;
-    const { m, settings } = options;
+    const { m, settings, sources } = options;
     validateMedia(
       m,
       settings,
       build.files.map((f) => ({ kind: kinds[f.kind] })),
     );
+    if (dry) {
+      const tag = place.use ? binding(tags, place.use, a.tag) : a.tag;
+      return this.propose(a, { build, settings, sources, session: place.use, tag });
+    }
+    if (agreed) sameContent(agreed, a, build, settings);
     if (place.use) {
       // Same project and episode. Continue there instead of adding another.
       const session = place.use,
@@ -322,16 +438,23 @@ export class ApiRuntime {
       this.currentTitle = session.title;
       this.tags.remember({ ...a, session: session.title }, a.tag);
       const identity = [id(session.id), session.title, selectTag(tags, a.tag), tag];
-      return { ...(await this.compose(a, { build, m, settings, session, identity, tag, taken })), sessionReused: true };
+      return { ...(await this.compose(a, { build, m, settings, sources, session, identity, tag, taken, agreed })), sessionReused: true };
     }
     const { session, tag } = await this.createSession(title, a.tag, tags);
+    const madeAt = Date.now(),
+      madeId = id(session.id);
+    remember(this.made, hash([title, a.tag]), { after: (at) => (madeAt >= at ? madeId : undefined) }, 40);
     this.tags.remember({ ...a, session: title }, a.tag);
     const identity = [id(session.id), session.title, selectTag(tags, a.tag), tag];
     try {
-      const draft = await this.compose(a, { build, m, settings, session, identity, tag, taken });
+      const draft = await this.compose(a, { build, m, settings, sources, session, identity, tag, taken, agreed });
       return { ...draft, sessionCreated: true };
     } catch (error) {
-      throw new Error(error.message + ' 会话「' + title + '」已创建，重试时传 session，不要再传 newSession。');
+      throw new Error(
+        error.message +
+          ' 会话「' + title + '」已创建，' +
+          (agreed ? '用户同意重试后再用同一个 checkId 调 spark_prepare，会沿用该会话。' : '重试时传 session，不要再传 newSession。'),
+      );
     }
   }
   // Reuse an upload only while the same file is unchanged on disk, within this
@@ -351,7 +474,13 @@ export class ApiRuntime {
       })
       .filter(Boolean);
   }
-  async compose(a, { build, m, settings, session, identity, tag, taken }) {
+  // A known segment already has its own frame. The default is for new ones.
+  async isNew(a, taken) {
+    if (a.supersedes || taken.length) return false;
+    if (!a.paragraphId || !this.receipts) return true;
+    return !(await this.receipts.list(this.api.session, (r) => r.paragraphId === a.paragraphId)).length;
+  }
+  async compose(a, { build, m, settings, sources, session, identity, tag, taken, agreed }) {
     const files = await this.uploadFiles(build.files);
     const request = videoRequest(m, settings, build.canonical, files, { conversationId: id(session.id) });
     const result = {
@@ -365,9 +494,9 @@ export class ApiRuntime {
     };
     for (const old of taken) this.drop(old);
     const key = segmentKey(a);
-    const draft = { key, result, identity, request, isVideo: true, supersedes: a.supersedes };
+    const draft = { key, result, identity, request, sources, isVideo: true, supersedes: a.supersedes, board: agreed?.board };
     this.drafts.set(key, draft);
-    return this.issue(draft, 'generate:' + key, a.tag);
+    return this.issue(draft, 'generate:' + key, a.tag, !!agreed);
   }
   async submit(a) {
     check(a.deliveryMode === undefined || a.deliveryMode === 'online', '仅支持专属播放器回传，未提交。');
@@ -432,6 +561,7 @@ export class ApiRuntime {
             taskId,
             draft.supersedes ?? draft.args?.supersedes,
           );
+          if (draft.board) await saveBoard(this.paragraphs, api.session, taskId, draft.board);
         } catch {
           result.warning = '段落已关联，跨版本索引更新失败。请保留任务 ID，勿重复生成。';
         }
@@ -551,6 +681,32 @@ export class ApiRuntime {
       references: result.references?.map((r) => short(r.label + ' ' + basename(r.name))),
     };
   }
+  // People remember 8-5-1, not SD-K7M2QX. Play only an unambiguous match.
+  async paragraph({ segmentName, ...a }) {
+    check(!segmentName !== !a.paragraphId, '请传 paragraphId 或 segmentName 中的一个。');
+    if (!segmentName) return lookupParagraph(this.api, this.paragraphs, a, this.current);
+    const groups = await allSegments(this.paragraphs, this.api.session, this.receipts);
+    const want = compact(segmentName);
+    const named = (test) => groups.filter((g) => g.segmentName && test(compact(g.segmentName)));
+    let found = named((n) => n === want);
+    // The project prefix may be left out, but never a part of the number.
+    if (!found.length) found = named((n) => n.endsWith(want) && !/[\d-]$/.test(n.slice(0, -want.length)));
+    if (a.taskId) found = found.filter((g) => g.tasks.some((t) => t.taskId === a.taskId));
+    if (!found.length) return { state: 'not_found', ...findSegments(groups, { keyword: segmentName, limit: 10 }) };
+    if (found.length > 1)
+      return {
+        state: 'multiple',
+        ...findSegments(found, { limit: 10 }),
+        next: '这个片段名对应多个项目或会话。编号列给用户选，再传 segmentName 和选中的 taskId。',
+      };
+    const [group] = found;
+    const records = group.tasks.filter((t) => t.taskId === a.taskId || !failed(t)).reverse();
+    check(records.length, '该片段还没有生成成功的视频。');
+    return lookupParagraph(this.api, this.paragraphs, a, this.current, {
+      segmentName: group.segmentName,
+      records: records.map((t) => ({ ...t, createdAt: t.at })),
+    });
+  }
   // Recovery is a convenience. Its failure must never affect a paid task.
   async keep(record, change = {}) {
     if (!this.receipts) return;
@@ -660,7 +816,7 @@ export class ApiRuntime {
       const past = await this.receipts.list(this.api.session, (r) => ids.includes(r.paragraphId));
       if (past.length) return { tag: past[0].tag, source: 'paragraph' };
     }
-    if (tool !== 'spark_prepare') return {};
+    if (!['spark_check', 'spark_prepare'].includes(tool)) return {};
     const tags = await tree(this.api, { fresh: true });
     const tag = scriptTag(tags, [a.segmentName, a.newSession ?? a.titleHint, a.prompt].filter(Boolean).join('\n'));
     if (tag) return { tag, source: 'script' };
@@ -671,19 +827,32 @@ export class ApiRuntime {
     if (tool === 'spark_resume') return this.resume(a);
     if (tool.endsWith('_download')) check(a.confirmDownload === true, '请先取得用户对本次下载的明确授权。');
     const api = this.api;
-    if (tool === 'spark_prepare' || tool === 'spark_canvas_prepare') {
+    if (tool === 'spark_prepare' && a.checkId) return this.prepareChecked(a);
+    if (['spark_check', 'spark_prepare', 'spark_canvas_prepare'].includes(tool)) {
+      const dry = tool === 'spark_check';
       a = readChoice(directorInput(a));
       const { tag, source } = await this.resolveTag(tool, a);
       requireTag(tag);
       a = { ...a, tag };
       if (source === 'script') {
-        const result = await this.prepare(a);
+        const result = await this.prepare({ ...a, tagSource: source }, { dry });
         return result.ticket ? { ...result, tagSource: 'script' } : result;
       }
     }
-    if (tool.startsWith('spark_cut_')) return cutAction(api, this.paragraphs, tool, a);
+    if (tool.startsWith('spark_cut_')) return cutAction(api, this.paragraphs, tool, a, { receipts: this.receipts });
     if (tool === 'spark_watch') return watch(api, this.paragraphs, this.receipts, a);
-    if (tool === 'spark_paragraph') return lookupParagraph(api, this.paragraphs, a, this.current);
+    if (tool === 'spark_segments')
+      return findSegments(await allSegments(this.paragraphs, api.session, this.receipts), a);
+    if (tool === 'spark_paragraph') {
+      const result = await this.paragraph(a);
+      const taskId = result.id ?? result.versions?.[0]?.taskId;
+      const paragraphId = result.paragraphId ?? a.paragraphId;
+      if (!paragraphId || result.match === 'prompt') return result;
+      // Which shots are kept decides what the next revision has to make.
+      const kept = await storyboardOf(this.paragraphs, api.session, { paragraphId, taskId }).catch(() => null);
+      if (!kept?.shots.some((s) => s.adopted.length || s.backup.length)) return result;
+      return { ...result, storyboard: reviewSummary(kept) };
+    }
     if (['spark_tags', 'spark_binding', 'spark_new_session', 'spark_bind'].includes(tool))
       return this.bind(tool, a);
     if (tool === 'spark_sessions' || tool === 'spark_switch_session') {
@@ -712,7 +881,7 @@ export class ApiRuntime {
         byModel: shown.map((m) => ({ model: m.label, ...modelChoices(list, m.label).choices })),
       };
     }
-    if (tool === 'spark_prepare') return this.prepare(a);
+    if (tool === 'spark_check' || tool === 'spark_prepare') return this.prepare(a, { dry: tool === 'spark_check' });
     if (tool === 'spark_review') return this.review(a);
     if (tool === 'spark_canvas_prepare') {
       this.tickets.invalidate('canvas');

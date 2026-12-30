@@ -1,12 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { mediaOrigin, playback, noPlayback } from './playback.mjs';
 import { clipLabel, exportMarks, detectCuts, mountShots, selectedClips } from './shot-controls.mjs';
+import { cutFinder, frameDistance } from './exact.mjs';
 import { mountTrim } from './trim.mjs';
 import { mountOpinions } from './opinions.mjs';
 import { mountDesk } from './desk.mjs';
 
 // Use a fresh URI so clients don't reuse a cached, non-interactive receipt.
-const uri = 'ui://sparkprogram/player-v13.html';
+const uri = 'ui://sparkprogram/player-v14.html';
 const mimeType = 'text/html;profile=mcp-app';
 const _meta = { ui: { csp: { resourceDomains: [mediaOrigin] } } };
 export const playerTools = [
@@ -29,7 +30,7 @@ export function supportsPlayer(capabilities) {
 export function playerDocument() {
   // MCP Apps loads one self-contained resource under a restrictive CSP.
   return readFileSync(new URL('./player.html', import.meta.url), 'utf8').replace('/* SHOT_CONTROLS */', () =>
-    [clipLabel, exportMarks, selectedClips, detectCuts, mountTrim, mountShots, mountOpinions, mountDesk]
+    [clipLabel, exportMarks, selectedClips, frameDistance, cutFinder, detectCuts, mountTrim, mountShots, mountOpinions, mountDesk]
       .map(String)
       .join('\n'),
   );
@@ -39,6 +40,7 @@ export function registerPlayer(server) {
   // Historical chat cards can request the URI that was advertised at creation.
   const resources = [
     uri,
+    'ui://sparkprogram/player-v13.html',
     'ui://sparkprogram/player-v12.html',
     'ui://sparkprogram/player-v11.html',
     'ui://sparkprogram/player-v10.html',

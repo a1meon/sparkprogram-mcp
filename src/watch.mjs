@@ -1,7 +1,7 @@
 import { spawn as start } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { lstat, mkdir, readdir, rename, unlink } from 'node:fs/promises';
+import { lstat, mkdir, readdir, rename, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -105,6 +105,37 @@ export async function localCopy(
   }
 }
 
+// A clean frame next to a cut, so that a new shot can start where a kept one
+// ends. Only stored here. Uploading it is listed and confirmed like any file.
+const stillFolder = () =>
+  system.uploadRoots?.length ? join(system.uploadRoots[0], 'SparkProgram') : system.download;
+async function saveStill(movie, a, saved, frames, dir = stillFolder()) {
+  const shots = saved ?? movie.shotStarts ?? [];
+  check(a.shot && a.shot <= shots.length, '还不知道这一镜的起止时间。请先在播放器打开该版，等切点识别完成后再试。');
+  const last = a.still === 'last';
+  const edge = last ? shots[a.shot] : shots[a.shot - 1];
+  // Stay clear of the cut, because decoders may return a neighbouring frame.
+  const at = last ? (edge ?? Infinity) - 0.09 : edge + 0.05;
+  const options = { count: 1, plain: true, side: 2048, shots: [] };
+  let picture;
+  if (Number.isFinite(at)) picture = await frames(movie._playback, { ...options, start: at, end: at + 0.02 });
+  else {
+    const { duration: full } = await frames(movie._playback, { ...options, side: 64, start: 0, end: 0.1 });
+    picture = await frames(movie._playback, { ...options, start: full - 0.09, end: full - 0.07 });
+  }
+  await mkdir(dir, { recursive: true });
+  const name = '衔接-' + movie.id + '-第' + a.shot + '镜-' + (last ? '末帧' : '首帧') + '.jpg';
+  const path = join(dir, name),
+    part = join(dir, randomUUID() + '.part');
+  try {
+    await writeFile(part, Buffer.from(picture.jpeg, 'base64'), { flag: 'wx' });
+    await rename(part, path);
+  } finally {
+    await unlink(part).catch(() => {});
+  }
+  return { path, shot: a.shot, time: picture.times[0] };
+}
+
 async function find(api, store, receipts, a) {
   check(a.taskId || a.paragraphId, '请传要查看的 taskId 或 paragraphId。');
   if (a.paragraphId) {
@@ -131,7 +162,7 @@ export async function watch(
   store,
   receipts,
   a,
-  { frames = readFrames, film = readFilm, keep = localCopy, cache, take } = {},
+  { frames = readFrames, film = readFilm, keep = localCopy, cache, take, stills } = {},
 ) {
   check(a.taskId || a.paragraphId, '请传要查看的 taskId 或 paragraphId。');
   check(a.end === undefined || a.end > (a.start ?? 0), '时间范围无效。');
@@ -153,6 +184,12 @@ export async function watch(
   if (a.local)
     return { ...result, ...(await keep(api.session, await source())), next: '已按要求准备本机临时文件。' };
   const saved = await savedShots(store, api.session, id);
+  if (a.still)
+    return {
+      ...result,
+      ...(await saveStill(await source(), a, saved, frames, stills)),
+      next: '画面已存本机，未上传。要用作衔接参考图时放进 references，并在 spark_check 的确认清单里让用户同意。',
+    };
   const detail = a.shot || a.frames || a.start !== undefined || a.end !== undefined;
   check(!a.page || !detail, '连续音视频页不能与单镜或抽帧参数合用。');
   if (!detail) {

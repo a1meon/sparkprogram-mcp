@@ -1,9 +1,10 @@
 import { mountTrim } from './trim.mjs';
+import { cutFinder, frameDistance } from './exact.mjs';
 
 // These helpers are shared by the player and the local selection index.
-export function clipLabel({ segmentName, paragraphId, version, shot }) {
+export function clipLabel({ segmentName, paragraphId, version, shot, numbers }) {
   const prefix = segmentName || paragraphId || '未命名片段';
-  return prefix + '-' + (version ?? 1) + '-' + (shot === 'whole' ? '整片' : String(shot).padStart(2, '0'));
+  return prefix + '-' + (version ?? 1) + '-' + (shot === 'whole' ? '整片' : String(numbers?.[shot - 1] ?? shot).padStart(2, '0'));
 }
 export function exportMarks(items, selection) {
   return items.filter(
@@ -24,32 +25,19 @@ export function detectCuts(onCut, onScore = () => {}) {
   let previous,
     before,
     previousTime,
+    beforeTime,
     change = 0,
     noise = 0,
     candidate;
-  function distance(a, b) {
-    let diff = 0;
-    const histogram = new Int16Array(64);
-    const bin = (p, i) => (p[i] >> 6) * 16 + (p[i + 1] >> 6) * 4 + (p[i + 2] >> 6);
-    for (let i = 0; i < a.length; i += 4) {
-      diff += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]);
-      histogram[bin(a, i)]++;
-      histogram[bin(b, i)]--;
-    }
-    const pixels = a.length / 4;
-    const spatial = diff / (pixels * 3 * 255);
-    const colors = histogram.reduce((sum, n) => sum + Math.abs(n), 0) / (2 * pixels);
-    return spatial * 0.72 + Math.min(spatial, colors) * 0.28;
-  }
   return (frame, time) => {
     // Never compare the two sides of a seek or a loop.
     if (previous && time > previousTime && time - previousTime < 0.32) {
-      const next = distance(previous, frame);
+      const next = frameDistance(previous, frame);
       // A flash comes back to its original frame. Require the changed scene
       // to last, and the transition to stand out above ordinary motion.
-      if (before && next < change * 0.8 && distance(before, frame) > change * 0.65) {
-        onScore(previousTime, change - next * 0.5);
-        if (candidate) onCut(previousTime);
+      if (before && next < change * 0.8 && frameDistance(before, frame) > change * 0.65) {
+        onScore(previousTime, change - next * 0.5, beforeTime);
+        if (candidate) onCut(previousTime, beforeTime);
       }
       candidate = next > Math.max(0.115, noise * 2.5 + 0.035) && next > change * 1.45;
       noise = noise * 0.85 + Math.min(next, 0.18) * 0.15;
@@ -59,6 +47,7 @@ export function detectCuts(onCut, onScore = () => {}) {
       candidate = false;
     }
     before = previous;
+    beforeTime = previousTime;
     previous = frame;
     previousTime = time;
   };
@@ -80,12 +69,16 @@ export function mountShots(video, root) {
     restoring = false,
     interrupted = false,
     manual = false,
+    exact = false,
     animation,
     scanner,
     resumeScan,
     interval,
     epoch = 0;
   const estimates = new Set();
+  // A take that leaves shots out shows their numbers in the whole storyboard.
+  let names;
+  const name = (i) => String(names?.[i] ?? i + 1).padStart(2, '0');
   let saved,
     advance,
     slack = 0.001,
@@ -93,7 +86,8 @@ export function mountShots(video, root) {
     onChange = () => {};
   const duration = () => video.duration;
   const stamp = (s) => s.toFixed(3).replace(/\.?0+$/, '') + ' 秒';
-  const end = () => saved?.end ?? starts[starts.indexOf(selected) + 1] ?? duration();
+  const end = () =>
+    saved?.end ?? (selected === null ? undefined : starts[starts.indexOf(selected) + 1]) ?? duration();
   const range = () =>
     saved ?? (selected === null ? null : { shot: starts.indexOf(selected) + 1, start: selected, end: end() });
   const enabled = (i) => active && i < starts.length && (i + 1 < starts.length || complete);
@@ -107,7 +101,8 @@ export function mountShots(video, root) {
       const range = button.disabled
         ? hint.textContent || '正在识别切点'
         : stamp(starts[i]) + ' – ' + stamp(starts[i + 1] ?? duration());
-      button.title = '镜头 ' + button.textContent + ' · ' + range;
+      if (button.textContent !== name(i)) button.textContent = name(i);
+      button.title = '镜头 ' + name(i) + (names ? ' · 本版第 ' + (i + 1) + ' 镜' : '') + ' · ' + range;
       button.setAttribute('aria-label', button.title);
     }
     merge.hidden = !!saved || !!wanted || !(selected > 0);
@@ -132,7 +127,7 @@ export function mountShots(video, root) {
         ...Array.from({ length: n }, (_, i) => {
           const button = root.ownerDocument.createElement('button');
           button.type = 'button';
-          button.textContent = String(i + 1).padStart(2, '0');
+          button.textContent = name(i);
           button.addEventListener('click', () => {
             if (enabled(i)) choose(starts[i]);
           });
@@ -202,8 +197,12 @@ export function mountShots(video, root) {
     if (trim?.isEditing()) return;
     if (!active || selected === null) return;
     const now = video.currentTime;
-    if (advance && now >= end() - 0.015) return advanceOnce();
-    if (now < selected - slack || now >= end() - (video.paused ? 0 : 0.015)) video.currentTime = selected;
+    // The clock runs up to one frame behind the picture. Leave a frame early,
+    // or the first frame of the next shot flashes by. A film that simply plays
+    // on into the next shot needs no margin.
+    const lead = video.paused || advance?.flows?.() ? 0.015 : 0.045;
+    if (advance && now >= end() - lead) return advanceOnce();
+    if (now < selected - slack || now >= end() - (video.paused ? 0 : lead)) video.currentTime = selected;
   }
   function schedule() {
     if (
@@ -277,11 +276,68 @@ export function mountShots(video, root) {
     }
     complete = true;
     if (persist && (!wanted || starts.length === wanted)) {
-      onPersist({ duration: duration(), shotStarts: starts.slice(), estimates: [...estimates], manual });
+      store();
     }
     hint.setAttribute('aria-live', 'polite');
     hint.textContent = noAccess && !manual && !wanted ? '可手动切分' : '';
     render();
+  }
+  const store = (key) =>
+    onPersist(
+      {
+        duration: duration(),
+        shotStarts: starts.slice(),
+        estimates: [...estimates],
+        manual,
+        ...(exact && !manual ? { exact } : {}),
+      },
+      ...(key ? [key] : []),
+    );
+  // Planned times and older records can be off by some frames, so a shot would
+  // begin or end with a flash of its neighbour. Correct them once per film.
+  async function sharpen(reach, back) {
+    const doc = root.ownerDocument;
+    const film = doc?.createElement('video');
+    if (!film?.load || starts.length < 2) return;
+    const current = epoch;
+    const stale = () => current !== epoch || manual || !!scanner || trim?.isEditing();
+    film.hidden = true;
+    try {
+      film.muted = true;
+      film.preload = 'auto';
+      film.crossOrigin = 'anonymous';
+      await new Promise((resolve, reject) => {
+        film.onloadeddata = resolve;
+        film.onerror = reject;
+        setTimeout(reject, 20000);
+        film.src = video.currentSrc || video.src;
+      });
+      const finder = cutFinder(film, doc);
+      const found = starts.slice();
+      for (let i = 1; i < found.length; i++) {
+        if (stale()) return;
+        const from = Math.max(found[i - 1] + 0.1, found[i] - reach);
+        const to = Math.min((found[i + 1] ?? duration()) - 0.1, found[i] + back);
+        if (to > from) found[i] = (await finder.find(from, to)) ?? found[i];
+      }
+      if (stale()) return;
+      const chosen = starts.indexOf(selected);
+      for (const t of [...estimates]) {
+        estimates.delete(t);
+        estimates.add(found[starts.indexOf(t)]);
+      }
+      starts = found;
+      if (chosen >= 0) selected = starts[chosen];
+      exact = true;
+      store();
+      render();
+    } catch {
+      // The planned times stay usable.
+    } finally {
+      film.onloadeddata = film.onerror = film.onseeked = null;
+      film.removeAttribute('src');
+      film.load();
+    }
   }
   function scan() {
     // Start only after the visible player has its first frame. The isolated
@@ -292,7 +348,8 @@ export function mountShots(video, root) {
     }
     hint.textContent = '识别中';
     hint.setAttribute('aria-live', 'off');
-    const candidates = [];
+    const candidates = [],
+      cuts = new Map();
     const s = root.ownerDocument.createElement('video');
     if (!s) {
       finish([], true);
@@ -310,19 +367,54 @@ export function mountShots(video, root) {
       const ctx = canvas.getContext('2d', { willReadFrequently: true });
       if (!ctx) return fallback();
       const sample = detectCuts(
-        (time) => {
-          if (insert(time)) render();
+        (time, from) => {
+          if (!insert(time)) return;
+          cuts.set(time, from);
+          render();
         },
-        (time, score) => {
-          if (score > 0.03) candidates.push({ time, score });
+        (time, score, from) => {
+          if (score > 0.03) candidates.push({ time, score, from });
         },
       );
       let last = -1,
         unchanged = 0,
         stepping = false,
         percent = -1;
-      const done = () => {
+      let settled = false,
+        refining = false;
+      const settle = () => {
+        settled = true;
         if (scanning()) finish(candidates, false, true);
+      };
+      // Every cut is known to one sample. Find its first frame before saving.
+      const done = async () => {
+        if (!scanning() || refining) return;
+        refining = true;
+        clearInterval(interval);
+        s.onended = null;
+        s.pause();
+        const finder = cutFinder(s, root.ownerDocument);
+        const chosen = new Set(starts);
+        const spare = candidates
+          .filter((c) => !chosen.has(c.time))
+          .sort((a, b) => b.score - a.score)
+          .slice(0, Math.max(0, wanted - starts.length));
+        try {
+          for (const [time, from] of cuts) {
+            const at = starts.includes(time) ? await finder.narrow(from, time) : time;
+            if (scanner !== s) return;
+            const i = starts.indexOf(time);
+            if (i > 0) starts[i] = at;
+          }
+          for (const c of spare) {
+            c.time = await finder.narrow(c.from, c.time);
+            if (scanner !== s) return;
+          }
+          exact = true;
+        } catch {
+          if (scanner !== s) return;
+        }
+        settle();
       };
       const readFrame = () => {
         if (!scanning() || s.readyState < 2 || s.seeking || s.currentTime - last < 0.015) return;
@@ -388,6 +480,8 @@ export function mountShots(video, root) {
       }, 16);
       resumeScan = () => {
         interrupted = false;
+        if (settled) return settle();
+        if (refining) return;
         unchanged = 0;
         if (s.error) return fallback();
         if (stepping) return readFrame();
@@ -471,7 +565,8 @@ export function mountShots(video, root) {
     release();
     if (animation != null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(animation);
     animation = null;
-    active = complete = manual = restoring = interrupted = false;
+    active = complete = manual = restoring = interrupted = exact = false;
+    names = undefined;
     marks?.replaceChildren();
     selected = null;
     starts = [];
@@ -517,12 +612,15 @@ export function mountShots(video, root) {
         prior &&
         Math.abs(prior.duration - duration()) < 0.1 &&
         valid(prior.shotStarts, true) &&
-        (!timed || (prior.manual && prior.shotStarts.length === timeline.length))
+        (!timed || ((prior.manual || prior.exact) && prior.shotStarts.length === timeline.length))
       ) {
         starts = prior.shotStarts.slice();
         manual = prior.manual;
         for (const t of prior.estimates) if (starts.includes(t)) estimates.add(t);
-        return finish();
+        exact = !!prior.exact;
+        finish();
+        if (!manual && !exact) sharpen(0.14, 0.03);
+        return;
       }
       if (timed) starts = timeline.slice();
       if (timed || wanted === 1) {
@@ -537,7 +635,9 @@ export function mountShots(video, root) {
             { duration: duration(), shotStarts: starts.slice(), estimates: [], manual: false },
             snapshot.timelineKey,
           );
-        return finish();
+        finish();
+        if (timed) sharpen(0.5, 0.5);
+        return;
       }
       render();
       scan();
@@ -556,6 +656,15 @@ export function mountShots(video, root) {
     range,
     cue,
     seek,
+    labels(list) {
+      if (String(names) === String(list)) return;
+      names = list;
+      refresh();
+    },
+    // The clip that is playing ends at this time after all.
+    retime(time) {
+      if (saved && time > saved.start) saved = { ...saved, end: time };
+    },
     // One-based shot at a time, or 0 while the film has no known cuts.
     at: (t) => (starts.length < 2 ? 0 : starts.filter((start) => start <= t + 0.001).length),
     chooseWhole: () => choose(null),

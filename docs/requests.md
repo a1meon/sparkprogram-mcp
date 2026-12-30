@@ -1,6 +1,6 @@
 # SparkAI 网站请求与返回字段
 
-**SparkProgram MCP 0.18.1 仅通过接口访问 SparkAI。** 登录使用本机独立窗口，生成、进度查询和画布读写直接请求服务端，不启动浏览器。工具列表及参数示例见 [README](https://github.com/a1meon/sparkprogram-mcp#readme)。
+**SparkProgram MCP 0.19.0 仅通过接口访问 SparkAI。** 登录使用本机独立窗口，生成、进度查询和画布读写直接请求服务端，不启动浏览器。工具列表及参数示例见 [README](https://github.com/a1meon/sparkprogram-mcp#readme)。
 
 ## MCP 常用操作与接口
 
@@ -12,6 +12,7 @@
 | 提交视频 | `POST /sys/v1/ai/video-generation/task` 返回 `taskId` | `spark_submit` 仅在标签一致且用户确认消耗额度后提交一次 |
 | 恢复任务 | 不写站点。读取本机回执，再按任务 ID 查一次进度接口 | `spark_resume` 用于上下文压缩或重启之后，只恢复同一账号和空间的任务，不会提交 |
 | 查询进度 | 普通视频用 `GET /sys/v1/ai/video-generation/task/{id}`，画布用 `GET /sys/v1/ai/task/{id}` | 后台按任务 ID 查询，`spark_delivery` 向原连接回传结果 |
+| 查找之前的片段 | 不发请求。合并本机回执和段落关联 | `spark_segments` 与播放器「其他片段」只列当前账号和空间的记录。按片段名播放时再查一次进度接口 |
 | 按段落 ID 查视频 | 本机按账号、空间和段落 ID 找到任务，再调用对应的进度接口 | `spark_paragraph` 可独立查找普通视频与画布视频。每次播放重新核对站点返回的临时地址。 |
 | 画布读写 | 对 `/sys/v1/canvases/{id}` 使用 `GET` 读取画布，使用 `PUT` 提交 `data` 与 `version` | 只操作已同步的画布，版本冲突时停止写入，提示重新读取 |
 
@@ -30,7 +31,7 @@
 - 只看静帧细节可传 `shot`、`start`、`end` 或 `frames`，不能与页码混用。仅在用户明确要求临时副本时使用 `local=true`。
 - 本机完整解码支持有帧数信息的 MP4，输入上限 128 MiB、185 秒、12000 帧和 4096×2160 像素总量。文件过大、超时或不兼容时保留原播放结果，不能据此声称看过。单份缓存超过 48 MiB 时仅返回当前结果。缓存内容和清理规则见 README。
 
-播放器在进度条两端显示当前时间和总时长，选中单镜时仍显示整片时间，并高亮该镜头的位置。模型名与分辨率并排显示在播放控件右侧，随版本切换更新。点分割图标后用上一帧、下一帧图标微调切点，画面停在所选位置。修改意见输入框固定高度，输入文字和意见列表可独立滚动。
+播放器在进度条两端显示当前时间和总时长，选中单镜时仍显示整片时间，并高亮该镜头的位置。模型名与分辨率并排显示在播放控件右侧，随版本切换更新。点分割图标后用上一帧、下一帧图标微调切点，画面停在所选位置。`spark_cut_list` 的 `board` 是最新分镜的槽位顺序，`takes` 里的 `slots` 是该版各镜头对应的槽位，`numbers` 是它们在当时分镜里的编号。对应关系单独存在本机 `board-*.json`，删除后各版恢复自己的编号，不影响任务和选片。修改意见输入框固定高度，输入文字和意见列表可独立滚动。
 
 播放器专用的十个工具声明 `visibility: ["app"]`，均不绑定新视图。每个选片夹只收纳同一段落及其修订版。读取、编辑和导出都由服务端核对任务范围，清单版本号也按范围计算。
 
@@ -46,7 +47,7 @@
 | `spark_cut_opinions` | 按当前任务、账号和空间保存 `opinions`。用 `spark_cut_list` 返回的 `opinionRevision` 检查冲突。每条包含 `shot`（整片用 `whole`）和 `text`，不影响选片、备注或生成。 |
 | `spark_cut_timeline` | 按 `key` 核对账号、空间及任务，单独保存 `timeline` 的任务 ID、时长、镜头起点、估算切点与手动校准标志，不改变选片版本。 |
 | `spark_cut_name` | 按任务与 `key` 验证当前账号和空间后保存本段 `segmentName`。使用项目简称加集、场、段编号。播放器按生成版次和镜头号补齐名称。准备视频草稿时也可传此字段，只有提交成功后才在本机记录，不进入 SparkAI 请求。 |
-| `spark_cut_edit` | 按 `revision` 保存顺序、起止秒、备注和 `keep`、`maybe`、`drop` 三档。整片使用 `shot: "whole"`，单镜用从 1 开始的序号。旧卡片可带 `baseItems` 合并无冲突的单项变更。 |
+| `spark_cut_edit` | 按 `revision` 保存顺序、起止秒、备注和 `keep`、`maybe` 两档，兼容旧记录里的 `drop`。整片使用 `shot: "whole"`，单镜用从 1 开始的序号。旧卡片可带 `baseItems` 合并无冲突的单项变更。 |
 | `spark_cut_export` | 需本段 `taskId`、`confirmExport: true` 和匹配的 `revision`。`selection` 为 `keep`（默认，仅采用）、`usable`（采用和备选）或 `all`（含不用）。返回 `jobId`。目录只由本机选择框提供。按版本保存完整视频，按标记生成 CSV / JSON 索引，整片与单镜分别记录。 |
 | `spark_cut_status` | 按 `jobId` 读取进度。成功返回 `path`（目录）、`bytes`（原片总字节数）、`files`（原片数）与 `entries`（标记数）。取消选择返回 `cancelled: true`。 |
 
@@ -54,7 +55,7 @@
 
 ## 导演 Skill 与 MCP 参数
 
-`spark_prepare` 和 `spark_canvas_prepare` 接受可选的 `paragraphId` 和 `suggestedDuration`。这两个字段仅供 MCP 处理。服务端生成请求只包含解析后的 `duration` 和正常的提示词、素材、模型及归属参数。用户指定秒数优先，缺省时采用本段建议的有效整数秒。全能参考为默认模式，视频编辑时长由原片决定。
+`spark_check` 和 `spark_canvas_prepare` 接受可选的 `paragraphId` 和 `suggestedDuration`。这两个字段仅供 MCP 处理。服务端生成请求只包含解析后的 `duration` 和正常的提示词、素材、模型及归属参数。用户指定秒数优先，缺省时采用本段建议的有效整数秒。全能参考为默认模式，视频编辑时长由原片决定。
 
 `spark_submit` 收到任务 ID 后，将本段关联保存到本机，返回 `paragraphId` 和 `paragraphLinked`。如本地保存失败，任务仍然有效，按原任务 ID 查询，禁止重复提交。提交结果未知时不建立关联。
 
@@ -279,6 +280,6 @@
 
 MCP 上传素材时使用对象存储 SDK 直接 PUT，小文件一次上传，大文件可能有初始化、分片与合并请求。播放、封面和下载使用对象存储 GET 或媒体地址，返回媒体字节或响应头。这些地址随素材和授权动态变化，不能由静态代码列出每次访问的具体 URL。
 
-清单涵盖页面可见的调用定义。MCP 注册 43 个工具，含 10 个播放器专用工具，未开放批量删除等额外操作。已接入直连的部分包括登录、模块及模型、项目标签、会话、普通视频与图片任务、作品读取、画布读写、素材上传、进度查询和下载。从 0.8.0 起 MCP 只走接口，部分特殊人像引用、网页上未同步的草稿及未识别的存储域名暂不支持，不会调用浏览器。
+清单涵盖页面可见的调用定义。MCP 注册 45 个工具，含 10 个播放器专用工具，未开放批量删除等额外操作。已接入直连的部分包括登录、模块及模型、项目标签、会话、普通视频与图片任务、作品读取、画布读写、素材上传、进度查询和下载。从 0.8.0 起 MCP 只走接口，部分特殊人像引用、网页上未同步的草稿及未识别的存储域名暂不支持，不会调用浏览器。
 
 本次静态核对的入口包括 [主页面脚本](https://ai.sparkprogram.cn/static/js/main-CZCkUV8m.js)、[网关客户端](https://ai.sparkprogram.cn/static/js/alova-clients-BPZm-v6l.js)、[会话](https://ai.sparkprogram.cn/static/js/ai-conversation-D30ztePe.js)、[任务](https://ai.sparkprogram.cn/static/js/video-generation-awaiting-Ck7BMnX2.js)、[生成参数](https://ai.sparkprogram.cn/static/js/use-generate-page-footer-layout-mode-CDc62DW6.js)、[作品](https://ai.sparkprogram.cn/static/js/assets-BufCct7O.js)、[画布编辑器](https://ai.sparkprogram.cn/static/js/editor-CPlv8GG0.js)、[画布数据](https://ai.sparkprogram.cn/static/js/modules-D2omyeG8.js)、[项目](https://ai.sparkprogram.cn/static/js/card.create-DyJ91P6U.js)、[反馈](https://ai.sparkprogram.cn/static/js/badcase-result-modal-CTYCboVr.js)和[对象存储](https://ai.sparkprogram.cn/static/js/date-Bso8pEZy.js)。网站更新后文件名和字段可能变化。

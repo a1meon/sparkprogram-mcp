@@ -1,0 +1,189 @@
+import test, { after } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+// The allowed folders are read once, so choose them before loading the service.
+const dir = await mkdtemp(join(tmpdir(), 'spark-board-'));
+process.env.SPARK_UPLOAD_ROOTS = dir;
+const { Runtime } = await import('../src/runtime.mjs');
+const { ReceiptStore } = await import('../src/receipts.mjs');
+const { ParagraphStore } = await import('../src/paragraphs.mjs');
+after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 }));
+
+const png = Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'), Buffer.alloc(32)]);
+const client = '00000000-0000-4000-8000-00000000000a';
+const tag = { primary: '海边' };
+const model = '离线模型';
+let files = 0;
+async function picture(name) {
+  const path = join(dir, ++files + name);
+  await writeFile(path, png);
+  return path;
+}
+async function service(t) {
+  const store = await mkdtemp(join(dir, 'store-'));
+  const site = { posts: [], uploads: [], sessions: [{ id: '1', title: '样片', tags: [{ id: '20' }] }], paid: [] };
+  t.mock.method(globalThis, 'fetch', async (address, { method, body }) => {
+    const path = address.pathname.replace('/sys/v1/', '');
+    const ok = (result) => Response.json({ status: 200, result });
+    if (method === 'POST') site.posts.push(path);
+    if (method === 'POST' && path === 'ai/conversation') {
+      const { title, tagIds } = JSON.parse(body);
+      const id = String(6 + site.sessions.length);
+      site.sessions.push({ id, title, tags: [{ id: tagIds[0] }] });
+      return ok(id);
+    }
+    if (method === 'POST' && path === 'ai/video-generation/task') {
+      site.paid.push(JSON.parse(body));
+      return ok({ taskId: String(899 + site.paid.length) });
+    }
+    if (path === 'ai/conversation/page') return ok(site.sessions);
+    if (path === 'ai/conversation-tag/enabled-list') return ok([{ id: '20', name: '海边' }]);
+    if (path === 'module/user/list') return ok([{ moduleCode: 'seedance_25' }]);
+    if (path === 'space/config/seedance-model-list')
+      return ok([{ endpointId: 'model', modelType: 3, modelTypeLabel: model }]);
+    throw Error('unexpected ' + method + ' ' + path);
+  });
+  const account = { token: 'test-only', uid: '123', spaceId: '42' };
+  const runtime = new Runtime({ read: async () => ({ ...account }), receipts: new ReceiptStore(store) });
+  const call = async (tool, input) => {
+    const active = runtime.clients.get(client);
+    if (active) {
+      active.paragraphs = new ParagraphStore(store);
+      active.media = {
+        upload: async (_, list) => {
+          site.uploads.push(...list.map((f) => f.path));
+          return list.map(() => ({ kind: 'image', url: 'users/2/1/image/a.png' }));
+        },
+      };
+    }
+    return runtime.call(client, tool, input);
+  };
+  await call('spark_sessions', {});
+  const submit = (draft) =>
+    call('spark_submit', { ticket: draft.ticket, tag, confirmSpend: true, autoDeliver: false });
+  return { site, call, submit };
+}
+
+const lines = (n) => Array.from({ length: n }, (_, i) => '镜头' + (i + 1) + '：海浪').join('\n');
+const at = (ids) => '沙滩黄昏\n' + lines(ids);
+const mark = (taskId, paragraphId, shot, decision = 'keep') => ({
+  taskId, paragraphId, source: 'session', shot, start: (shot - 1) * 2, end: shot * 2, decision, note: '',
+});
+
+// V1 has five shots. Shot 1 is kept from V1, shots 4 and 5 from V2.
+async function reviewed(t) {
+  const made = await service(t);
+  const { call, submit } = made;
+  let last;
+  const generate = async (n, more = {}) => {
+    const paragraphId = 'SD-AAAAA' + n;
+    const { checkId, question } = await call('spark_check', {
+      tag, session: '样片', model, resolution: '720p', ratio: '16:9', suggestedDuration: 10, segmentName: '海边8-5-1',
+      paragraphId, ...(last ? { supersedes: last } : {}), prompt: at(5), ...more,
+    });
+    const { id } = await submit(await call('spark_prepare', { checkId }));
+    last = paragraphId;
+    return { id, paragraphId, question };
+  };
+  const list = (take) => call('spark_cut_list', { taskId: take.id, paragraphId: take.paragraphId });
+  const keep = async (...items) => {
+    const { revision, items: old } = await list({ id: items[0].taskId, paragraphId: items[0].paragraphId });
+    return call('spark_cut_edit', { taskId: items[0].taskId, revision, items: [...old, ...items] });
+  };
+  const v1 = await generate(1);
+  const v2 = await generate(2);
+  await keep(mark(v1.id, v1.paragraphId, 1));
+  await keep(mark(v2.id, v2.paragraphId, 4), mark(v2.id, v2.paragraphId, 5), mark(v2.id, v2.paragraphId, 2, 'maybe'));
+  const revise = (storyboard, count, more = {}) =>
+    call('spark_check', {
+      tag, session: '样片', model, resolution: '720p', ratio: '16:9', suggestedDuration: 6, segmentName: '海边8-5-1',
+      paragraphId: 'SD-BBBBB9', supersedes: v2.paragraphId, prompt: at(count), storyboard, ...more,
+    });
+  return { ...made, generate, list, keep, revise, v1, v2 };
+}
+
+test('kept shots are left out, and every number stays consecutive', async (t) => {
+  const { site, call, submit, list, revise, v2 } = await reviewed(t);
+  const storyboard = [{ from: [1], reuse: 1 }, { from: [2] }, { from: [3] }, { from: [4], reuse: 2 }, { from: [5], reuse: 2 }];
+  const { checkId, question } = await revise(storyboard, 2);
+  assert.match(question.text, /重新生成：镜头 1（原 02）、镜头 2（原 03）/);
+  assert.match(question.text, /沿用已采用、不再生成：原 01 用 V1、原 04 用 V2、原 05 用 V2/);
+  assert.equal(site.paid.length, 2);
+  const { id } = await submit(await call('spark_prepare', { checkId }));
+  assert.equal(site.paid.length, 3);
+  const view = await list({ id, paragraphId: 'SD-BBBBB9' });
+  assert.equal(view.takes.length, 3);
+  assert.deepEqual(view.takes.map((v) => v.numbers), [undefined, undefined, [2, 3]]);
+  assert.deepEqual(view.takes[2].slots, [view.board[1], view.board[2]]);
+  assert.equal(view.board.length, 5);
+  // The next revision counts from this storyboard, not from the two shots.
+  const again = await call('spark_check', {
+    tag, session: '样片', model, resolution: '720p', ratio: '16:9', suggestedDuration: 6,
+    paragraphId: 'SD-CCCCC9', supersedes: 'SD-BBBBB9', prompt: at(1),
+    storyboard: [{ from: [1], reuse: 1 }, { from: [2] }, { from: [4], reuse: 2 }],
+  });
+  assert.match(again.question.text, /重新生成：镜头 1（原 02）/);
+  assert.match(again.question.text, /删除：原 03＋05/);
+  assert.ok(v2);
+});
+
+test('new, split and merged shots are numbered in order, without letters', async (t) => {
+  const { call, submit, list, revise } = await reviewed(t);
+  const storyboard = [
+    { from: [1], reuse: 1 }, { from: [2] }, { from: [2] }, { from: [3] }, {}, { from: [4, 5] },
+  ];
+  const { checkId, question } = await revise(storyboard, 5);
+  assert.match(
+    question.text,
+    /重新生成：镜头 1（原 02）、镜头 2（原 02）、镜头 3（原 03）、镜头 4（新增）、镜头 5（原 04＋05）/,
+  );
+  assert.doesNotMatch(question.text, /\d[AB]/);
+  const { id } = await submit(await call('spark_prepare', { checkId }));
+  const view = await list({ id, paragraphId: 'SD-BBBBB9' });
+  assert.deepEqual(view.takes[2].numbers, [2, 3, 4, 5, 6]);
+  assert.equal(new Set(view.board).size, 6);
+  // Shots that no longer exist keep their mark, but have no place in the film.
+  const slot = view.takes[1].slots[3];
+  assert.ok(!view.board.includes(slot));
+  assert.equal(view.items.length, 4);
+});
+
+test('only kept shots can be reused, and the prompt has to match', async (t) => {
+  const { site, revise } = await reviewed(t);
+  const rest = [{ from: [3] }, { from: [4], reuse: 2 }, { from: [5], reuse: 2 }];
+  // Shot 2 is only a backup, so it is generated again.
+  await assert.rejects(revise([{ from: [1], reuse: 1 }, { from: [2], reuse: 2 }, ...rest], 1), /原镜头 02 没有采用 V2/);
+  await assert.rejects(revise([{ from: [1], reuse: 1 }, { from: [2] }, ...rest], 5), /提示词有 5 个镜头.*需要生成 2 个/);
+  await assert.rejects(revise([{ from: [1], reuse: 1 }], 1), /不需要生成/);
+  await assert.rejects(revise([{ from: [9] }], 1), /没有镜头 9/);
+  assert.equal(site.paid.length, 2);
+});
+
+test('a bridge is made again but the kept shot stays, and warnings never block', async (t) => {
+  const { call, revise } = await reviewed(t);
+  const storyboard = [{ from: [1], reuse: 1 }, { from: [2] }, { from: [3] }, { from: [4], reuse: 2, bridge: true }, { from: [5], reuse: 2 }];
+  const { checkId, question } = await revise(storyboard, 3, {
+    continuity: { adjusted: '镜头 1 开头补写林夏已在门口、背对镜头', keep: '原 04，缺了它两人左右位置会反' },
+  });
+  assert.match(question.text, /镜头 3（原 04，只作衔接）/);
+  assert.match(question.text, /原 04 用 V2/);
+  assert.match(question.text, /\*\*衔接提醒：.*门口/);
+  assert.match(question.text, /\*\*强烈建议保留镜头：原 04/);
+  assert.deepEqual(question.options, ['按建议保留镜头，重新核对', '仍按以上内容生成', '修改参数', '取消']);
+  assert.ok((await call('spark_prepare', { checkId })).ticket);
+});
+
+test('a rewritten segment starts a new storyboard and older marks stay readable', async (t) => {
+  const { call, submit, list, revise, v1, v2 } = await reviewed(t);
+  const { checkId, question } = await revise([{}, {}, {}, {}, {}], 5);
+  assert.match(question.text, /镜头 5（新增）/);
+  assert.match(question.text, /删除：原 01＋02＋03＋04＋05/);
+  const { id } = await submit(await call('spark_prepare', { checkId }));
+  const view = await list({ id, paragraphId: 'SD-BBBBB9' });
+  assert.equal(view.items.length, 4);
+  assert.ok(!view.takes[0].slots.some((s) => view.board.includes(s)));
+  assert.deepEqual([v1.id, v2.id, id], view.takes.map((v) => v.taskId));
+});

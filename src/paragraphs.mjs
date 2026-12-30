@@ -86,11 +86,12 @@ async function legacyCandidates(api, a, current) {
   return tasks.map((task) => ({ taskId: task.id, scope: { conversationId: id(session.id) } }));
 }
 
-export async function lookupParagraph(api, store, a, current) {
-  const { paragraphId, taskId, latest, preview } = a;
+export async function lookupParagraph(api, store, a, current, named) {
+  const { taskId, latest, preview } = a;
+  const paragraphId = a.paragraphId ?? named?.records[0].paragraphId;
   check(!taskId || !latest, '请选择指定任务或最新版本中的一种。');
-  let records = await store.read(api.session, paragraphId);
-  const match = records.length ? 'paragraphId' : 'prompt';
+  let records = named?.records ?? (await store.read(api.session, paragraphId));
+  const match = named ? 'segmentName' : records.length ? 'paragraphId' : 'prompt';
   if (!records.length && a.ledgerPrompt) records = await legacyCandidates(api, a, current);
   if (!records.length)
     return {
@@ -106,7 +107,7 @@ export async function lookupParagraph(api, store, a, current) {
     createdAt,
     source: scope.canvasId ? 'canvas' : 'session',
   }));
-  const result = { paragraphId, match, versions };
+  const result = { ...(paragraphId ? { paragraphId } : {}), ...(named ? { segmentName: named.segmentName } : {}), match, versions };
   if (match === 'prompt') result.warning = '仅按账本提示词全文匹配，无法确认原任务的段落 ID。未保存关联。';
   if (records.length > 1 && !taskId && !latest)
     return {

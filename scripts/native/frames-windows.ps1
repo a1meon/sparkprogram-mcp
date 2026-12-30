@@ -87,6 +87,8 @@ try {
   for ($i = 0; $i -lt $n; $i++) {
     $x = ($i % $cols) * $cw
     $y = [Math]::Floor($i / $cols) * $ch
+    # A still for a new video has no frame and no label.
+    if ($p.plain) { $dc.DrawImage($pictures[$i], [Windows.Rect]::new($x, $y, $cw, $ch)); continue }
     $dc.DrawImage($pictures[$i], [Windows.Rect]::new($x + 1, $y + 1, $cw - 2, $ch - 2))
     $label = ' ' + $points[$i].ToString('0.0', $culture) + 's'
     $shot = @($shots | Where-Object { $points[$i] -ge $_ }).Count
@@ -100,6 +102,7 @@ try {
   $page.Render($sheet)
   $encoder = [Windows.Media.Imaging.JpegBitmapEncoder]::new()
   $encoder.QualityLevel = 80
+  if ($p.plain) { $encoder.QualityLevel = 94 }
   $encoder.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($page))
   $memory = [IO.MemoryStream]::new()
   $encoder.Save($memory)

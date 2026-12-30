@@ -273,12 +273,12 @@ test('another episode gets its own session, and an unclear one is asked before a
   const four = await call(A, 'spark_prepare', { ...three, segmentName: '海边4-1-1', newSession: '海边 第4集' });
   assert.equal(four.sessionCreated, true);
   // No episode anywhere: ask together with the other open questions.
-  const vague = { tag: show, prompt: '日落', newSession: '日落', ...video, ratio: undefined };
+  const vague = { tag: show, prompt: '日落', newSession: '日落', ...video, resolution: undefined };
   const open = await call(A, 'spark_prepare', vague);
-  assert.deepEqual(open.questions.map((q) => q.key), ['session', 'ratio']);
+  assert.deepEqual(open.questions.map((q) => q.key), ['session', 'resolution']);
   assert.equal(open.questions[0].options.at(-1), '新建会话「日落」');
   assert.equal(site.sessions.length, 4);
-  const kept = await call(A, 'spark_prepare', { ...vague, ratio: '16:9', session: '别的项目 第3集' });
+  const kept = await call(A, 'spark_prepare', { ...vague, resolution: '720p', session: '别的项目 第3集' });
   assert.equal(kept.session, '别的项目 第3集');
   assert.equal(site.sessions.length, 4);
   assert.equal(posts(site), 0);
@@ -419,7 +419,7 @@ test('damaged or old receipts are ignored and pruned without touching other file
   await writeFile(join(dir, bad), '{broken', { mode: 0o600 });
   await writeFile(join(dir, 'review-1.json'), '{}');
   assert.deepEqual(await store.list(account), []);
-  const old = new Date(Date.now() - 30 * 24 * 3600000);
+  const old = new Date(Date.now() - 200 * 24 * 3600000);
   await utimes(join(dir, bad), old, old);
   await utimes(join(dir, 'review-1.json'), old, old);
   await store.prune();
@@ -494,9 +494,9 @@ test('published schemas stay complete while validation keeps every original rule
 
 test('definitions stay within their context budget', () => {
   const visible = Object.entries(tools).filter(([n]) => !n.startsWith('spark_cut_'));
-  const size = visible.reduce((n, [name, t]) => n + name.length + t.description.length + JSON.stringify(inputSchema(t.schema)).length, 0);
-  assert.ok(instructions.length < 750, String(instructions.length));
-  assert.ok(size < 13000, String(size));
+  const size = visible.reduce((n, [name, t]) => n + name.length + t.description.length + JSON.stringify(inputSchema(t.listed ?? t.schema)).length, 0);
+  assert.ok(instructions.length < 830, String(instructions.length));
+  assert.ok(size < 14600, String(size));
   for (const [name, t] of visible) assert.ok(t.description.length < 90, name);
 });
 
@@ -640,6 +640,33 @@ test('the frame reader keeps the link in its private pipe and rejects broken ans
 });
 
 // A broken script would otherwise hide behind the local copy.
+test('a bridging still is one clean frame beside the cut, stored locally and never uploaded', async (t) => {
+  const store = new ParagraphStore(await folder(t));
+  const stills = await folder(t);
+  const { api } = film({ prompt: plan });
+  const asked = [];
+  const frames = async (link, options) => {
+    asked.push(options);
+    return { duration: 6, times: [options.start], jpeg: picture };
+  };
+  const see = (a) => watch(api, store, null, { taskId: '900', ...a }, { frames, stills });
+  const overview = await see({ frames: 1 });
+  const [, second] = overview.shotStarts;
+  const last = await see({ shot: 1, still: 'last' });
+  assert.ok(asked[1].plain && asked[1].start < second && asked[1].end < second);
+  const first = await see({ shot: 2, still: 'first' });
+  assert.ok(asked[2].start > second && asked[2].start < second + 0.1);
+  assert.notEqual(first.path, last.path);
+  assert.match(last.path, /第1镜-末帧\.jpg$/);
+  assert.deepEqual(await readFile(last.path), Buffer.from(picture, 'base64'));
+  assert.match(last.next, /未上传/);
+  assert.equal(last._image, undefined);
+  // The end of the film is known only to the decoder.
+  const end = await see({ shot: overview.shotStarts.length, still: 'last' });
+  assert.ok(end.time > 5.8 && end.time < 6);
+  await assert.rejects(see({ still: 'last' }), /起止时间/);
+});
+
 const native = ['darwin', 'win32'].includes(process.platform);
 test('the native frame reader starts here and reports a film it cannot open', { skip: !native }, async () => {
   const [exe, args] = await nativeCommand('frames');

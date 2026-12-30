@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { lstat, readdir, readFile, writeFile, rename, unlink } from 'node:fs/promises';
 import { z } from 'zod';
 import { check, hash } from './domain.mjs';
@@ -10,6 +10,8 @@ import { openFullscreen } from './fullscreen.mjs';
 import { openFolder } from './reveal.mjs';
 import { exportMarks } from './shot-controls.mjs';
 import { previewTask, recentPreviews } from './playback.mjs';
+import { otherSegments, segmentGroups } from './segments.mjs';
+import { boardSchema, boards, review } from './storyboard.mjs';
 
 const pid = z.string().regex(/^SD-[A-Z0-9]{6}$/);
 const taskId = z.string().regex(/^[\w-]{1,120}$/);
@@ -64,6 +66,8 @@ export const timelineSchema = z
     shotStarts: z.array(z.number().nonnegative()).min(1).max(120),
     estimates: z.array(z.number().positive()).max(119),
     manual: z.boolean(),
+    // Every cut was checked frame by frame.
+    exact: z.boolean().optional(),
   })
   .refine(
     ({ duration, shotStarts, estimates }) =>
@@ -129,6 +133,16 @@ async function read(store, session) {
   const save = () => writePrivate(file, library.parse(data));
   return { data, save };
 }
+// All segments of this account on this computer, newest first.
+export async function allSegments(store, session, receipts) {
+  const { data } = await read(store, session);
+  const nameOf = async (id, files) => {
+    const file = nameFile(store, session, id);
+    return files.has(basename(file)) ? readPrivate(file, segmentName).catch(() => undefined) : undefined;
+  };
+  const rows = receipts ? await receipts.list(session) : [];
+  return segmentGroups(store, session, { receipts: rows, links: data.links, nameOf });
+}
 export async function pickSummary(store, session, taskIds) {
   const { data } = await read(store, session);
   const summary = {};
@@ -145,6 +159,23 @@ export async function linkTake(store, session, paragraphId, taskId, prior) {
   data.links = data.links.filter((row) => row.taskId !== taskId);
   data.links.push({ paragraphId, taskId, ...(prior && prior !== paragraphId ? { prior } : {}) });
   await save();
+}
+const boardFile = (store, session, id) =>
+  join(store.dir, 'board-' + hash([session.uid, session.spaceId || '', id]) + '.json');
+export const saveBoard = (store, session, taskId, board) =>
+  writePrivate(boardFile(store, session, taskId), boardSchema.parse(board));
+// The boards are a separate record. Without them every take keeps its own numbers.
+async function readBoards(store, session, takes) {
+  const files = await Promise.all(
+    takes.map((t) => readPrivate(boardFile(store, session, t.taskId), boardSchema).catch(() => undefined)),
+  );
+  return boards(takes, new Map(takes.flatMap((t, i) => (files[i] ? [[t.taskId, files[i]]] : []))));
+}
+// What is kept of a segment, for the conversation and for the next revision.
+export async function storyboardOf(store, session, a) {
+  const { data } = await read(store, session);
+  const { takes, accepts } = await versions(store, session, data, a, []);
+  return review(takes, await readBoards(store, session, takes), data.items.filter(accepts));
 }
 // Number a revision family inside its original conversation (or canvas node).
 // Derive labels separately so old marks and the optimistic revision stay intact.
@@ -303,13 +334,18 @@ export async function savedShots(store, session, taskId) {
   const saved = await readPrivate(timelineFile(store, session, taskId), timelineSchema).catch(() => null);
   return saved?.taskId === taskId ? saved.shotStarts : undefined;
 }
+// Only a take that leaves shots out needs numbers other than its own.
+const numbersOf = ({ order, shots }) => {
+  const numbers = shots.map((slot) => order.indexOf(slot) + 1);
+  return numbers.some((n, i) => n !== i + 1) ? { numbers } : {};
+};
 const jobs = new WeakMap();
 export async function cutAction(
   api,
   store,
   tool,
   a,
-  { pick, read: fetchSource, showFilm = openFullscreen, reveal = openFolder } = {},
+  { pick, read: fetchSource, showFilm = openFullscreen, reveal = openFolder, receipts } = {},
 ) {
   const current = jobs.get(api);
   if (tool === 'spark_cut_status') {
@@ -373,10 +409,27 @@ export async function cutAction(
     const timeline = a.taskId
       ? readPrivate(timelineFile(store, api.session, a.taskId), timelineSchema).catch(() => undefined)
       : undefined;
-    const [saved, notes] = await Promise.all([
+    const [saved, notes, groups] = await Promise.all([
       timeline,
       a.taskId ? opinionData(store, api.session, a.taskId).catch(() => null) : null,
+      // A convenience. The current segment opens even if this cannot be read.
+      a.taskId ? allSegments(store, api.session, receipts).catch(() => []) : [],
     ]);
+    const others = otherSegments(groups, a.taskId, takes.map((t) => t.taskId));
+    const mapped = await readBoards(store, api.session, takes);
+    const whole = new Set(visible.filter((v) => v.shot === 'whole' && v.decision === 'keep').map((v) => v.taskId));
+    await Promise.all(
+      takes.map(async (take, i) => {
+        if (!mapped[i]) return;
+        Object.assign(take, { slots: mapped[i].shots, ...numbersOf(mapped[i]) });
+        // Known cuts let a better single shot take its place in a kept film.
+        if (!whole.has(take.taskId)) return;
+        const file = timelineFile(store, api.session, take.taskId);
+        const { shotStarts, duration } = (await readPrivate(file, timelineSchema).catch(() => null)) ?? {};
+        if (shotStarts?.length === take.slots.length) take.ends = [...shotStarts.slice(1), duration];
+      }),
+    );
+    const board = mapped.findLast(Boolean)?.order;
     const recent = previews.filter(accepts).map(({ taskId, source, shotCount }) => ({
       taskId,
       source,
@@ -388,6 +441,8 @@ export async function cutAction(
       takes,
       catalog,
       recent,
+      ...(others.length ? { others } : {}),
+      ...(board ? { board } : {}),
       ...(a.taskId
         ? {
             ...(notes ? { opinions: notes.opinions, opinionRevision: notes.opinionRevision } : {}),
@@ -414,6 +469,11 @@ export async function cutAction(
   check(!current || current.done, '已有视频正在导出。');
   const marks = exportMarks(visible, a.selection);
   check(marks.length > 0, '请先采用整片或镜头。');
+  const mapped = await readBoards(store, api.session, takes);
+  for (const [i, { taskId }] of takes.entries()) {
+    const take = catalog.find((t) => t.taskId === taskId);
+    if (take && mapped[i]) Object.assign(take, numbersOf(mapped[i]));
+  }
   const { exportOriginals } = await import('./export.mjs');
   const job = { jobId: randomUUID(), done: false, message: '请选择保存文件夹' };
   jobs.set(api, job);

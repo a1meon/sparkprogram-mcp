@@ -486,12 +486,9 @@ test('a pasted director block separates body, ID and seconds, never consumes sho
     const { run, state } = offline();
     const tool = canvas ? 'spark_canvas_prepare' : 'spark_prepare';
     const input = { ...args, ...(canvas ? { ...board, nodeId: 'n2' } : {}) };
-    const pending = await run(tool, input);
-    assert.deepEqual(
-      pending.questions.map((q) => q.key),
-      ['ratio'],
-    );
-    const draft = await run(tool, { ...input, ratio: '16:9' });
+    const draft = await run(tool, input);
+    assert.equal(draft.settings.ratio, '16:9');
+    assert.match(draft.question.text, /比例：16:9（默认）[\s\S]*时长：8 秒（Skill 建议）/);
     assert.equal(draft.paragraphId, paragraphId);
     assert.equal(draft.prompt, text);
     assert.equal(draft.settings.duration, 8);
@@ -816,6 +813,8 @@ test('all models default to reference, and only missing parameters need a choice
     assert.deepEqual(keys({ suggestedDuration: 31 }), ['resolution', 'ratio', 'duration']);
     assert.deepEqual(keys({ suggestedDuration: 6.5 }), ['resolution', 'ratio', 'duration']);
     assert.deepEqual(keys({ prompt: '第5秒灯灭。镜头持续8秒。' }), ['resolution', 'ratio', 'duration']);
+    // A new segment has a default frame. Everything else is still a question.
+    assert.deepEqual(keys({ isNew: true }), ['resolution', 'duration']);
   }
   const input = { model: video.model, resolution: '720p', suggestedDuration: 8 };
   const edit = selectVideo(list, { ...input, capability: '视频编辑' }).settings;
@@ -836,7 +835,7 @@ test('director duration is preserved through model selection, review and the act
       rounds.push(requestedSchema.required);
       return {
         action: 'accept',
-        content: rounds.length === 1 ? { model: video.model } : { resolution: '720p', ratio: '16:9' },
+        content: rounds.length === 1 ? { model: video.model } : { resolution: '720p' },
       };
     },
   };
@@ -848,7 +847,7 @@ test('director duration is preserved through model selection, review and the act
     (args) => run(tool, args),
     { signal: new AbortController().signal },
   );
-  assert.deepEqual(rounds, [['model'], ['resolution', 'ratio']]);
+  assert.deepEqual(rounds, [['model'], ['resolution']]);
   assert.deepEqual(draft.settings, { ...video, duration: 9 });
   assert.ok(!state.calls.some((c) => c.method === 'POST'));
   const review = await run('spark_review', { tag, session: '样片' });

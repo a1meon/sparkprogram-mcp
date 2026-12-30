@@ -43,6 +43,50 @@ const titles = {
   quality: '画质（auto 自动，low 低，medium 标准，high 高）',
 };
 
+// One plain message with everything the user agrees to: which files leave this
+// computer, where they go, and the settings that will be charged.
+export function confirmQuestion({ name, tag, tagSource, session, create, settings, sources = {}, uploads = [], prompt, shots = [], continuity = {} }) {
+  const note = (key) => (sources[key] ? '（' + sources[key] + '）' : '');
+  const { model, capability, ratio, resolution, duration, quality, count } = settings;
+  const lines = [
+    name && '段落：' + name,
+    '项目标签：' + [tag.primary, tag.secondary].filter(Boolean).join(' / ') + (tagSource === 'script' ? '（从提示词识别，请核对）' : ''),
+    session && '会话：' + session + (create ? '（新建）' : ''),
+    '模型：' + model,
+    capability && '模式：' + capability + note('capability'),
+    '比例：' + (ratio === 'adaptive' ? '自适应' : ratio) + note('ratio'),
+    resolution && '分辨率：' + resolution,
+    duration && '时长：' + (duration === -1 ? '由原片决定' : duration + ' 秒' + note('duration')),
+    quality && '画质：' + quality,
+    count && '张数：' + count,
+    ...shots,
+    '提示词：' + prompt.replace(/\s+/g, ' ').trim().slice(0, 40) + '…（共 ' + prompt.length + ' 字）',
+    uploads.length
+      ? '上传到 SparkAI（ai.sparkprogram.cn）的本机素材：' + uploads.map((f) => f.label + ' ' + f.name).join('、')
+      : '本次不上传新素材',
+  ].filter(Boolean);
+  const kind = duration ? '视频' : '图片';
+  const go = uploads.length ? '上传并生成' : '生成';
+  const { adjusted, keep } = continuity;
+  // A warning never takes the decision away. It only comes first.
+  const options = keep
+    ? ['按建议保留镜头，重新核对', '仍按以上内容' + go, '修改参数', '取消']
+    : ['确认同意，' + go, '修改参数', '取消'];
+  const notes = [adjusted && '衔接提醒：' + adjusted, keep && '强烈建议保留镜头：' + keep].filter(Boolean);
+  return {
+    // The choices are part of the text, so they survive in any client.
+    text:
+      '是否确认同意' + (uploads.length ? '上传素材并' : '') + '按以下参数生成' + kind + '？会消耗额度。\n' +
+      lines.map((line) => '- ' + line).join('\n') +
+      notes.map((note) => '\n**' + note + '**').join('') +
+      '\n请选择：\n' + options.map((o, i) => i + 1 + '. ' + o).join('\n'),
+    options,
+  };
+}
+// Progress messages are folded away by some clients. The last reply is not.
+export const showQuestion =
+  '本轮最后一条回复必须完整包含 question.text，不缩写，不写“见上方”，发出后结束本轮，等用户亲自选，不代选。客户端有点选提问工具时，同时用它给出 options。';
+
 // Do not turn an inferred setting into a user choice.
 export function askParameters(choices, input, session) {
   const questions = [];
@@ -70,15 +114,18 @@ export function askParameters(choices, input, session) {
     submitted: false,
     uploaded: false,
     questions,
-    next: '用客户端的可点击单选题逐项展示 questions，等用户选择后将答案与已有参数合并，再次调用原准备工具。无点选功能时按编号询问。不要代选或提交。',
+    next: '本轮最后一条回复里，把 questions 每一项的全部选项编号列出，客户端有点选提问工具时同时使用，然后等用户选。将答案与已有参数合并，再次调用原工具。不要代选或提交。',
   };
 }
+
+// The upload step needs an agreed check. Without one, only check and ask.
+export const stepFor = (tool, input) => (tool === 'spark_prepare' && !input.checkId ? 'spark_check' : tool);
 
 // Re-enter only the pre-upload preparation gate, never a submit or an uncertain request.
 export async function withSelections(server, tool, input, invoke, extra) {
   let args = input;
   let result = await invoke(args);
-  if (!['spark_prepare', 'spark_canvas_prepare', 'spark_review'].includes(tool)) return result;
+  if (!['spark_check', 'spark_prepare', 'spark_canvas_prepare', 'spark_review'].includes(tool)) return result;
   const selected = {};
   for (let round = 0; result.status === 'needs_parameters'; round++) {
     const pending = { ...result, selected };
@@ -94,7 +141,7 @@ export async function withSelections(server, tool, input, invoke, extra) {
       response = await server.elicitInput(
         {
           mode: 'form',
-          message: '请选择 SparkAI 生成参数。选完后仍需单独确认生成。',
+          message: '请选择 SparkAI 生成参数。选完后仍会在对话中列出全部参数请你确认。',
           requestedSchema: { type: 'object', properties, required: Object.keys(properties) },
         },
         { signal: extra.signal, relatedRequestId: extra.requestId },

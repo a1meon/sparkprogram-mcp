@@ -72,7 +72,7 @@ async function connect() {
   const visible = found.filter((t) => !t._meta?.ui?.visibility || t._meta.ui.visibility.includes('model'));
   const describe = (items) =>
     size(items.map((t) => ({ name: t.name, description: t.description, parameters: t.inputSchema })));
-  const usual = ['spark_prepare', 'spark_submit', 'spark_delivery', 'spark_tags', 'spark_new_session'];
+  const usual = ['spark_check', 'spark_prepare', 'spark_submit', 'spark_delivery', 'spark_tags', 'spark_new_session'];
   report.definitions = {
     tools: found.length,
     modelVisibleTools: visible.length,
@@ -216,23 +216,30 @@ const video = { model: 'Seedance 型号4', ratio: '16:9', resolution: '720p', su
 const deliver = async (call, { deliveryId }) => {
   while (!(await call('spark_delivery', { deliveryId })).done);
 };
+// The user agrees between these two steps.
+const agreed = async (call, input) => {
+  const { checkId, ...result } = await call('spark_check', input);
+  return checkId ? call('spark_prepare', { checkId }) : result;
+};
+const hasCheck = 'spark_check' in (await load('src/tools.mjs')).tools;
+const ready = (call, input) => (hasCheck ? agreed(call, input) : call('spark_prepare', input));
 await workflow('新会话到成片（首段）', {
   run: async (call) => {
     let draft;
     if (optimized)
-      draft = await call('spark_prepare', { newSession: '新片段', prompt, paragraphId: 'SD-AAAAA1', ...video });
+      draft = await ready(call, { newSession: '新片段', prompt, paragraphId: 'SD-AAAAA1', ...video });
     else {
       const known = await call('spark_tags', { script: prompt.slice(0, 40) });
       await call('spark_new_session', { title: '新片段', tag: known.tag });
-      draft = await call('spark_prepare', { tag: known.tag, session: '新片段', prompt, paragraphId: 'SD-AAAAA1', ...video });
+      draft = await ready(call, { tag: known.tag, session: '新片段', prompt, paragraphId: 'SD-AAAAA1', ...video });
     }
     await deliver(call, await call('spark_submit', { ticket: draft.ticket, tag: draft.tag.primary ? { primary: draft.tag.primary, secondary: draft.tag.secondary } : tag, confirmSpend: true }));
   },
 }, 3);
 await workflow('同段修改并重新生成', {
-  setup: (call) => call('spark_prepare', { tag, session: '样片', prompt, paragraphId: 'SD-AAAAA1', ...video }),
+  setup: (call) => ready(call, { tag, session: '样片', prompt, paragraphId: 'SD-AAAAA1', ...video }),
   run: async (call) => {
-    const draft = await call('spark_prepare', { session: '样片', prompt: prompt + '雨停。', paragraphId: 'SD-AAAAA2', supersedes: 'SD-AAAAA1', replace: true, ...video });
+    const draft = await ready(call, { session: '样片', prompt: prompt + '雨停。', paragraphId: 'SD-AAAAA2', supersedes: 'SD-AAAAA1', replace: true, ...video });
     await deliver(call, await call('spark_submit', { ticket: draft.ticket, tag, confirmSpend: true }));
   },
 }, 3);

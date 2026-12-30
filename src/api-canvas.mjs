@@ -271,6 +271,7 @@ export async function canvasAction(api, tool, args, saveMedia) {
 }
 
 export async function prepareNode(api, args) {
+  let sources;
   const c = await canvas(api, args, { live: true }),
     node = getNode(c.data, args.nodeId),
     d = node.data;
@@ -298,10 +299,13 @@ export async function prepareNode(api, args) {
     const options = selectVideo(await models(api), {
       ...args,
       capability: mode === 'first_last_frame' ? '全能参考' : capability,
+      // A ratio already chosen on the node is not ours to replace.
+      isNew: !args.supersedes && (!d.ratio || d.ratio === '16:9'),
     });
     if (options.pending) return { pending: options.pending };
     const { m } = options;
     settings = options.settings;
+    sources = { ...options.sources, ...(args.capability ? {} : { capability: '默认' }) };
     validateMedia(m, settings, refs);
     if (mode === 'first_last_frame') {
       check(refs.length === 2 && refs.every((r) => r.kind === 'image'), '请连接首帧和尾帧两张图片。');
@@ -370,7 +374,7 @@ export async function prepareNode(api, args) {
     settings,
     labels,
   };
-  return { result, request, isVideo, args, identity: canvasIdentity(updated) };
+  return { result, request, isVideo, args, sources, identity: canvasIdentity(updated) };
 }
 export function canvasIdentity(c) {
   return hash([c.scope, c.version, c.data, c.summary.tag]);

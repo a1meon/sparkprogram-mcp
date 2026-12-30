@@ -68,6 +68,8 @@ function run() {
   frames.forEach(function (f, i) {
     const x = (i % cols) * cw,
       y = (rows - 1 - Math.floor(i / cols)) * ch;
+    // A still for a new video has no frame and no label.
+    if (p.plain) return f.picture.drawInRect($.NSMakeRect(x, y, cw, ch));
     f.picture.drawInRect($.NSMakeRect(x + 1, y + 1, cw - 2, ch - 2));
     let shot = 0;
     shots.forEach(function (s, k) {
@@ -80,7 +82,7 @@ function run() {
   // Every cell has a black edge. A light corner means that nothing was drawn.
   const corner = sheet.colorAtXY(0, 0);
   if (corner.isNil() || Number(corner.alphaComponent) < 0.9) return say({ error: 'draw' });
-  const options = $.NSDictionary.dictionaryWithObjectForKey($(0.8), $.NSImageCompressionFactor);
+  const options = $.NSDictionary.dictionaryWithObjectForKey($(p.plain ? 0.94 : 0.8), $.NSImageCompressionFactor);
   const jpeg = sheet.representationUsingTypeProperties($.NSBitmapImageFileTypeJPEG, options);
   say({
     duration: duration,

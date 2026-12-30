@@ -454,7 +454,7 @@
         height: 10px;
         border: 1px solid Canvas;
       }
-      #controls:has(#trim:not([hidden])) > :is(.edit, .rail, #noteLine) {
+      #controls:has(#trim:not([hidden])) > :is(.edit, .rail) {
         display: none;
       }
       #deck #trim {
@@ -700,13 +700,13 @@
         gap: 7px;
         margin-top: 1px;
       }
-      #deck #versions {
+      #deck :is(#versions, #segmentPanel) {
         position: absolute;
         z-index: 2;
         bottom: calc(100% + 4px);
         left: 0;
         width: min(238px, 100%);
-        max-height: min(228px, var(--stage-height));
+        max-height: min(300px, var(--stage-height));
         grid-area: auto;
         contain: none;
         background: Canvas;
@@ -716,8 +716,27 @@
           0 10px 30px #00000029;
         transform-origin: 20% 100%;
       }
-      #deck #versions #options {
+      #deck #versions #options,
+      #deck #segmentPanel #segmentRows {
         flex: 0 1 auto;
+      }
+      #deck .transport {
+        position: relative;
+      }
+      #deck #segmentPanel {
+        left: auto;
+        right: 0;
+      }
+      #deck #segmentFind {
+        padding: 0 4px 5px;
+      }
+      #deck #segmentQuery {
+        width: 100%;
+        min-width: 0;
+      }
+      #deck #segmentRows p {
+        margin: 0;
+        padding: 7px 10px;
       }
       #deck #menuTitle,
       #deck #idLabel {
@@ -811,8 +830,7 @@
       #deck #maybe {
         --mark: var(--amber);
       }
-      #deck [data-mark='drop'],
-      #deck #drop {
+      #deck [data-mark='drop'] {
         --mark: var(--drop);
       }
       #deck #numbers [data-live]:not([aria-pressed='true']) {
@@ -832,6 +850,7 @@
         background: color-mix(in srgb, var(--mark) 65%, Canvas);
       }
       #deck #ratings {
+        position: relative;
         gap: 1px;
         color: var(--muted);
         padding-left: 6px;
@@ -856,6 +875,7 @@
         margin-left: 3px;
         color: var(--ink);
       }
+      #deck #segments[aria-expanded='true'],
       #deck #library[aria-expanded='true'],
       #deck #version[aria-expanded='true'] {
         background: var(--ink);
@@ -1001,16 +1021,21 @@
       }
       /* Marks and notes belong to picking. A revision is a separate request. */
       #deck #memo {
-        margin-right: 10px;
+        margin: 0 10px;
         position: relative;
       }
+      #deck #memo::before,
       #deck #memo::after {
         content: '';
         position: absolute;
-        right: -6px;
+        left: -6px;
         width: 1px;
         height: 14px;
         background: var(--line);
+      }
+      #deck #memo::after {
+        left: auto;
+        right: -6px;
       }
       #deck [data-opinion]::before {
         content: '';
@@ -1022,9 +1047,68 @@
         border-radius: 50%;
         background: var(--accent);
       }
+      /* A small bubble right above its own button. Nothing below it moves. */
       #deck #noteLine {
+        position: absolute;
+        right: 0;
+        bottom: calc(100% + 9px);
+        z-index: 6;
+        width: min(290px, calc(100vw - 24px));
         gap: 6px;
-        margin-top: 7px;
+        padding: 6px;
+        border: 1px solid var(--line);
+        border-radius: 11px;
+        background: Canvas;
+        color: var(--ink);
+        box-shadow: 0 8px 26px #0000001f;
+      }
+      #deck #noteLine[hidden] {
+        display: none;
+      }
+      #deck #ratings #saveNote {
+        min-height: 30px;
+        padding: 0 9px;
+      }
+      #deck #reuse {
+        flex: none;
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+        padding-top: 7px;
+        border-top: 1px solid var(--line);
+        font-size: 11px;
+      }
+      #deck #reuse[hidden] {
+        display: none;
+      }
+      #deck .reuseHead {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        gap: 2px 8px;
+      }
+      #deck #reuseNote {
+        color: var(--muted);
+      }
+      #deck #reuseShots {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        max-height: 58px;
+        overflow: hidden auto;
+        scrollbar-width: thin;
+      }
+      #deck #ideas .chip {
+        min-height: 26px;
+        padding: 0 8px;
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        font-variant-numeric: tabular-nums;
+      }
+      #deck #ideas .chip[aria-pressed='true'] {
+        color: var(--green);
+        border-color: color-mix(in srgb, var(--green) 55%, transparent);
+        background: color-mix(in srgb, var(--green) 11%, transparent);
       }
       #deck #note {
         flex: 1;
@@ -1121,7 +1205,7 @@
         color: var(--ink);
       }
       #deck #rows,
-      #deck #options {
+      #deck :is(#options, #segmentRows) {
         min-height: 0;
         flex: 1;
         overflow: auto;
@@ -1191,7 +1275,7 @@
         font-weight: 500;
       }
       #deck .take .clip,
-      #deck #options button {
+      #deck :is(#options, #segmentRows) button {
         display: block;
         text-align: left;
         min-width: 0;
@@ -1202,7 +1286,7 @@
         line-height: 17px;
         font-weight: 550;
       }
-      #deck #options button {
+      #deck :is(#options, #segmentRows) button {
         width: 100%;
         padding: 7px 10px;
         margin-bottom: 2px;
@@ -1215,17 +1299,17 @@
         top: 10px;
       }
       #deck .take .clip span,
-      #deck #options span {
+      #deck :is(#options, #segmentRows) span {
         display: block;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
       }
-      #deck #options button span {
+      #deck :is(#options, #segmentRows) button span {
         max-width: 92%;
       }
       #deck .take .clip .muted,
-      #deck #options .muted {
+      #deck :is(#options, #segmentRows) .muted {
         font-weight: 400;
         font-size: 10.5px;
         line-height: 15px;
@@ -1376,6 +1460,9 @@
         gap: 7px;
         border-radius: 9px;
       }
+      #deck #sortShots:not([hidden]) + #sequence {
+        margin-left: 0;
+      }
       #deck #actions:has(#sequence[hidden]) {
         justify-content: flex-end;
       }
@@ -1439,10 +1526,13 @@
         #deck #toggle svg {
           animation: swap-icon 200ms var(--ease);
         }
-        #deck :is(#trim, #ideas, #alert, #noteLine):not([hidden]) {
+        #deck #noteLine:not([hidden]) {
+          animation: open-menu 160ms var(--ease);
+        }
+        #deck :is(#trim, #ideas, #alert):not([hidden]) {
           animation: reveal-panel 240ms var(--ease);
         }
-        #deck #versions:not([hidden]) {
+        #deck :is(#versions, #segmentPanel):not([hidden]) {
           animation: open-menu 200ms var(--ease);
         }
         #deck .take .choices:not([hidden]) {
@@ -1538,6 +1628,13 @@
       @media (max-width: 679px) {
         #deck #suggest .label {
           display: none;
+        }
+      }
+      @media (max-width: 599px) {
+        /* Room for the kept shots, so that the button below stays in view. */
+        body:has(#deck:not([data-fullscreen]) #tray:not([hidden]) #ideas:not([hidden]) #reuse:not([hidden])) {
+          --tray-height: 218px;
+          --stage-height: 334px;
         }
       }
       @media (max-width: 599px) {
@@ -1661,7 +1758,7 @@
       #deck[data-fullscreen] #feedback:empty {
         display: none;
       }
-      #deck[data-fullscreen] #versions {
+      #deck[data-fullscreen] :is(#versions, #segmentPanel) {
         max-height: min(228px, 55dvh);
       }
       #deck[data-fullscreen] #tray {
@@ -1775,9 +1872,27 @@
             <button id="sound" aria-label="取消静音"></button>
             <input id="volume" type="range" aria-label="音量" min="0" max="1" step="0.01" value="1" />
             <span id="spec"><span id="modelName"></span><span id="resolution"></span></span>
+            <button id="segments" aria-controls="segmentPanel" aria-expanded="false" hidden></button>
             <button id="speed" title="切换播放速度" aria-label="切换播放速度">1×</button>
             <button id="exportQuick" aria-label="导出原片和选片索引" aria-controls="alert" disabled></button>
             <button id="full" aria-label="全屏"></button>
+            <div id="segmentPanel" class="dock" role="group" aria-label="同项目的其他片段" hidden>
+              <div class="line strip">
+                <span>其他片段</span>
+                <button class="end" id="closeSegments" aria-label="关闭片段列表"></button>
+              </div>
+              <div id="segmentFind" class="line" hidden>
+                <input
+                  id="segmentQuery"
+                  type="search"
+                  aria-label="查找片段"
+                  placeholder="片段名或会话"
+                  autocomplete="off"
+                  maxlength="80"
+                />
+              </div>
+              <div id="segmentRows"></div>
+            </div>
           </div>
         </div>
         <div class="line edit">
@@ -1826,9 +1941,8 @@
           <div id="ratings" class="line">
             <button id="keep">采用</button>
             <button id="maybe">备选</button>
-            <button id="drop">不用</button>
             <button id="memo">备注</button>
-            <button id="suggest" aria-controls="ideas" aria-expanded="false">修改意见</button>
+            <button id="suggest" aria-controls="ideas" aria-expanded="false">修改</button>
             <button
               id="library"
               aria-expanded="false"
@@ -1841,18 +1955,18 @@
               </svg>
               <span id="trayCount"></span>
             </button>
+            <div id="noteLine" class="line" role="group" aria-label="镜头备注" hidden>
+              <input
+                id="note"
+                type="text"
+                maxlength="120"
+                autocomplete="off"
+                placeholder="写下选片理由"
+                aria-label="选片备注"
+              />
+              <button id="saveNote">保存</button>
+            </div>
           </div>
-        </div>
-        <div id="noteLine" class="line" hidden>
-          <input
-            id="note"
-            type="text"
-            maxlength="120"
-            autocomplete="off"
-            placeholder="写下选片理由"
-            aria-label="选片备注"
-          />
-          <button id="saveNote">保存</button>
         </div>
         <div id="feedback" role="status"></div>
       </div>
@@ -1874,6 +1988,10 @@
           <div id="ideaRows" role="group" aria-label="本版修改意见，点击切换镜头"></div>
           <textarea id="copyText" aria-label="待发送意见" readonly hidden></textarea>
           <button id="copyIdeas" hidden>复制意见</button>
+          <div id="reuse" role="group" aria-label="不再生成已采用的镜头" hidden>
+            <div class="reuseHead"><span>不再生成已采用的镜头</span><span id="reuseNote" role="status"></span></div>
+            <div id="reuseShots"></div>
+          </div>
           <button id="sendIdeas" class="primary" disabled>
             <span id="sendLabel">提交到对话</span>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6" /></svg>
@@ -1905,7 +2023,8 @@
         <div id="actions" class="line">
           <span class="muted" id="total"></span>
           <button id="openFolder" hidden></button>
-          <button id="sequence" class="end">连播</button>
+          <button id="sortShots" class="end" title="按分镜顺序排列已采用的镜头" hidden>按分镜排序</button>
+          <button id="sequence" class="end">预览成片</button>
           <button id="render" class="primary" aria-controls="alert">导出</button>
         </div>
         <div id="alert" role="group" aria-label="导出本段原片和选片索引" hidden>
@@ -2009,9 +2128,10 @@
           if (spare.has(key) || !deck || deck.hidden) return;
           const { url, result } = checked(payload);
           const film = createFilm();
-          const item = { film, url, result };
+          const item = { film, url, result, key };
+          const kept = () => spare.get(item.key) === item;
           item.discard = () => {
-            if (spare.get(key) === item) spare.delete(key);
+            if (kept()) spare.delete(item.key);
             film.remove?.();
             film.removeAttribute('src');
             film.load();
@@ -2021,10 +2141,10 @@
           film.tabIndex = -1;
           film.style.aspectRatio = video.style.aspectRatio;
           film.addEventListener('loadedmetadata', () => {
-            if (spare.get(key) === item && clip.start > 0 && clip.start < film.duration)
+            if (kept() && clip.start > 0 && clip.start < film.duration)
               film.currentTime = clip.start;
           });
-          film.addEventListener('error', () => spare.get(key) === item && item.discard());
+          film.addEventListener('error', () => kept() && item.discard());
           spare.set(key, item);
           item.review = result.id === plan?.id ? null : desk.preload(result, canFollow);
           film.src = url;
@@ -2033,6 +2153,44 @@
         ready(clip) {
           const film = spare.get(spareKey(clip))?.film;
           return !!film && film.readyState >= 3 && !film.seeking && Math.abs(film.currentTime - clip.start) < 0.02;
+        },
+        // The exact cuts are known now. The waiting film goes to the new start.
+        move(clip, range) {
+          const item = spare.get(spareKey(clip));
+          const { start } = clip;
+          Object.assign(clip, range);
+          if (!item || start === clip.start) return;
+          spare.delete(item.key);
+          spare.set((item.key = spareKey(clip)), item);
+          if (item.film.readyState) item.film.currentTime = clip.start;
+        },
+        // The first and last frame of a clip that was marked with rough cuts.
+        async edges(payload, clip) {
+          const { url } = checked(payload);
+          const film = document.createElement('video');
+          film.hidden = true;
+          try {
+            film.muted = true;
+            film.preload = 'auto';
+            film.crossOrigin = 'anonymous';
+            await new Promise((resolve, reject) => {
+              film.onloadeddata = resolve;
+              film.onerror = reject;
+              setTimeout(reject, 8000);
+              film.src = url;
+            });
+            const finder = cutFinder(film, document);
+            const room = Math.min(0.25, (clip.end - clip.start) / 3);
+            const start = clip.start > 0.05 && (await finder.find(Math.max(0, clip.start - room), clip.start + room));
+            const end =
+              clip.end < film.duration - 0.08 &&
+              (await finder.find(clip.end - room, Math.min(film.duration - 0.03, clip.end + 0.05)));
+            return { start: start || clip.start, end: end || clip.end };
+          } finally {
+            film.onloadeddata = film.onerror = film.onseeked = null;
+            film.removeAttribute('src');
+            film.load();
+          }
         },
         swap(clip) {
           const item = spare.get(spareKey(clip));
@@ -2056,22 +2214,25 @@
       // Always resolve exactly the original task. A refreshed URL is confined
       // to the existing app view, and never becomes a chat attachment.
       async function refreshTake(result, target) {
+        const take = { taskId: target.taskId, source: target.source || 'session' };
+        const linked = result.paragraphId && result.match !== 'prompt';
         const payload = await request('spark_cut_play', {
-          taskId: target.taskId,
-          source: target.source || 'session',
-          ...(result.paragraphId && result.match !== 'prompt' ? { paragraphId: result.paragraphId } : {}),
-        });
+          ...take,
+          ...(linked ? { paragraphId: result.paragraphId } : {}),
+          // The exact task is enough when this computer has lost the paragraph link.
+        }).catch((reason) => (linked ? request('spark_cut_play', take) : Promise.reject(reason)));
         if (payload.structuredContent.id !== target.taskId || payload.structuredContent.display !== 'inline')
           throw Error();
         return payload;
       }
+      const sourceOf = (result) => result.source || (result.nodeId ? 'canvas' : 'session');
       function offerPlayback(result) {
         if (!quick || !canFollow || !result) return;
         const versions =
           result.state === 'multiple'
             ? result.versions
             : result.id
-              ? [{ taskId: result.id, source: result.source || 'session' }]
+              ? [{ taskId: result.id, source: sourceOf(result) }]
               : [];
         if (!versions?.length) return;
         const origin = view;
@@ -2179,14 +2340,49 @@
         if (pending) clearTimeout(pending.timer);
         pending = undefined;
       };
-      const disconnected = () => {
+      // The client may unload an older conversation and reconnect it only after
+      // this card is on screen again. Keep asking for a while. A card without a
+      // receipt on this computer can still open its film by the exact task ID.
+      const gaps = [1500, 3000, 6000, 12000, 25000];
+      let lost = 0,
+        again,
+        stalled;
+      async function recover(result) {
         stopFollowing();
-        show('任务已提交', '进度请看对话中的回传消息。');
-      };
-      const follow = ({ deliveryId, state = 'waiting' }) => {
+        const origin = view;
+        if (result.id) {
+          try {
+            const payload = await refreshTake(result, { taskId: result.id, source: sourceOf(result) });
+            if (origin !== view || !ready) return;
+            clear();
+            setBadge(result.paragraphId);
+            return replaceVideo(payload);
+          } catch {
+            if (origin !== view || !ready) return;
+          }
+        }
+        if (lost < gaps.length) {
+          show('正在找回视频', '正在重新连接原任务', 'busy');
+          again = setTimeout(() => origin === view && follow(result), gaps[lost++]);
+          return;
+        }
+        stalled = result;
+        show('暂时没有取到视频', result.id ? '点「播放」重新获取，不会重新生成。' : '请在对话中说“播放这条视频”。', 'notice');
+        offerPlayback(result);
+      }
+      document.addEventListener?.('visibilitychange', () => {
+        if (document.visibilityState !== 'visible' || !stalled || !ready) return;
+        const result = stalled;
+        clear();
+        setBadge(result.paragraphId);
+        show('正在找回视频', '正在重新连接原任务', 'busy');
+        follow(result);
+      });
+      const follow = (result) => {
+        const { deliveryId, state = 'waiting' } = result;
         if (!canFollow || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(deliveryId)) return;
         const id = ++sequence;
-        pending = { id, deliveryId, timer: setTimeout(disconnected, 25000) };
+        pending = { id, deliveryId, result, timer: setTimeout(() => recover(result), 25000) };
         send({
           id,
           method: 'tools/call',
@@ -2198,6 +2394,9 @@
       };
       const clear = () => {
         view++;
+        clearTimeout(again);
+        lost = 0;
+        stalled = undefined;
         clearTimeout(firstFrameTimer);
         retried = false;
         cancelSwitch?.();
@@ -2222,16 +2421,20 @@
         const origin = view;
         if (retry && ((canFollow && result?.id) || original)) {
           show('正在重新加载视频', '刷新专属播放器中的原视频', 'busy');
-          try {
-            const payload =
-              canFollow && result?.id
-                ? await refreshTake(result, { taskId: result.id, source: result.source })
+          const known = canFollow && result?.id;
+          for (const gap of known ? [0, ...gaps.slice(0, 4)] : [0]) {
+            try {
+              if (gap) await new Promise((done) => (again = setTimeout(done, gap)));
+              if (origin !== view || !ready) return;
+              const payload = known
+                ? await refreshTake(result, { taskId: result.id, source: sourceOf(result) })
                 : { structuredContent: result, _meta: { 'sparkprogram/video': original } };
-            if (origin !== view || !ready) return;
-            replaceVideo(payload);
-            return;
-          } catch {
-            if (origin !== view || !ready) return;
+              if (origin !== view || !ready) return;
+              replaceVideo(payload);
+              return;
+            } catch {
+              if (origin !== view || !ready) return;
+            }
           }
         }
         show(
@@ -2317,11 +2520,12 @@
         // Match just the outstanding read for this particular submission.
         // Late replies after cancellation, teardown or replacement are inert.
         const update = pending && data.id === pending.id && !data.method;
+        const { id: taskId, nodeId } = (update && pending.result) || {};
         if (!update && data.method !== 'ui/notifications/tool-result') return;
         const payload = update ? data.result : data.params;
         const result = payload?.structuredContent;
         if (update && (data.error || payload?.isError || result?.deliveryId !== pending.deliveryId))
-          return disconnected();
+          return recover(pending.result);
         if (
           plan?.id &&
           plan.id === result?.id &&
@@ -2342,7 +2546,9 @@
           if (result.state === 'no_preview' && canFollow && result.id && result.display !== 'unavailable')
             return error(result);
           if (['multiple', 'ready'].includes(result.state)) offerPlayback(result);
-          if (result.done === false && (update || result.submission === 'observed')) follow(result);
+          // A progress reply does not repeat the task ID. The card needs it later.
+          if (result.done === false && (update || result.submission === 'observed'))
+            follow({ id: taskId, nodeId, ...result });
           return;
         }
         try {
@@ -2495,7 +2701,7 @@
         method: 'ui/initialize',
         params: {
           protocolVersion: '2026-01-26',
-          appInfo: { name: 'sparkprogram-player', version: '13.0.0' },
+          appInfo: { name: 'sparkprogram-player', version: '14.0.0' },
           appCapabilities: {},
         },
       });

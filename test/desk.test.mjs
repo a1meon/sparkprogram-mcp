@@ -47,6 +47,9 @@ function fixture(
     opinions = new Map(),
     hostContext,
     waits = false,
+    others,
+    versions = takes,
+    board,
   } = {},
 ) {
   const html = playerDocument(),
@@ -174,9 +177,11 @@ function fixture(
       if (name === 'spark_cut_list')
         data = {
           items,
-          takes: linked ? takes : [],
+          takes: linked ? versions : [],
           catalog,
           recent,
+          others,
+          board,
           revision: token(),
           timelineKey: a.taskId.padStart(64, '0'),
           timeline: timelines.get(a.taskId),
@@ -223,7 +228,12 @@ function fixture(
       }
       observe() {}
     },
-    setTimeout,
+    // The page's own time limits must not keep a finished test process open.
+    setTimeout: (...args) => {
+      const timer = setTimeout(...args);
+      if (args[1] > 5000) timer.unref?.();
+      return timer;
+    },
     clearTimeout,
     setInterval,
     clearInterval,
@@ -244,7 +254,7 @@ function fixture(
     video,
     messages,
     events,
-    newest: () => videos.at(-1),
+    newest: () => videos.filter((v) => !v.hidden).at(-1),
     videos,
     requests,
     items: () => items,
@@ -294,7 +304,7 @@ test('whole and shot feedback are independent of ratings, saved by version and s
   const posts = () => messages.filter((m) => m.method === 'ui/message');
   n.suggest.click();
   assert.equal(n.ideas.hidden, false);
-  assert.equal(n.suggest.children[1].textContent, '修改意见');
+  assert.equal(n.suggest.children[1].textContent, '修改');
   assert.notEqual(n.suggest.children[0].children[0].d, n.memo.children[0].children[0].d);
   assert.equal(n.sendIdeas.disabled, true);
   for (const [i, text] of [
@@ -708,6 +718,12 @@ test('tray has just segment-local icon filters, with counts, titles and screen r
     assert.equal(button.children[1].textContent, String(count));
     assert.equal(button.title, label);
     assert.equal(button['aria-label'], label + '，' + count + ' 条');
+    if (id === 'rejected') {
+      // No longer offered. The tab only appears for marks from older versions.
+      assert.equal(button.hidden, true);
+      assert.equal(n.drop, undefined);
+      continue;
+    }
     button.click();
     assert.equal(button['aria-pressed'], 'true');
   }
@@ -977,7 +993,7 @@ test('the default whole take has its own decision, note, search result and playb
   const { n, video, items, requests } = fixture();
   await flush();
   assert.equal(n.whole['aria-pressed'], 'true');
-  for (const key of ['keep', 'maybe', 'drop', 'memo']) assert.equal(n[key].disabled, false);
+  for (const key of ['keep', 'maybe', 'memo']) assert.equal(n[key].disabled, false);
   video.currentTime = 3.7;
   n.maybe.click();
   await flush();
@@ -1027,12 +1043,12 @@ test('the default whole take has its own decision, note, search result and playb
   video.currentTime = 6;
   video.emit('ended');
   assert.equal(video.paused, true);
-  assert.equal(n.sequence.textContent, '连播');
-  n.drop.click();
+  assert.equal(n.sequence.textContent, '预览成片');
+  n.maybe.click();
   await flush();
   assert.equal(items()[0].note, '整条节奏好');
   assert.match(n.total.textContent, /1 镜.*2\.0 秒/);
-  n.drop.click();
+  n.maybe.click();
   await flush();
   assert.equal(items().length, 1);
   assert.equal(n.whole.dataset.mark, undefined);
@@ -1091,6 +1107,41 @@ const decode = (film) => {
   film.emit('loadedmetadata');
   film.readyState = 4;
 };
+test('other segments open from their own panel and never appear among the versions', async () => {
+  const other = { taskId: '77', source: 'canvas', paragraphId: B, segmentName: '海边8-5-2', versions: 3, resolution: '720p', session: '海边 第8集' };
+  const { n, requests } = fixture(true, { others: [other, { ...other, taskId: '78', versions: 0 }, { ...other, taskId: '10' }] });
+  await flush();
+  n.version.click();
+  const versions = n.options.children.map((b) => b.value);
+  assert.ok(!versions.includes('77'));
+  assert.equal(versions.filter((id) => id === '10').length, 1, 'a listed take is not repeated');
+  assert.equal(versions.at(-1), '78', 'an earlier take of this segment is a version');
+  assert.equal(n.segments.hidden, false);
+  n.segments.click();
+  assert.equal(n.versions.hidden, true, 'only one menu is open');
+  assert.equal(n.segmentFind.hidden, true);
+  const [row, ...rest] = n.segmentRows.children;
+  assert.equal(rest.length, 0);
+  assert.match(row.title, /海边8-5-2 · SD-[A-Z0-9]{6} · 3 版 · 720p · 海边 第8集/);
+  row.click();
+  await flush();
+  assert.equal(n.segmentPanel.hidden, true);
+  assert.equal(requests.findLast((r) => r.name === 'spark_cut_play').a.taskId, '77');
+
+  const many = Array.from({ length: 9 }, (_, i) => ({ ...other, taskId: '8' + i, segmentName: '海边9-1-' + (i + 1) }));
+  const long = fixture(true, { others: many });
+  await flush();
+  long.n.segments.click();
+  assert.equal(long.n.segmentFind.hidden, false);
+  long.n.segmentQuery.value = '9-1-4';
+  long.n.segmentQuery.oninput();
+  assert.deepEqual(long.n.segmentRows.children.map((b) => b.value), ['83']);
+
+  const none = fixture(true);
+  await flush();
+  assert.equal(none.n.segments.hidden, true);
+});
+
 test('a sequence prepares the next films behind the current one and switches without a pause or a request', async () => {
   const initial = [clip('10', 1), clip('10', 2), clip('11', 2), clip('10', 3)];
   const { n, video, videos, requests } = fixture(true, { waits: true, initial });
@@ -1136,7 +1187,7 @@ test('a sequence prepares the next films behind the current one and switches wit
   later.currentTime = 6;
   later.emit('ended');
   await flush();
-  assert.equal(n.sequence.textContent, '连播');
+  assert.equal(n.sequence.textContent, '预览成片');
   assert.equal(later.loop, true);
 });
 
@@ -1165,7 +1216,7 @@ test('a film that is not ready in time is awaited once, and stopping releases ev
   assert.ok(videos.some((v) => v.mounted && v.className === 'ahead standby'));
   n.sequence.click();
   await flush();
-  assert.equal(n.sequence.textContent, '连播');
+  assert.equal(n.sequence.textContent, '预览成片');
   assert.ok(!videos.some((v) => v.mounted && v.className === 'ahead standby'));
   assert.equal(slow.paused, true);
   // A chosen version always asks for a current link.
@@ -1199,7 +1250,7 @@ test('stopping while the next film is still loading keeps the current film', asy
   assert.equal(slow.hasAttribute('src'), false);
   assert.match(n.version.title, /V1/);
   assert.equal(n.switchLabel.hidden, true);
-  assert.equal(n.sequence.textContent, '连播');
+  assert.equal(n.sequence.textContent, '预览成片');
 });
 
 test('the actual embedded player compares a shot, saves three decisions, reorders, plays and exports from the card', async () => {
@@ -1251,14 +1302,14 @@ test('the actual embedded player compares a shot, saves three decisions, reorder
   n.maybe.click();
   await flush();
   n.numbers.children[2].click();
-  n.drop.click();
+  n.maybe.click();
   await flush();
   n.numbers.children[0].click();
   n.keep.click();
   await flush();
   assert.deepEqual(
     items().map((v) => v.decision),
-    ['keep', 'maybe', 'drop', 'keep'],
+    ['keep', 'maybe', 'maybe', 'keep'],
   );
   n.library.click();
   await flush();
@@ -1422,4 +1473,96 @@ test('a segment is renamed in place of its title, without another row', async ()
   assert.deepEqual([n.menuTitle.hidden, n.segmentName.hidden], [false, true]);
   assert.ok(!requests.some((q) => q.name === 'spark_cut_name'));
   assert.equal(n.nameLine, undefined);
+});
+
+// V1 made shots 1 to 3 of a storyboard with four. V2 made only 2, 3 and 4.
+const boarded = {
+  board: [1, 2, 3, 4],
+  versions: [
+    { ...takes[0], version: 1, slots: [1, 2, 3] },
+    { ...takes[1], version: 2, slots: [2, 3, 4], numbers: [2, 3, 4] },
+  ],
+};
+test('kept shots can be left out of the next revision, one version per shot, and an edited shot never', async () => {
+  const none = fixture(true, boarded);
+  await flush();
+  none.n.suggest.click();
+  assert.equal(none.n.reuse.hidden, true, 'nothing to choose without a kept shot');
+
+  const initial = [clip('10', 1), clip('10', 2), clip('11', 1), clip('11', 3), { ...clip('10', 3), decision: 'maybe' }];
+  const { n, messages } = fixture(true, { ...boarded, initial });
+  await flush();
+  n.suggest.click();
+  const chips = () => n.reuseShots.children;
+  const on = () => chips().filter((c) => c['aria-pressed'] === 'true').map((c) => c.textContent);
+  assert.deepEqual(chips().map((c) => c.textContent), ['01 · V1', '02 · V2', '02 · V1', '04 · V2']);
+  assert.deepEqual(on(), []);
+  assert.equal(n.sendIdeas.disabled, true);
+  for (const i of [0, 1, 2, 3]) chips()[i].click();
+  assert.deepEqual(on(), ['01 · V1', '02 · V1', '04 · V2']);
+  assert.equal(n.reuseNote.textContent, '重新生成 03');
+  assert.equal(n.sendIdeas.disabled, false, 'no opinion is needed');
+  n.numbers.children[1].click();
+  n.changeText.value = '转身慢一点';
+  n.changeText.oninput();
+  assert.deepEqual(on(), ['01 · V1', '04 · V2']);
+  assert.ok(chips()[1].disabled && chips()[2].disabled);
+  assert.match(chips()[1].title, /会重新生成/);
+  assert.equal(n.reuseNote.textContent, '重新生成 02、03');
+  n.sendIdeas.click();
+  await flush();
+  const [{ params }] = messages.filter((m) => m.method === 'ui/message');
+  const { text } = params.content[0];
+  assert.match(text, /镜头 02  转身慢一点/);
+  assert.match(text, /不再生成，沿用已采用的：镜头 01 用 V1（该版第 1 镜）、镜头 04 用 V2（该版第 3 镜）/);
+  assert.match(text, /需要重新生成：镜头 02、03/);
+  assert.match(text, /站位、动作、情绪.*强烈建议保留，由我决定/);
+  assert.match(text, /从 1 连续编号/);
+});
+test('nothing is sent when every shot is already kept', async () => {
+  const initial = [clip('10', 1), clip('10', 2), clip('10', 3), clip('11', 3)];
+  const { n } = fixture(true, { ...boarded, initial });
+  await flush();
+  n.suggest.click();
+  for (const chip of n.reuseShots.children) chip.click();
+  assert.match(n.reuseNote.textContent, /全部已采用/);
+  assert.equal(n.sendIdeas.disabled, true);
+});
+test('the preview follows the storyboard, and a partial take shows its original shot numbers', async () => {
+  const whole = { ...clip('10', 1), shot: 'whole', start: 0, end: 6 };
+  const versions = [{ ...boarded.versions[0], ends: [2, 4, 6] }, boarded.versions[1]];
+  const { n, video, newest, items } = fixture(true, { ...boarded, versions, initial: [clip('11', 1), whole] });
+  await flush();
+  n.library.click();
+  await flush();
+  // Shot 2 comes from V2, the rest of V1 stays around it.
+  assert.match(n.total.textContent, /3 镜.*6\.0 秒.*还缺 04/);
+  n.sequence.click();
+  await flush();
+  assert.equal(n.sequence.textContent, '停止预览');
+  assert.equal(video.currentTime, 0);
+  video.currentTime = 1.99;
+  video.emit('timeupdate');
+  await flush();
+  assert.ok(newest().src.includes('/11.mp4'));
+  n.sequence.click();
+  await flush();
+
+  const partial = fixture(true, { ...boarded, start: takes[1], initial: [clip('11', 3), clip('10', 1)] });
+  await flush();
+  assert.deepEqual(partial.n.numbers.children.map((b) => b.textContent), ['02', '03', '04']);
+  assert.match(partial.n.numbers.children[0].title, /镜头 02 · 本版第 1 镜/);
+  partial.n.library.click();
+  await flush();
+  assert.equal(partial.n.sortShots.hidden, false);
+  partial.n.sortShots.click();
+  await flush();
+  assert.deepEqual(partial.items().map((v) => v.taskId), ['10', '11']);
+  assert.equal(partial.n.sortShots.hidden, true);
+  // A newly kept shot joins at its place instead of at the end.
+  partial.n.numbers.children[0].click();
+  partial.n.keep.click();
+  await flush();
+  assert.deepEqual(partial.items().map((v) => [v.taskId, v.shot]), [['10', 1], ['11', 1], ['11', 3]]);
+  assert.equal(items().length, 2);
 });

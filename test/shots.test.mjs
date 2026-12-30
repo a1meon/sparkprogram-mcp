@@ -140,7 +140,7 @@ function fixture(starts, count, scanner) {
   return { nodes, list, root, controller, video, handlers };
 }
 
-test('all numbers appear upfront and unlock sequentially, even while playing an earlier take', (t) => {
+test('all numbers appear upfront and unlock sequentially, even while playing an earlier take', async (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const scanner = {
     currentTime: 0,
@@ -170,6 +170,7 @@ test('all numbers appear upfront and unlock sequentially, even while playing an 
   for (let n = 40; n < 79; n++) sample(n * 0.1, n < 59 ? 57 : 240);
   assert.equal(list.children.length, 3);
   scanner.onended();
+  await settle(scanner, () => !locked().includes(true));
   assert.deepEqual(locked(), [false, false, false]);
   assert.equal(video.currentTime, 0);
   nodes['#whole'].click();
@@ -177,7 +178,7 @@ test('all numbers appear upfront and unlock sequentially, even while playing an 
   controller.reset();
 });
 
-test('too few transitions preserve the planned count with an estimate and manual correction', (t) => {
+test('too few transitions preserve the planned count with an estimate and manual correction', async (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const scanner = {
     currentTime: 0,
@@ -194,6 +195,7 @@ test('too few transitions preserve the planned count with an estimate and manual
     t.mock.timers.tick(25);
   }
   scanner.onended();
+  await settle(scanner, () => list.children.every((b) => !b.disabled));
   assert.equal(list.children.length, 4);
   assert.equal(nodes['#hint'].textContent, '');
   assert.ok(list.children.every((b) => !b.disabled && !b.title.includes('估算')));
@@ -204,6 +206,14 @@ test('too few transitions preserve the planned count with an estimate and manual
   list.children[1].click();
   assert.equal(video.currentTime, 2.25);
 });
+// The scan ends by seeking to the exact frame of every cut.
+async function settle(decoder, done) {
+  for (let i = 0; i < 400 && !done(); i++) {
+    decoder.onseeked?.();
+    for (let k = 0; k < 6; k++) await Promise.resolve();
+  }
+  assert.ok(done());
+}
 function idleDecoder() {
   return {
     currentTime: 0,
@@ -230,11 +240,13 @@ test('blocked or stalled muted playback switches to sampling by seeking without 
     for (let i = 0; i < 200 && !saved.length; i++) {
       t.mock.timers.tick(16);
       decoder.onseeked?.();
+      for (let k = 0; k < 6; k++) await Promise.resolve();
     }
     assert.equal(saved.length, 1);
+    assert.equal(saved[0].exact, true);
     assert.equal(saved[0].shotStarts.length, 3);
-    assert.ok(Math.abs(saved[0].shotStarts[1] - 2) < 0.15);
-    assert.ok(Math.abs(saved[0].shotStarts[2] - 5) < 0.15);
+    assert.ok(Math.abs(saved[0].shotStarts[1] - 2) < 0.011);
+    assert.ok(Math.abs(saved[0].shotStarts[2] - 5) < 0.011);
     assert.deepEqual(saved[0].estimates, []);
     assert.ok(list.children.every((b) => !b.disabled));
     assert.equal(nodes['#seekMarks'].children.length, 2);
@@ -243,7 +255,7 @@ test('blocked or stalled muted playback switches to sampling by seeking without 
     controller.reset();
   }
 });
-test('throttled decoding fills skipped frames without losing the first transition', (t) => {
+test('throttled decoding fills skipped frames without losing the first transition', async (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const decoder = idleDecoder();
   const { controller, video } = fixture(undefined, 3, decoder);
@@ -253,13 +265,13 @@ test('throttled decoding fills skipped frames without losing the first transitio
   decoder.currentTime = 3.25;
   t.mock.timers.tick(16);
   assert.ok(decoder.currentTime < 0.32);
-  for (let i = 0; i < 100 && !saved.length; i++) decoder.onseeked?.();
+  await settle(decoder, () => saved.length);
   assert.equal(saved.length, 1);
-  assert.ok(Math.abs(saved[0].shotStarts[1] - 2) < 0.15);
+  assert.ok(Math.abs(saved[0].shotStarts[1] - 2) < 0.011);
   assert.equal(video.currentTime, 0);
   controller.reset();
 });
-test('an ended notification without decoded frames recovers from the beginning before caching', (t) => {
+test('an ended notification without decoded frames recovers from the beginning before caching', async (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const decoder = idleDecoder();
   const { controller, list } = fixture(undefined, 3, decoder);
@@ -269,7 +281,7 @@ test('an ended notification without decoded frames recovers from the beginning b
   decoder.onended();
   assert.equal(saved.length, 0);
   assert.ok(decoder.currentTime < 0.32);
-  for (let i = 0; i < 100 && !saved.length; i++) decoder.onseeked?.();
+  await settle(decoder, () => saved.length);
   assert.equal(saved.length, 1);
   assert.ok(list.children.every((b) => !b.disabled));
   assert.deepEqual(saved[0].estimates, []);
