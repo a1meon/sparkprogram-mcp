@@ -131,6 +131,12 @@ function run() {
   win.initialFirstResponder = account;
   win.makeKeyAndOrderFront(null);
   app.activateIgnoringOtherApps(true);
+  // A sandboxed process gets no window server. AppKit still calls the window
+  // visible there, but it has no number and no screen, and nobody can see it.
+  if (!(Number(win.windowNumber) > 0) || !(Number($.NSScreen.screens.count) > 0)) {
+    write('hidden');
+    return;
+  }
   write('ready');
   // JXA rounds AppKit's 64-bit NSEventMaskAny and drops the low bits for
   // keyboard and mouse events. All current event types fit in 53 exact bits.

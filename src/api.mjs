@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { basename } from 'node:path';
-import { check, compact, hash, plan, publicPlan, validateFiles, unique, Tickets } from './domain.mjs';
-import { id } from './http.mjs';
+import { check, compact, hash, plan, publicPlan, validateFiles, unique, Tickets, sleep } from './domain.mjs';
+import { id, transientRead } from './http.mjs';
 import {
   tree,
   tagChoices,
@@ -31,6 +31,7 @@ import { watch } from './watch.mjs';
 import { allSegments, linkTake, cutAction, saveBoard, saveSegmentName, pickSummary, storyboardOf } from './cuts.mjs';
 import { planBoard, reviewSummary } from './storyboard.mjs';
 import { failed, findSegments } from './segments.mjs';
+import { hasVideoInput, madeAt, tokensOf } from './spend.mjs';
 import { invalidate, remember, withFresh } from './cache.mjs';
 import {
   canvas,
@@ -62,6 +63,7 @@ export class ApiRuntime {
     media = { upload, save: saveMedia },
     paragraphs = new ParagraphStore(),
     receipts = null,
+    spend = null,
   ) {
     this.client = client;
     this.api = api;
@@ -76,6 +78,7 @@ export class ApiRuntime {
     this.checks = new Map();
     this.made = new Map();
     this.receipts = receipts;
+    this.spend = spend;
     this.uploads = new Map();
     this.hints = new Map();
   }
@@ -236,13 +239,24 @@ export class ApiRuntime {
               session: draft.result.session,
               settings: draft.result.settings,
               sources: draft.sources,
-              prompt: draft.result.prompt,
             }),
             next:
               showQuestion + '用户同意后用 ticket 和 tag 提交。' +
               (waiting.length ? '其他段的凭据仍然有效，可合并成一次询问，再逐段提交。' : ''),
           }),
     };
+  }
+  // Called by the MCP server while its form waits for the user. This only moves the
+  // time limit: use is still single, and the content is still compared live.
+  settle({ checkId, ticket, keep }) {
+    const item = checkId && this.checks.get(checkId);
+    if (item) {
+      if (!keep) this.checks.delete(checkId);
+      else item.at = Date.now();
+      return { valid: keep };
+    }
+    const expiresAt = ticket && this.tickets.renew(this.client, ticket, keep);
+    return { valid: Boolean(expiresAt), ...(expiresAt ? { expiresAt } : {}) };
   }
   // Everything is known and nothing has been sent. Hold exactly this content
   // until the user agrees, then prepare it only if it is still the same.
@@ -279,7 +293,6 @@ export class ApiRuntime {
         settings,
         sources,
         uploads: references,
-        prompt,
         shots: shots?.lines,
         continuity: a.continuity,
       }),
@@ -597,49 +610,19 @@ export class ApiRuntime {
     } else this.drop(draft.key);
     const deliver = draft.isVideo && a.autoDeliver !== false;
     if (!sync && !deliver) return result;
-    let missingUrl = 0;
-    const poll = async () => {
-      const task = await pollTask(api, taskId, onCanvas);
-      const state = taskState(task.status);
-      if (!['ready', 'cancelled', 'failed', 'expired'].includes(state)) return { state };
-      // A status change may arrive just before the playback URL. Only repeat
-      // read-only status requests, never POST the generation again.
-      if (
-        !onCanvas &&
-        state === 'ready' &&
-        deliver &&
-        !task.videoPlayUrl &&
-        !task.result?.url &&
-        missingUrl++ < 2
-      )
-        return { state: 'preparing_preview' };
-      const preview =
-        state === 'ready' && deliver
-          ? previewTask(api, task, onCanvas ? task.result?.url : undefined, {
-              prompt: draft.result.prompt,
-              ...playbackOptions,
-              source: onCanvas ? 'canvas' : 'session',
-            })
-          : null;
-      let warning;
-      if (sync) {
-        try {
-          await finishNode(api, draft, task);
-        } catch {
-          warning = '画布结果同步未确认，请核对节点，不要重新提交。';
-        }
-      }
-      if (state !== 'ready') return { state, warning };
-      if (!deliver) return { state: 'synced', warning };
-      return { ...(await preview), warning };
-    };
+    const poll = this.watcher({ ...record, taskId }, {
+      deliver,
+      board: sync ? { ...draft, promptHash: record.promptHash } : undefined,
+      preview: { prompt: draft.result.prompt, ...playbackOptions },
+    });
     const receipt = this.deliveries.start(this.client, poll, key, {
-      independent: !onCanvas,
+      independent: true,
       paragraphId: result.paragraphId,
       segmentName: draft.result.segmentName,
       announce: deliver,
       deliveryId: record.deliveryId,
       account: record.account,
+      source: record.scope.canvasId ? 'canvas' : 'session',
       changed: (state) => this.keep(record, { state }),
     });
     if (!deliver) return result;
@@ -678,7 +661,84 @@ export class ApiRuntime {
       model: short(model),
       resolution: short(resolution),
       ...shotPlan(result.prompt),
+      ...(onCanvas ? { promptHash: hash(result.prompt) } : {}),
       references: result.references?.map((r) => short(r.label + ' ' + basename(r.name))),
+      withVideo: !!request.body.content?.some((c) => c.type === 'video_url'),
+    };
+  }
+  // Failed videos are free. Counting is separate from delivery and never delays it.
+  charge(task, record) {
+    if (!this.spend || record.isVideo === false) return;
+    const { session } = this.api,
+      taskId = record.taskId ?? task.taskId;
+    return this.spend.start(session, taskId, async () => {
+      let tokens = tokensOf(task);
+      // The amount can follow shortly after the status.
+      if (!tokens) {
+        await sleep(this.usageDelay ?? 2500);
+        task = { ...task, ...(await pollTask(this.api, taskId, !!record.scope?.canvasId)) };
+        tokens = tokensOf(task);
+      }
+      if (!tokens) return;
+      let withVideo = hasVideoInput(task, record);
+      // A video from the website has no receipt. Its conversation lists the media.
+      if (withVideo === undefined && !record.scope?.canvasId && task.conversationId != null) {
+        const row = await history(this.api, { id: id(task.conversationId) }, { id: taskId, scrolls: 8 }).catch(() => null);
+        withVideo = hasVideoInput(row, record);
+        task = { ...task, model: task.model ?? row?.model, resolution: task.resolution ?? row?.resolution };
+      }
+      let model = record.model ?? task.model;
+      if (model && !/seedance/i.test(model))
+        model = (await models(this.api)).find((m) => !m.draft && m.endpoint === model)?.label ?? model;
+      return {
+        taskId,
+        at: record.submittedAt ?? madeAt(task),
+        tokens,
+        model,
+        resolution: task.resolution ?? record.resolution,
+        withVideo,
+        segmentName: record.segmentName,
+        project: record.tag?.primary,
+      };
+    });
+  }
+  // Count the videos that finished while nobody was listening.
+  async spending({ period, remindEvery, taskId }) {
+    check(this.spend, '本机没有费用记录。');
+    const { session } = this.api;
+    const known = await this.spend.known(session);
+    const over = ['failed', 'cancelled', 'expired'];
+    const rows = this.receipts
+      ? await this.receipts.list(session, (r) => r.isVideo && r.taskId && !over.includes(r.state) && !known.has(r.taskId))
+      : [];
+    if (taskId && !known.has(taskId) && !rows.some((r) => r.taskId === taskId)) rows.unshift({ taskId });
+    if (taskId) rows.sort((a, b) => (b.taskId === taskId) - (a.taskId === taskId));
+    const batch = rows.slice(0, 40);
+    let unread = 0;
+    const next = async () => {
+      for (let r; (r = batch.shift()); ) {
+        try {
+          const task = await pollTask(this.api, r.taskId, !!r.scope?.canvasId);
+          const state = taskState(task.status);
+          if (state === 'ready') await (tokensOf(task) ? this.charge(task, r) : unread++);
+          else check(r.taskId !== taskId, '这个任务还没有生成成功，没有费用。');
+        } catch (error) {
+          if (r.taskId === taskId) throw error;
+          unread++;
+        }
+      }
+    };
+    await Promise.all([next(), next(), next(), next()]);
+    await this.spend.reprice(session).catch(() => {});
+    const result = await this.spend.summary(session, { period, remindEvery, taskId });
+    check(!taskId || result.task, 'SparkAI 没有返回这个任务的 token 消耗。');
+    return {
+      ...result,
+      ...(rows.length > 40 ? { waiting: rows.length - 40 } : {}),
+      ...(unread ? { unread } : {}),
+      next:
+        '用元和 token 简短告诉用户。费用按火山引擎刊例价估算，SparkAI 的实际扣费可能不同。只含本机用这个 MCP 生成的视频。' +
+        (rows.length > 40 ? 'waiting 段还没统计，再调用一次继续。' : ''),
     };
   }
   // People remember 8-5-1, not SD-K7M2QX. Play only an unambiguous match.
@@ -723,33 +783,81 @@ export class ApiRuntime {
     this.writes = write.catch(() => {});
     await this.writes;
   }
-  // Continue a known task after a restart. Reads only: no submission and no
-  // canvas write-back, because the original draft is no longer in memory.
-  follow(record) {
+  // One status read of a submitted task, for sessions and canvases alike.
+  watcher(record, { deliver, board, note, preview }) {
     const api = this.api,
-      onCanvas = !!record.scope.canvasId;
-    const poll = async () => {
+      onCanvas = !!record.scope.canvasId,
+      source = onCanvas ? 'canvas' : 'session';
+    let missing = 0,
+      written;
+    return async () => {
       const task = await pollTask(api, record.taskId, onCanvas);
       for (const [field, value] of Object.entries(record.scope))
         check(task[field] == null || id(task[field]) === value, '任务与原会话或画布不匹配。');
       const state = taskState(task.status);
       if (!['ready', 'cancelled', 'failed', 'expired'].includes(state)) return { state };
-      const warning = onCanvas ? '服务重启后不再自动写回画布，请核对原节点。' : undefined;
+      if (state === 'ready') this.charge(task, record);
+      // The film must not wait for the board, and the board not for the film.
+      if (board) written ??= this.writeBack(board, task);
+      let film;
+      if (state === 'ready' && deliver) {
+        film = await previewTask(api, task, undefined, { ...preview, source });
+        // A status change may arrive before the playback URL. Only repeat
+        // read-only status requests, never POST the generation again.
+        if (film.state !== 'playable' && missing++ < 10) return { state: 'preparing_preview' };
+      }
+      const warning = !written
+        ? note
+        : deliver
+          ? await Promise.race([written, sleep(3000).then(() => '画布节点正在写回，稍后核对，不要重新提交。')])
+          : await written;
       if (state !== 'ready') return { state, warning };
-      if (!record.isVideo) return { state: 'synced', warning };
-      const { shotStarts, shotCount, model, resolution } = record;
-      return {
-        ...(await previewTask(api, task, onCanvas ? task.result?.url : undefined, {
-          shotStarts,
-          shotCount,
-          model,
-          resolution,
-          recover: true,
-          source: onCanvas ? 'canvas' : 'session',
-        })),
-        warning,
-      };
+      return deliver ? { ...film, warning } : { state: 'synced', warning };
     };
+  }
+  // Resolves to a warning, or to nothing. Every attempt reads the board again
+  // and writes only while the node still belongs to this very task.
+  async writeBack(board, task) {
+    const gap = this.usageDelay ?? 2500;
+    try {
+      for (let n = 0; n < 6 && taskState(task.status) === 'ready' && !task.result?.url && !task.result?.urls?.length; n++) {
+        await sleep(gap);
+        task = await pollTask(this.api, task.taskId, true);
+      }
+      for (let n = 0; ; n++) {
+        try {
+          await this.deliveries.enqueue(() => finishNode(this.api, board, task));
+          return;
+        } catch (e) {
+          // Refused, not unknown: the website saved the same board first.
+          // A failed read is safe to repeat as well. A failed write is not.
+          if (!(/版本冲突/.test(e.message) || transientRead(e)) || n >= 3) throw e;
+          await sleep(gap / 5);
+        }
+      }
+    } catch {
+      return '画布结果同步未确认，请核对节点，不要重新提交。';
+    }
+  }
+  // Continue a known task after a restart. Never submits again.
+  follow(record) {
+    const onCanvas = !!record.scope.canvasId;
+    const { shotStarts, shotCount, model, resolution } = record;
+    const poll = this.watcher(record, {
+      deliver: record.isVideo,
+      // A receipt from before 0.18.3 cannot prove that the node is unchanged.
+      board:
+        onCanvas && record.promptHash && record.project
+          ? {
+              args: { project: record.project, board: record.board, tag: record.tag, nodeId: record.scope.canvasNodeId },
+              request: { body: record.scope },
+              isVideo: record.isVideo,
+              promptHash: record.promptHash,
+            }
+          : undefined,
+      note: onCanvas ? '画布节点没有自动写回，请核对原节点。' : undefined,
+      preview: { shotStarts, shotCount, model, resolution, recover: true },
+    });
     const { projectId, canvasId, canvasNodeId } = record.scope;
     const key = onCanvas ? hash([{ projectId, canvasId }, canvasNodeId]) : undefined;
     this.deliveries.start(this.client, poll, key, {
@@ -758,6 +866,7 @@ export class ApiRuntime {
       segmentName: record.segmentName,
       deliveryId: record.deliveryId,
       account: record.account,
+      source: record.scope.canvasId ? 'canvas' : 'session',
       changed: (state) => this.keep(record, { state }),
     });
   }
@@ -825,6 +934,7 @@ export class ApiRuntime {
   }
   async call(tool, a) {
     if (tool === 'spark_resume') return this.resume(a);
+    if (tool === 'spark_spend') return this.spending(a);
     if (tool.endsWith('_download')) check(a.confirmDownload === true, '请先取得用户对本次下载的明确授权。');
     const api = this.api;
     if (tool === 'spark_prepare' && a.checkId) return this.prepareChecked(a);

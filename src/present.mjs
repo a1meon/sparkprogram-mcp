@@ -36,13 +36,14 @@ function taskList(result, input) {
   if (input.includePrompt || !Array.isArray(result.tasks)) return result;
   return {
     ...result,
-    tasks: result.tasks.map(({ id, state, model, duration, ratio, resolution, referenceCount, prompt }) => ({
+    tasks: result.tasks.map(({ id, state, model, duration, ratio, resolution, referenceCount, prompt, tokens }) => ({
       id,
       state,
       model,
       spec: [duration && duration + 's', ratio, resolution, referenceCount && referenceCount + '素材']
         .filter(Boolean)
         .join(' '),
+      tokens,
       prompt: clip(prompt ?? '', 32),
     })),
   };

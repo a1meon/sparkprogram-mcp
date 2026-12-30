@@ -322,7 +322,7 @@ export async function loadTake(api, store, a) {
   const canvas = a.source === 'canvas',
     task = await pollTask(api, a.taskId, canvas);
   check(taskState(task.status) === 'ready', '选中的视频尚不可用。');
-  const result = await previewTask(api, task, canvas ? task.result?.url : undefined, {
+  const result = await previewTask(api, task, undefined, {
     source: a.source,
     recover: true,
   });

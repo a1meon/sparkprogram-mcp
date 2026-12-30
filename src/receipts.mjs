@@ -34,6 +34,10 @@ const receipt = z.strictObject({
   shotCount: z.number().int().optional(),
   shotStarts: z.array(z.number()).max(120).optional(),
   references: z.array(text).max(60).optional(),
+  // Shows that a canvas node still holds the submitted prompt.
+  promptHash: z.string().length(64).optional(),
+  // Decides which unit price applies.
+  withVideo: z.boolean().optional(),
 });
 const name = /^receipt-([a-f0-9-]{36})\.json$/;
 // Long enough to find the segments of a whole production again.

@@ -45,6 +45,7 @@ export class Deliveries {
       announce = true,
       deliveryId = randomUUID(),
       account,
+      source,
       changed: notify,
     } = {},
   ) {
@@ -53,6 +54,7 @@ export class Deliveries {
     const job = {
       clients: new Set([client]),
       account,
+      source,
       notify,
       misses: 0,
       key,
@@ -120,6 +122,7 @@ export class Deliveries {
     clearTimeout(job.timer);
     job.timer = null;
     job.done = true;
+    job.endedAt = Date.now();
     job.result = result;
     for (const wake of job.waiters) wake();
     job.notify?.(result.state);
@@ -132,7 +135,7 @@ export class Deliveries {
   supersede(key) {
     for (const job of this.#jobs.values()) {
       if (job.key === key) {
-        job.reported = true;
+        job.reported = job.replaced = true;
         this.finish(job, { state: 'stopped', message: '该节点已开始新的提交，停止回传旧结果。' });
       }
     }
@@ -140,6 +143,27 @@ export class Deliveries {
   has(deliveryId, client) {
     const job = this.#jobs.get(deliveryId);
     return !!job && (client === undefined || job.clients.has(client));
+  }
+  // The task may well have a film although this wait ended without one.
+  endedEarly(deliveryId) {
+    const job = this.#jobs.get(deliveryId);
+    return (
+      !!job?.done &&
+      !job.replaced &&
+      ['no_preview', 'stopped', 'timeout'].includes(job.result.state) &&
+      Date.now() - job.endedAt >= (this.interval ?? 5000)
+    );
+  }
+  // For diagnosis only. Tells whether a card ever asked for the film.
+  recent(count = 3) {
+    return [...this.#jobs.values()].slice(-count).map((job) => ({
+      deliveryId: job.deliveryId,
+      ...(job.segmentName ? { segmentName: job.segmentName } : {}),
+      source: job.source,
+      state: job.done ? job.result.state : job.state,
+      cardConnected: job.cardUntil !== undefined,
+      ...(job.misses ? { failedReads: job.misses } : {}),
+    }));
   }
   // Call only after the receipt proved the same account and space.
   adopt(deliveryId, client) {
@@ -278,6 +302,11 @@ export function toolResponse(input, options) {
     result.next =
       (result.next ?? '') +
       '智能体现在调用 spark_watch，taskId 传本次 id，读取整片连续画面和声音，按 review.nextPage 读到片尾。不要等用户操作、展开侧栏或重复打开播放器。';
+  if (result.spend && !options?.watchState)
+    result.next =
+      (result.next ?? '') +
+      '本轮最终回复必须原样附上 spend.text' +
+      (result.spend.reminded ? '，其中的费用提醒只出现这一次，不能省略。' : '。');
   const content = [{ type: 'text', text: JSON.stringify(result) }];
   // Some clients ignore pictures when structured data is present.
   if ((_media || _image) && !options?.watchState && !_meta) {

@@ -102,6 +102,8 @@ test('decline, unsupported clients and missing options cannot trigger an upload 
           return askParameters({ ratio: ['1:1', '16:9'] }, args);
         },
         extra,
+        undefined,
+        { fast: 0 },
       );
       assert.equal(result.status, supported ? 'cancelled' : 'needs_parameters');
       assert.equal(calls, 1);
@@ -198,4 +200,94 @@ test('an already completed video can still return in the submission response', a
   assert.equal(result.structuredContent.display, 'inline');
   assert.ok(result._meta['sparkprogram/video']);
   assert.doesNotMatch(JSON.stringify(result.content), /file:|resource_link|Signature/);
+});
+
+const question = { text: '是否确认同意？\n- 比例：16:9\n**衔接提醒：站位**\n请选择：\n1. 确认同意，生成', options: ['确认同意，生成', '修改参数', '取消'] };
+function form(answer, { supported = true } = {}) {
+  const seen = [];
+  return {
+    seen,
+    getClientCapabilities: () => (supported ? { elicitation: { form: {} } } : {}),
+    elicitInput: async (params, options) => {
+      seen.push({ params, options });
+      return answer(options, seen.length);
+    },
+  };
+}
+const waiting = (id = 'one') => ({ status: 'needs_confirmation', checkId: id, submitted: false, uploaded: false, question, next: '在对话里问' });
+const accept = (choice) => ({ action: 'accept', content: { choice } });
+
+test('the confirmation is a form that stays open, and only the user can turn it into consent', async () => {
+  const extra = { signal: new AbortController().signal, requestId: 1 };
+  const kept = [];
+  const settle = async (item, keep) => (kept.push([item.checkId ?? item.ticket, keep]), { valid: keep, expiresAt: 'later' });
+  const run = (server, result = waiting(), options = {}) =>
+    withSelections(server, 'spark_check', {}, async () => result, extra, settle, { fast: 0, every: 5, ...options });
+
+  // Long waits keep the check alive. The SDK's own limit of 60 seconds is lifted.
+  const slow = form(async () => (await new Promise((r) => setTimeout(r, 60)), accept(question.options[0])));
+  const yes = await run(slow);
+  assert.ok(slow.seen[0].options.timeout > 24 * 3600 * 1000 && slow.seen[0].options.timeout < 2 ** 31);
+  assert.ok(kept.length > 3 && kept.every(([id, keep]) => id === 'one' && keep));
+  const { message, requestedSchema } = slow.seen[0].params;
+  assert.equal(message, '是否确认同意？\n- 比例：16:9\n衔接提醒：站位');
+  assert.deepEqual(requestedSchema.properties.choice.enum, question.options);
+  assert.ok(!('default' in requestedSchema.properties.choice), 'nothing is chosen in advance');
+  assert.deepEqual([yes.status, yes.confirmed, yes.checkId, yes.question], ['confirmed', true, 'one', undefined]);
+  const count = kept.length;
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(kept.length, count, 'nothing keeps running after the answer');
+
+  // A canvas draft has a ticket instead.
+  const node = await run(form(() => accept(question.options[0])), { ticket: 't', submitted: false, question });
+  assert.deepEqual([node.confirmed, node.ticket, node.expiresAt, node.status], [true, 't', 'later', undefined]);
+
+  // Everything else drops the check, so it can no longer be used.
+  for (const [answer, status] of [
+    [accept('修改参数'), 'changes_requested'],
+    [accept('取消'), 'cancelled'],
+    [accept('别的'), 'cancelled'],
+    [{ action: 'decline' }, 'cancelled'],
+    [{ action: 'cancel' }, 'cancelled'],
+  ]) {
+    kept.length = 0;
+    const result = await run(form(() => answer));
+    assert.deepEqual([result.status, result.checkId, result.confirmed], [status, undefined, undefined]);
+    assert.deepEqual(kept.at(-1), ['one', false]);
+  }
+});
+
+test('without a form the question goes into the conversation, and an outdated answer is asked again', async () => {
+  const extra = { signal: new AbortController().signal };
+  const settle = async (_, keep) => ({ valid: keep });
+  const run = (server, invoke, keep = settle, options = {}) =>
+    withSelections(server, 'spark_check', {}, invoke, extra, keep, options);
+  // No form support, a client that refuses by itself, and a client that fails.
+  for (const server of [
+    form(() => assert.fail(), { supported: false }),
+    form(() => ({ action: 'decline' })),
+    form(() => Promise.reject(new Error('unsupported'))),
+  ])
+    assert.deepEqual(await run(server, async () => waiting()), waiting());
+
+  // The service lost the check meanwhile. A yes to it does not count.
+  let calls = 0;
+  const server = form(() => accept(question.options[0]));
+  const result = await run(
+    server,
+    async () => waiting('check' + ++calls),
+    async (item, keep) => ({ valid: keep && item.checkId === 'check2' }),
+  );
+  assert.deepEqual([calls, server.seen.length, result.checkId, result.confirmed], [2, 2, 'check2', true]);
+  assert.equal((await run(server, async () => waiting(), async () => null)).confirmed, undefined, 'it does not ask forever');
+});
+
+test('a new message closes the form and drops the check', async () => {
+  const stop = new AbortController();
+  const dropped = [];
+  const server = form(({ signal }) => new Promise((_, no) => signal.addEventListener('abort', () => no(signal.reason))));
+  const call = withSelections(server, 'spark_check', {}, async () => waiting(), { signal: stop.signal }, async (item, keep) => dropped.push([item.checkId, keep]));
+  setTimeout(() => stop.abort(), 10);
+  await assert.rejects(call);
+  assert.deepEqual(dropped, [['one', false]]);
 });

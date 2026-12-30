@@ -84,8 +84,9 @@ test('nothing leaves the computer until the listed files and settings are agreed
   assert.equal(asked.status, 'needs_confirmation');
   assert.equal(asked.ticket, undefined);
   const { text, options } = asked.question;
-  for (const part of [/项目标签：海边/, /会话：样片/, /模式：全能参考（默认）/, /比例：16:9（默认）/, /分辨率：720p/, /时长：12 秒（Skill 建议）/, /SparkAI（ai\.sparkprogram\.cn）.*图片1 \d+角色\.png/, /消耗额度/])
+  for (const part of [/项目标签：海边/, /会话：样片/, /模式：全能参考（默认）/, /比例：16:9（默认）/, /分辨率：720p/, /时长：12 秒（Skill 建议）/, /消耗额度/])
     assert.match(text, part);
+  assert.doesNotMatch(text, /提示词|素材：|角色|看海/, 'the prompt and the files are not repeated');
   assert.deepEqual(options, ['确认同意，上传并生成', '修改参数', '取消']);
   assert.deepEqual([site.posts, site.uploads], [[], []]);
 

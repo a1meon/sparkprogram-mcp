@@ -1,7 +1,11 @@
-// A closing installer must not leave a window waiting for input or an orphaned process.
+// Runs the real Windows helper twice: on the visible desktop, where it must be
+// seen and close with its parent, and on a private one like a client's sandbox.
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { nativeCommand } from './login-window.mjs';
 import { workerEnvironment } from '../src/platform.mjs';
 
@@ -10,25 +14,66 @@ const script = args
   .pop()
   .replace('$form.SuspendLayout()', '$form.SuspendLayout()\n$form.Opacity = 0\n$form.ShowInTaskbar = $false');
 if (!script.includes('$form.Opacity = 0')) throw new Error('无法创建隐藏的离线测试窗口。');
-const child = spawn(exe, [...args, script], {
-  env: workerEnvironment(),
-  stdio: ['pipe', 'pipe', 'ignore'],
-  windowsHide: true,
-});
-const timer = setTimeout(() => child.kill(), 20000);
-let ready = false;
-const lines = createInterface({ input: child.stdout, terminal: false });
-lines.once('line', (line) => {
-  ready = line === 'ready';
-  child.stdin.end();
-});
-child.stdin.on('error', () => {});
-child.stdin.write('G');
-const [code] = await once(child, 'close');
-clearTimeout(timer);
-if (!ready || code !== 0) {
-  console.log(
-    '::error::' + (ready ? 'Windows login did not exit on disconnect' : 'Windows login did not start'),
-  );
-  process.exitCode = 1;
+
+async function start(command, expected) {
+  const child = spawn(exe, command, {
+    env: workerEnvironment(),
+    stdio: ['pipe', 'pipe', 'inherit'],
+    windowsHide: true,
+  });
+  const timer = setTimeout(() => child.kill(), 40000);
+  let first;
+  createInterface({ input: child.stdout, terminal: false }).once('line', (line) => {
+    first = line;
+    child.stdin.end();
+  });
+  child.stdin.on('error', () => {});
+  child.stdin.write('G');
+  const [code] = await once(child, 'close');
+  clearTimeout(timer);
+  const passed = first === expected && code === 0;
+  console.log((passed ? '' : '::error::') + 'Windows login: expected ' + expected + ', got ' + first + ', exit ' + code);
+  if (!passed) process.exitCode = 1;
+}
+
+const dir = await mkdtemp(join(tmpdir(), 'spark-login-'));
+try {
+  const file = join(dir, 'login.ps1');
+  await writeFile(file, '\ufeff' + script);
+  const launcher = `
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class SparkDesktop {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct Startup {
+    public int cb; public string reserved, desktop, title;
+    public int x, y, width, height, columns, rows, fill, flags;
+    public short show, extra; public IntPtr more, input, output, error;
+  }
+  [StructLayout(LayoutKind.Sequential)] struct Started { public IntPtr process, thread; public int pid, tid; }
+  [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CreateDesktopW(string name, IntPtr a, IntPtr b, int flags, uint access, IntPtr c);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool CreateProcessW(string app, System.Text.StringBuilder line, IntPtr a, IntPtr b, bool inherit, uint flags, IntPtr env, string dir, ref Startup s, out Started p);
+  [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int n);
+  [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(IntPtr h, uint ms);
+  [DllImport("kernel32.dll")] static extern bool GetExitCodeProcess(IntPtr h, out int code);
+  public static int Run(string line) {
+    var name = "SparkCheck" + Guid.NewGuid().ToString("N");
+    if (CreateDesktopW(name, IntPtr.Zero, IntPtr.Zero, 0, 0x10000000, IntPtr.Zero) == IntPtr.Zero) return 90;
+    var s = new Startup { desktop = "WinSta0\\\\" + name, flags = 0x100, input = GetStdHandle(-10), output = GetStdHandle(-11), error = GetStdHandle(-12) };
+    s.cb = Marshal.SizeOf(s);
+    Started p;
+    if (!CreateProcessW(null, new System.Text.StringBuilder(line), IntPtr.Zero, IntPtr.Zero, true, 0x08000000, IntPtr.Zero, null, ref s, out p)) return 91;
+    if (WaitForSingleObject(p.process, 30000) != 0) return 92;
+    int code;
+    return GetExitCodeProcess(p.process, out code) ? code : 93;
+  }
+}
+'@
+exit [SparkDesktop]::Run('"${exe}" -NoLogo -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File "${file}"')
+`;
+  await start([...args, script], 'ready');
+  await start([...args, launcher], 'hidden');
+} finally {
+  await rm(dir, { recursive: true, force: true, maxRetries: 4 });
 }

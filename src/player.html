@@ -2416,6 +2416,7 @@
       const error = async (result = plan) => {
         const original = video.hasAttribute('src') ? video.src : null;
         const retry = !retried;
+        const code = video.error?.code;
         clear();
         retried = true;
         const origin = view;
@@ -2439,7 +2440,12 @@
         }
         show(
           '暂时无法播放',
-          canFollow && result?.id ? '请点「刷新播放」重试原视频。' : '请在支持专属播放器的客户端重播原任务。',
+          canFollow && result?.id
+            ? '请点「刷新播放」重试原视频。' +
+                // Tells a missing decoder from a dropped connection.
+                (code === 3 ? '这台电脑可能缺少视频解码组件。' : '') +
+                (code ? '（错误 ' + code + '）' : '')
+            : '请在支持专属播放器的客户端重播原任务。',
           'notice',
         );
         offerPlayback(result);

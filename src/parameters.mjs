@@ -43,9 +43,9 @@ const titles = {
   quality: '画质（auto 自动，low 低，medium 标准，high 高）',
 };
 
-// One plain message with everything the user agrees to: which files leave this
-// computer, where they go, and the settings that will be charged.
-export function confirmQuestion({ name, tag, tagSource, session, create, settings, sources = {}, uploads = [], prompt, shots = [], continuity = {} }) {
+// One plain message with the settings that will be charged. The user asked to
+// leave out the prompt and the file list: both are already in the conversation.
+export function confirmQuestion({ name, tag, tagSource, session, create, settings, sources = {}, uploads = [], shots = [], continuity = {} }) {
   const note = (key) => (sources[key] ? '（' + sources[key] + '）' : '');
   const { model, capability, ratio, resolution, duration, quality, count } = settings;
   const lines = [
@@ -60,10 +60,6 @@ export function confirmQuestion({ name, tag, tagSource, session, create, setting
     quality && '画质：' + quality,
     count && '张数：' + count,
     ...shots,
-    '提示词：' + prompt.replace(/\s+/g, ' ').trim().slice(0, 40) + '…（共 ' + prompt.length + ' 字）',
-    uploads.length
-      ? '上传到 SparkAI（ai.sparkprogram.cn）的本机素材：' + uploads.map((f) => f.label + ' ' + f.name).join('、')
-      : '本次不上传新素材',
   ].filter(Boolean);
   const kind = duration ? '视频' : '图片';
   const go = uploads.length ? '上传并生成' : '生成';
@@ -121,38 +117,48 @@ export function askParameters(choices, input, session) {
 // The upload step needs an agreed check. Without one, only check and ask.
 export const stepFor = (tool, input) => (tool === 'spark_prepare' && !input.checkId ? 'spark_check' : tool);
 
+const agrees = (choice) => /^(确认同意|仍按以上内容)/.test(choice);
+// setTimeout cannot hold more than this. The SDK would close the form after 60 seconds.
+const forever = 2 ** 31 - 1;
+
+// Show one form and wait for as long as the user needs. A new message or a stop
+// aborts the call. null means this client cannot show it, so ask in text.
+async function ask(server, extra, message, properties, fast) {
+  if (!server.getClientCapabilities()?.elicitation?.form) return null;
+  const started = Date.now();
+  let response;
+  try {
+    response = await server.elicitInput(
+      { mode: 'form', message, requestedSchema: { type: 'object', properties, required: Object.keys(properties) } },
+      { signal: extra.signal, relatedRequestId: extra.requestId, timeout: forever },
+    );
+  } catch {
+    extra.signal.throwIfAborted();
+    return null;
+  }
+  extra.signal.throwIfAborted();
+  // Nobody reads and closes a form this quickly. The client refused by itself.
+  if (response.action !== 'accept' && Date.now() - started < fast) return null;
+  return response;
+}
+
 // Re-enter only the pre-upload preparation gate, never a submit or an uncertain request.
-export async function withSelections(server, tool, input, invoke, extra) {
+// settle(result, keep) keeps a waiting confirmation valid, or drops it.
+export async function withSelections(server, tool, input, invoke, extra, settle, { fast = 800, every = 4 * 60000 } = {}) {
   let args = input;
   let result = await invoke(args);
   if (!['spark_check', 'spark_prepare', 'spark_canvas_prepare', 'spark_review'].includes(tool)) return result;
   const selected = {};
   for (let round = 0; result.status === 'needs_parameters'; round++) {
     const pending = { ...result, selected };
-    if (!server.getClientCapabilities()?.elicitation?.form || round >= 4) return pending;
+    if (round >= 4) return pending;
     const properties = Object.fromEntries(
-      result.questions.map(({ key, title, options }) => [
-        key,
-        { type: 'string', title, enum: options.map(String) },
-      ]),
+      result.questions.map(({ key, title, options }) => [key, { type: 'string', title, enum: options.map(String) }]),
     );
-    let response;
-    try {
-      response = await server.elicitInput(
-        {
-          mode: 'form',
-          message: '请选择 SparkAI 生成参数。选完后仍会在对话中列出全部参数请你确认。',
-          requestedSchema: { type: 'object', properties, required: Object.keys(properties) },
-        },
-        { signal: extra.signal, relatedRequestId: extra.requestId },
-      );
-    } catch {
-      extra.signal.throwIfAborted();
-      return pending;
-    }
-    extra.signal.throwIfAborted();
+    const response = await ask(server, extra, '请选择 SparkAI 生成参数。选完后还会请你做一次最终确认。', properties, fast);
+    if (!response) return pending;
     if (response.action !== 'accept')
-      return { status: 'cancelled', submitted: false, uploaded: false, next: '已取消选择，停止准备。' };
+      return { status: 'cancelled', submitted: false, uploaded: false, next: '用户取消了选择，停止准备，等用户说明。' };
     for (const { key, options } of result.questions) {
       const value = options.find((x) => String(x) === response.content?.[key]);
       check(value !== undefined && args[key] == null, '参数选项已变化，请重新选择。');
@@ -160,6 +166,61 @@ export async function withSelections(server, tool, input, invoke, extra) {
     }
     args = { ...args, ...selected, ...(result.session ? { session: result.session } : {}) };
     result = await invoke(args);
+  }
+  return settle ? confirmInForm(server, result, () => invoke(args), extra, settle, { fast, every }) : result;
+}
+
+// The user answers here, not the model. Only this answer turns a check into consent.
+async function confirmInForm(server, result, again, extra, settle, { fast, every }) {
+  for (let round = 0; result.question && (result.checkId || result.ticket); round++) {
+    const { question, next, ...rest } = result;
+    if (round >= 3) return result;
+    // The local service must neither stop nor forget this while the form is open.
+    const alive = setInterval(() => void settle(result, true).catch(() => {}), every);
+    let response;
+    try {
+      const choice = { type: 'string', title: '请选择', enum: question.options };
+      response = await ask(server, extra, question.text.split('\n请选择：')[0].replaceAll('**', ''), { choice }, fast);
+    } catch (e) {
+      void settle(result, false).catch(() => {});
+      throw e;
+    } finally {
+      clearInterval(alive);
+    }
+    if (!response) return result;
+    const choice = response.action === 'accept' ? response.content?.choice : '取消';
+    if (question.options.includes(choice) && agrees(choice)) {
+      const kept = await settle(result, true).catch(() => null);
+      if (!kept?.valid) {
+        // The computer slept or the service restarted. Check again and ask again.
+        result = await again();
+        continue;
+      }
+      return {
+        ...rest,
+        ...(rest.status ? { status: 'confirmed' } : {}),
+        ...(kept.expiresAt ? { expiresAt: kept.expiresAt } : {}),
+        confirmed: true,
+        userChoice: choice,
+        agreed: question.text.split('\n请选择：')[0],
+        next: rest.checkId
+          ? '用户已在选择框里亲自同意。用 checkId 和相同的 references 调 spark_prepare，再 spark_submit，不再重复询问。'
+          : '用户已在选择框里亲自同意。用 ticket 和 tag 调 spark_submit，不再重复询问。',
+      };
+    }
+    await settle(result, false).catch(() => {});
+    const stopped = !question.options.includes(choice) || choice === '取消';
+    return {
+      status: stopped ? 'cancelled' : 'changes_requested',
+      submitted: false,
+      uploaded: false,
+      ...(stopped ? {} : { userChoice: choice }),
+      next: stopped
+        ? '用户取消了，不上传、不提交，等用户说明。'
+        : choice === '修改参数'
+          ? '用户要修改。简短问用户改哪一项，改好后重新核对，会再次弹出选择框。'
+          : '按 continuity.keep 的建议把镜头加回提示词和 storyboard，重新 spark_check，会再次弹出选择框。',
+    };
   }
   return result;
 }

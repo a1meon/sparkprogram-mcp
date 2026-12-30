@@ -76,7 +76,11 @@ export async function workerStatus(client) {
     const key = system.windows ? await readFile(join(dir, 'ipc-access.key'), 'utf8') : undefined;
     if (system.windows) check(/^[a-f0-9]{64}$/.test(key), '本机服务配置异常。');
     const result = await request({ client, tool: 'spark_health', input: {} }, 1800, key);
-    return { workerConnected: true, activeMode: result.mode ?? null };
+    return {
+      workerConnected: true,
+      activeMode: result.mode ?? null,
+      ...(result.recent?.length ? { recentDeliveries: result.recent } : {}),
+    };
   } catch (e) {
     if (['ENOENT', 'ECONNREFUSED'].includes(e.code)) return { workerConnected: false, activeMode: null };
     return { workerConnected: null, activeMode: null, diagnostic: '本机服务暂时无法响应，请稍后检查。' };

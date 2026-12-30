@@ -384,6 +384,7 @@ export async function markSubmitted(api, c, nodeId, taskId) {
   Object.assign(node.data, { taskId, status: 'generating', inputStale: false, dismissedFailure: false });
   await save(api, c);
 }
+// The prompt itself is not kept across a restart. Its hash proves the same thing.
 export async function finishNode(api, draft, task) {
   const c = await canvas(api, draft.args);
   const { canvasId, projectId } = draft.request.body;
@@ -391,7 +392,7 @@ export async function finishNode(api, draft, task) {
   const d = getNode(c.data, draft.args.nodeId).data;
   check(String(d.taskId) === task.taskId, '节点已关联其他任务，未覆盖。');
   if (d.status === 'done') return;
-  check(d.status === 'generating' && d.prompt === draft.result.prompt, '节点已变化，未覆盖。');
+  check(d.status === 'generating' && hash(d.prompt) === draft.promptHash, '节点已变化，未覆盖。');
   if (taskState(task.status) === 'ready') {
     if (draft.isVideo) {
       check(task.result?.url, '缺少视频结果。');

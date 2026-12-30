@@ -1,0 +1,177 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Runtime } from '../src/runtime.mjs';
+import { ReceiptStore } from '../src/receipts.mjs';
+import { toolResponse } from '../src/delivery.mjs';
+import { findPrice, hasVideoInput, parsePrices, priceURL, Spend, tokensOf } from '../src/spend.mjs';
+
+const account = { token: 'test-only', uid: '123', spaceId: '42' };
+const cell = (s) => '<br>' + s + '<br> ';
+const head =
+  '|模型 |输出视频分辨率 |<br>在线推理单价<br><br>输入不含视频<br><br>元/M token<br> |<br>在线推理单价<br><br>输入包含视频<br><br>元/M token<br> |\n|---|---|---|---|\n';
+const page = (rows) => '# 价格\n\n|模型 |其他 |\n|---|---|\n|x |1 |\n\n' + head + rows.map((r) => '|' + r.join('|') + '|').join('\n') + '\n\n说明\n';
+const official = page([
+  ['Doubao\\-Seedance\\-2.6 ', '720p ', cell('70.00'), cell('42.00')],
+  ['', '1080p ', cell('77.00'), cell('46.00')],
+  ['Doubao\\-Seedance\\-2.6\\-flash ', '720p ', cell('原价 28.00`限时8折`'), cell('原价 17.00`限时8折`')],
+  ['Doubao\\-Seedance\\-2.0\\-fast ', '480p、720p ', cell('37.00'), cell('不支持')],
+]);
+
+async function folder(t) {
+  const dir = await mkdtemp(join(tmpdir(), 'spark-spend-'));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 }));
+  return dir;
+}
+async function setup(t) {
+  const dir = await folder(t);
+  const receipts = new ReceiptStore(dir);
+  const site = { tasks: {}, page: official, priceReads: 0, taskReads: 0 };
+  t.mock.method(globalThis, 'fetch', async (address, { method, headers }) => {
+    assert.equal(method, 'GET', 'counting never writes or generates');
+    if (address.href === priceURL) {
+      site.priceReads++;
+      assert.equal(headers, undefined, 'the price page learns nothing about the user');
+      if (!site.page) throw Error('offline');
+      return new Response(site.page);
+    }
+    if (address.pathname === '/sys/v1/ai/conversation/1')
+      return Response.json({ status: 200, result: { id: '1', title: '网页', generationTaskPage: { pages: 1, records: [{ taskId: '950', conversationId: '1', materialsJson: '[{"type":"image_url"}]' }] } } });
+    const id = /video-generation\/task\/(\d+)$/.exec(address.pathname)?.[1];
+    assert.ok(id, address.pathname);
+    site.taskReads++;
+    return Response.json({ status: 200, result: { taskId: id, conversationId: '1', status: 'succeeded', videoPlayUrl: 'https://xh-sparkprogram.oss-cn-hangzhou.aliyuncs.com/users/1/' + id + '.mp4?Expires=4102444800&OSSAccessKeyId=test&Signature=test', ...site.tasks[id] } });
+  });
+  const add = async (taskId, tokens, more = {}) => {
+    site.tasks[taskId] = { usageCompletionTokens: tokens, resolution: '720p', ...more.task };
+    const at = new Date().toISOString(),
+      deliveryId = randomUUID();
+    await receipts.save({ deliveryId, account: receipts.account(account), state: 'running', submittedAt: at, updatedAt: at, scope: { conversationId: '1' }, tag: { primary: '海边' }, isVideo: true, taskId, model: 'Seedance2.6', resolution: '720p', references: [], ...more.receipt });
+    return deliveryId;
+  };
+  const spend = new Spend(dir);
+  const chat = (session = account, book = spend) => {
+    const runtime = new Runtime({ read: async () => ({ ...session }), receipts, spend: book });
+    const client = randomUUID();
+    return (tool, input = {}) => runtime.call(client, tool, input);
+  };
+  return { dir, site, add, chat, spend };
+}
+
+test('the official table gives the unit price by model, resolution and input video', () => {
+  const rows = parsePrices(official);
+  const of = (model, resolution, withVideo) => findPrice(rows, { model, resolution, withVideo })?.unit;
+  assert.equal(of('Seedance2.6', '720p', false), 70);
+  assert.equal(of('Seedance2.6', '1080P', true), 46);
+  // SparkAI calls the flash model fast. A listed fast model stays itself.
+  assert.equal(of('Seedance2.6 Fast', '720p', false), 22.4);
+  assert.equal(of('Seedance2.0 Fast', '480p', false), 37);
+  // Never fall back to a neighbouring price.
+  for (const args of [['Seedance2.6', '480p', false], ['Seedance2.0 Fast', '480p', true], ['Seedance2.0', '720p', false], ['Seedance2.6', '720p', undefined], ['image2', '720p', false]])
+    assert.equal(of(...args), undefined, args.join());
+  assert.equal(parsePrices(page([['Doubao-Seedance-2.6', '720p', '70 60', '42'], ['Doubao-Seedance-2.5', '720p', '70', '42']]))[0].plain, null);
+  for (const text of ['', '<html>', official.replaceAll('元/M token', '美元/M token').replaceAll('M token', 'K token')])
+    assert.throws(() => parsePrices(text), /格式有变化/);
+});
+
+test('tokens are read from every known place, and input video from the task or the receipt', () => {
+  assert.equal(tokensOf({ usageTotalTokens: 5, usageCompletionTokens: 4 }), 4);
+  assert.equal(tokensOf({ usageTotalTokens: '7' }), 7);
+  assert.equal(tokensOf({ usageJson: '{"completion_tokens":8}' }), 8);
+  assert.equal(tokensOf({ resultJson: '{"data":{"usage":{"total_tokens":9}}}' }), 9);
+  assert.equal(tokensOf({ resultJson: 'broken', usageTotalTokens: 0 }), undefined);
+  assert.equal(hasVideoInput({ materialsJson: '[{"type":"text"},{"type":"video_url"}]' }, {}), true);
+  assert.equal(hasVideoInput({}, { references: ['图片1 视频.png'] }), false);
+  assert.equal(hasVideoInput({}, { references: ['视频1 a.mp4'] }), true);
+  assert.equal(hasVideoInput({}, { scope: { canvasNodeId: 'n' } }), undefined);
+});
+
+test('a delivered video reports its cost, and every full 200 yuan is announced once', async (t) => {
+  const { add, chat, site } = await setup(t);
+  const read = async (id, call = chat(), more) => call('spark_delivery', { deliveryId: id, waitSeconds: 20, ...more });
+  const first = await read(await add('901', 1_000_000));
+  assert.equal(first.state, 'playable');
+  assert.deepEqual([first.spend.tokens, first.spend.cost, first.spend.unitPrice, first.spend.total], [1_000_000, 70, 70, 70]);
+  assert.match(first.spend.text, /1,000,000 token，约 ¥70\.00.*累计约 ¥70\.00/);
+  assert.doesNotMatch(first.spend.text, /费用提醒/);
+  const call = chat();
+  const id = await add('902', 5_000_000);
+  // The card must not use up the reminder.
+  assert.equal((await read(id, call, { watchState: 'waiting' })).spend, undefined);
+  let second = await read(id, call);
+  assert.equal(second.spend.total, 420);
+  assert.match(second.spend.text, /费用提醒.*已超过 ¥400/);
+  const shown = toolResponse(second, { tool: 'spark_delivery' }).structuredContent;
+  assert.match(shown.next, /原样附上 spend\.text.*不能省略/);
+  assert.doesNotMatch((await read(id, call)).spend.text, /费用提醒/);
+  const third = await read(await add('903', 1_000_000));
+  assert.equal(third.spend.total, 490);
+  assert.doesNotMatch(third.spend.text, /费用提醒/);
+  assert.match((await read(await add('904', 2_000_000))).spend.text, /已超过 ¥600/);
+  assert.equal(site.priceReads, 1, 'the price list is shared for ten minutes');
+});
+
+test('spark_spend counts videos nobody waited for, groups them and changes the reminder', async (t) => {
+  const { add, chat, site } = await setup(t);
+  await add('901', 1_000_000);
+  await add('902', 1_000_000, { receipt: { model: 'Seedance2.6 Fast', references: ['视频1 a.mp4'], tag: { primary: '山谷' } } });
+  await add('903', 1_000_000, { receipt: { state: 'failed' } });
+  await add('904', 1_000_000, { task: { status: 'running' } });
+  const call = chat();
+  const r = await call('spark_spend');
+  assert.deepEqual(r.all, { videos: 2, tokens: 2_000_000, cost: 83.6 });
+  assert.deepEqual(r.today, r.all);
+  assert.deepEqual(r.byProject.map((g) => [g.name, g.cost]), [['海边', 70], ['山谷', 13.6]]);
+  assert.equal(r.remindEvery, 200);
+  assert.match(r.next, /实际扣费可能不同/);
+  const reads = site.taskReads;
+  assert.match((await call('spark_spend', { remindEvery: 50 })).next, /刊例价/);
+  assert.equal(site.taskReads - reads, 1, 'only the running video is asked again');
+  // A new step starts from here. The next one is due at 100.
+  assert.equal((await call('spark_spend')).reminder, undefined);
+  await add('905', 1_000_000);
+  assert.match((await call('spark_spend')).reminder, /已超过 ¥150/);
+  await call('spark_spend', { remindEvery: 0 });
+  await add('906', 9_000_000);
+  assert.equal((await call('spark_spend')).reminder, undefined);
+  // A video from the website can be looked up on its own.
+  site.tasks['950'] = { usageTotalTokens: 500_000, resolution: '1080p', model: 'Seedance2.6' };
+  assert.equal((await call('spark_spend', { taskId: '950' })).task.cost, 38.5);
+  await assert.rejects(call('spark_spend', { taskId: '904' }), /没有生成成功/);
+  // Another account sees nothing of this.
+  assert.equal((await chat({ ...account, uid: '9' })('spark_spend')).all.videos, 0);
+});
+
+test('without a price list the video still plays, tokens are kept and priced later', async (t) => {
+  const { add, chat, site, dir } = await setup(t);
+  site.page = null;
+  const r = await chat()('spark_delivery', { deliveryId: await add('901', 2_000_000), waitSeconds: 20 });
+  assert.equal(r.state, 'playable');
+  assert.equal(r.spend.cost, undefined);
+  assert.match(r.spend.text, /2,000,000 token，暂时没有取到/);
+  assert.match((await chat()('spark_spend')).prices.warning, /取不到/);
+  site.page = official;
+  assert.equal((await chat()('spark_spend')).all.cost, 140);
+  // Later the saved list bridges an outage, and says so.
+  site.page = null;
+  const late = await chat(account, new Spend(dir))('spark_spend');
+  assert.match(late.prices.warning, /上次保存/);
+  assert.equal(late.all.cost, 140);
+  for (const f of await readdir(dir)) assert.doesNotMatch(await readFile(join(dir, f), 'utf8'), /Signature|test-only/);
+});
+
+test('films that finish together are all counted, and a damaged file is kept aside', async (t) => {
+  const dir = await folder(t);
+  const spend = new Spend(dir, async () => new Response(official));
+  const entry = (n) => ({ taskId: String(n), at: new Date().toISOString(), tokens: 1000, model: 'Seedance2.6', resolution: '720p', withVideo: false });
+  await Promise.all(Array.from({ length: 25 }, (_, n) => spend.record(account, entry(n + 1))));
+  await spend.record(account, entry(1));
+  assert.deepEqual((await spend.summary(account)).all, { videos: 25, tokens: 25000, cost: 1.75 });
+  const file = (await readdir(dir)).find((f) => f.startsWith('spend-'));
+  await writeFile(join(dir, file), '{broken');
+  assert.equal((await spend.summary(account)).all.videos, 0);
+  assert.ok((await readdir(dir)).some((f) => f.includes('.broken-')));
+});

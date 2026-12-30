@@ -119,8 +119,44 @@ $form.Add_FormClosed({
   $password.Clear()
   if (-not $state.saved) { try { $outPipe.WriteLine('cancel') } catch {} }
 })
+# The first ShowWindow call obeys the hidden start-up flag of this process, and a
+# sandbox may run it on a private desktop. Show it again and check both.
+function Test-SparkVisible {
+  try {
+    $native = Add-Type -Namespace SparkLogin -Name Native -PassThru -MemberDefinition @'
+[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int command);
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+[DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+[DllImport("user32.dll")] static extern IntPtr GetThreadDesktop(uint thread);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool GetUserObjectInformationW(IntPtr item, int index, System.Text.StringBuilder text, int size, out int needed);
+public static string DesktopName() {
+  var text = new System.Text.StringBuilder(256);
+  int needed;
+  return GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()), 2, text, 512, out needed) ? text.ToString() : "";
+}
+'@
+    $null = $native::ShowWindow($form.Handle, 5)
+    $null = $native::SetForegroundWindow($form.Handle)
+    return $native::IsWindowVisible($form.Handle) -and $native::DesktopName() -eq 'Default'
+  } catch {
+    # Without the check, at least undo the hidden start-up flag.
+    $form.Hide()
+    $form.Show()
+    return $true
+  }
+}
 $form.Add_Shown({
+  if (-not (Test-SparkVisible)) {
+    $state.saved = $true
+    $outPipe.WriteLine('hidden')
+    $form.Close()
+    return
+  }
+  # Come to the front once, without staying above other windows.
+  $form.TopMost = $true
   $form.Activate()
+  $form.TopMost = $false
   $outPipe.WriteLine('ready')
   $timer.Start()
 })

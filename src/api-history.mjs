@@ -3,6 +3,7 @@ import { rows } from './api-models.mjs';
 import { id, parseJSON } from './http.mjs';
 import { askTag, matchTag } from './tags.mjs';
 import { cached, remember } from './cache.mjs';
+import { tokensOf } from './spend.mjs';
 
 export const conversations = '/sys/v1/ai/conversation',
   projects = '/sys/v1/canvas/projects';
@@ -80,7 +81,8 @@ export function taskRow(r, includePrompt = true) {
     meta = p?.data ?? p ?? {},
     content = parsed(r.materialsJson);
   const prompt = String(r.promptText ?? '');
-  const state = taskState(r.status);
+  const state = taskState(r.status),
+    tokens = tokensOf(r);
   return {
     id: id(r.taskId),
     state,
@@ -91,6 +93,7 @@ export function taskRow(r, includePrompt = true) {
     ratio: r.ratio ?? meta.ratio,
     resolution: r.resolution ?? meta.resolution,
     referenceCount: Array.isArray(content) ? content.filter((c) => c.type !== 'text').length : undefined,
+    ...(tokens ? { tokens } : {}),
   };
 }
 export async function history(api, session, a) {

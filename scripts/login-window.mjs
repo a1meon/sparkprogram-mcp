@@ -4,14 +4,20 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { join, win32 } from 'node:path';
-import { open, readFile, unlink } from 'node:fs/promises';
+import { access, open, readFile, unlink } from 'node:fs/promises';
 import { authenticate, verifyLogin, saveSession, loadSession } from '../src/http.mjs';
 import { privateDir } from '../src/ipc.mjs';
 import { system, workerEnvironment, requirePlatform } from '../src/platform.mjs';
 
 const native = fileURLToPath(new URL('./native/', import.meta.url));
-const manual =
-  '请在本机桌面运行 node scripts/login.mjs 重开窗口，或在自己的交互终端运行 node scripts/login.mjs --terminal。';
+const script = fileURLToPath(new URL('./login.mjs', import.meta.url));
+// Only the user's own terminal is sure to be on the visible desktop.
+export const manual =
+  '请用户自己打开' +
+  (system.windows ? ' PowerShell' : '「终端」') +
+  '运行 node "' +
+  script +
+  '" --terminal，在里面登录。不要由智能体代为执行，也不要在对话里发送密码。';
 const unavailable = '无法打开独立登录窗口。' + manual;
 
 export async function nativeCommand(platform = process.platform) {
@@ -50,7 +56,7 @@ export async function signInAttempt(input, { signal, transport = fetch, save = s
   }
 }
 
-export async function interact([exe, args], attempt = signInAttempt) {
+export async function interact([exe, args], attempt = signInAttempt, shown = () => {}) {
   const child = spawn(exe, args, {
     stdio: ['pipe', 'pipe', 'ignore'],
     windowsHide: true,
@@ -72,6 +78,7 @@ export async function interact([exe, args], attempt = signInAttempt) {
     }),
   );
   let ready = false,
+    hidden = false,
     saved = false,
     cancelled = false;
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity, terminal: false });
@@ -82,7 +89,12 @@ export async function interact([exe, args], attempt = signInAttempt) {
       if (line === 'ready' && !ready) {
         clearTimeout(startup);
         ready = true;
+        shown();
         continue;
+      }
+      if (line === 'hidden' && !ready) {
+        hidden = true;
+        break;
       }
       if (line === 'cancel') {
         cancelled = true;
@@ -106,6 +118,8 @@ export async function interact([exe, args], attempt = signInAttempt) {
   const timeout = setTimeout(() => child.kill(), 5000);
   const code = await closed;
   clearTimeout(timeout);
+  // Running is not the same as being seen. Never tell the user to look for it.
+  if (hidden) throw Object.assign(new Error('当前环境无法显示登录窗口。' + manual), { code: 'WINDOW_HIDDEN' });
   if (saved && code === 0) return 'success';
   if (saved) throw new Error('本机会话已保存，请确认登录窗口已关闭。');
   if (ready && (cancelled || code === 0)) return 'cancelled';
@@ -113,9 +127,15 @@ export async function interact([exe, args], attempt = signInAttempt) {
 }
 
 // One window per OS user, including installs targeting several clients at once.
+const lockPath = () => join(system.dir, 'login-window.lock');
+export const windowHeld = () =>
+  access(lockPath()).then(
+    () => true,
+    () => false,
+  );
 async function lockDialog() {
   await privateDir();
-  const path = join(system.dir, 'login-window.lock');
+  const path = lockPath();
   for (let i = 0; i < 2; i++) {
     let file;
     try {
@@ -145,14 +165,18 @@ export async function showLogin({
   read = loadSession,
   launch = interact,
   lock = lockDialog,
+  say = console.log,
+  shown = () => {},
 } = {}) {
   requirePlatform();
   const release = await lock();
   if (!release) return '登录窗口已打开，请在原窗口继续。';
   try {
     if (afterSetup && (await read())) return '已检测到本机登录记录，跳过登录窗口。';
-    console.log('请在独立的 SparkProgram MCP 窗口中登录 SparkAI。请勿在对话中发送账号和密码。');
-    const result = await launch(await nativeCommand());
+    const result = await launch(await nativeCommand(), signInAttempt, () => {
+      say('登录窗口已显示。请用户在 SparkProgram MCP 窗口中登录 SparkAI，请勿在对话中发送账号和密码。');
+      shown();
+    });
     return result === 'success'
       ? '已登录并验证账号，登录窗口已关闭。现在可使用 SparkAI。'
       : '已取消登录，保留原有配置。需要时运行 node scripts/login.mjs 重新打开。';
@@ -164,7 +188,11 @@ export async function showLogin({
 export async function afterRegistration() {
   try {
     console.log(await showLogin({ afterSetup: true }));
-  } catch {
-    console.warn('客户端已注册，尚未完成登录。' + manual);
+  } catch (error) {
+    console.warn(
+      error.code === 'WINDOW_HIDDEN'
+        ? '客户端已注册，尚未登录。这里显示不了窗口，不要让用户寻找登录框。重启客户端后第一次使用时，MCP 会自动弹出登录窗口。'
+        : '客户端已注册，尚未完成登录。重启客户端后第一次使用时，MCP 会自动弹出登录窗口。' + manual,
+    );
   }
 }

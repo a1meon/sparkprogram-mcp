@@ -7,8 +7,9 @@ import { ApiRuntime } from './api.mjs';
 import { loadSession, SparkHTTP, signIn } from './http.mjs';
 
 export class Runtime {
-  constructor({ enqueue = (fn) => fn(), read = loadSession, receipts = null, review } = {}) {
+  constructor({ enqueue = (fn) => fn(), read = loadSession, receipts = null, review, spend = null } = {}) {
     this.receipts = receipts;
+    this.spend = spend;
     this.review = review;
     this.read = read;
     this.clients = new Map();
@@ -54,6 +55,7 @@ export class Runtime {
         undefined,
         undefined,
         this.receipts,
+        this.spend,
       );
     // Keep the most recently used connections. Never drop one with a draft.
     this.clients.delete(client);
@@ -74,8 +76,21 @@ export class Runtime {
     if (!record) return;
     check(record.taskId, '该次提交结果未知，可能已扣费。请用 spark_tasks 核对原会话，禁止重新提交。');
     const active = this.#connect(client, credentials);
-    if (this.deliveries.has(deliveryId)) this.deliveries.adopt(deliveryId, client);
+    if (this.deliveries.has(deliveryId) && !this.deliveries.endedEarly(deliveryId)) this.deliveries.adopt(deliveryId, client);
     else active.follow(record);
+  }
+  // Only the agent is told. A card would use up the reminder unseen.
+  async #withSpend(result, deliveryId, owner) {
+    if (!this.spend || !this.receipts || !['playable', 'no_preview', 'synced'].includes(result.state)) return result;
+    try {
+      const session = await this.read();
+      if (!session || (owner && this.receipts.account(session) !== owner)) return result;
+      const taskId = result.id ?? (await this.receipts.load(session, deliveryId))?.taskId;
+      const spend = taskId && (await this.spend.report(session, taskId));
+      return spend ? { ...result, spend } : result;
+    } catch {
+      return result; // The film matters more than its price.
+    }
   }
   #warm(active, result) {
     if (!this.review || !active || result?.state !== 'playable' || !result.id || !result._playback) return;
@@ -90,6 +105,8 @@ export class Runtime {
     ).catch(() => {});
   }
   async #execute(client, tool, input) {
+    // Not a tool: only the MCP server sends this, for a form it is showing.
+    if (tool === 'settle') return this.clients.get(client)?.settle(input) ?? { valid: false };
     check(Object.hasOwn(tools, tool), '未知操作。');
     if (
       ['spark_check', 'spark_prepare', 'spark_canvas_prepare'].includes(tool) &&
@@ -102,9 +119,9 @@ export class Runtime {
     const a = tools[tool].schema.parse(input);
     if (a.tag) requireTag(a.tag);
     let active = this.clients.get(client);
-    if (tool === 'spark_health') return { mode: active ? 'api' : null };
+    if (tool === 'spark_health') return { mode: active ? 'api' : null, recent: this.deliveries.recent() };
     if (tool === 'spark_delivery') {
-      if (!this.deliveries.has(a.deliveryId, client)) await this.#recover(client, a.deliveryId);
+      if (!this.deliveries.has(a.deliveryId, client) || this.deliveries.endedEarly(a.deliveryId)) await this.#recover(client, a.deliveryId);
       const result = await this.deliveries.read(client, a);
       const owner = this.deliveries.owner(a.deliveryId);
       const connection = this.clients.get(client);
@@ -114,7 +131,7 @@ export class Runtime {
       }
       if (!owner || (connection && this.receipts?.account(connection.api.session) === owner))
         this.#warm(connection, result);
-      return result;
+      return a.watchState || !result.done ? result : this.#withSpend(result, a.deliveryId, owner);
     }
     if (
       tool === 'spark_open' ||
@@ -122,6 +139,7 @@ export class Runtime {
       tool === 'spark_segments' ||
       tool === 'spark_watch' ||
       tool === 'spark_resume' ||
+      tool === 'spark_spend' ||
       tool.startsWith('spark_cut_') ||
       (!active && directTools.has(tool))
     ) {
@@ -129,7 +147,7 @@ export class Runtime {
       if (!credentials) {
         this.clients.delete(client);
         if (['spark_check', 'spark_prepare', 'spark_canvas_prepare'].includes(tool) && !a.checkId) requireTag(a.tag);
-        check(tool === 'spark_open', '请先调用 spark_open 连接 SparkAI。' + signIn);
+        check(tool === 'spark_open', '尚未登录 SparkAI。' + signIn);
         return { area: a.area, mode: 'api', ready: false, loginRequired: true, message: signIn };
       }
       active = this.#connect(client, credentials);

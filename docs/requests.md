@@ -1,6 +1,6 @@
 # SparkAI 网站请求与返回字段
 
-**SparkProgram MCP 0.18.2 仅通过接口访问 SparkAI。** 登录使用本机独立窗口，生成、进度查询和画布读写直接请求服务端，不启动浏览器。工具列表及参数示例见 [README](https://github.com/a1meon/sparkprogram-mcp#readme)。
+**SparkProgram MCP 0.18.3 仅通过接口访问 SparkAI。** 登录使用本机独立窗口，生成、进度查询和画布读写直接请求服务端，不启动浏览器。工具列表及参数示例见 [README](https://github.com/a1meon/sparkprogram-mcp#readme)。
 
 ## MCP 常用操作与接口
 
@@ -52,6 +52,18 @@
 | `spark_cut_status` | 按 `jobId` 读取进度。成功返回 `path`（目录）、`bytes`（原片总字节数）、`files`（原片数）与 `entries`（标记数）。取消选择返回 `cancelled: true`。 |
 
 切换时，播放器并行读取该任务的本机切点和新视频，指定单镜时先定位到保存的起点。新画面就绪后只替换视频元素，保留选片夹和播放设置，失败时保留原片。选片和导出不会触发生成、画布写入或素材上传。播放栏下载图标和选片夹内的「导出」打开同一确认面板。搜索只过滤列表，导出按本段所有版本和所选档位计算，用户选择文件夹后开始保存。索引字段见 [README](../README.md)。
+
+## 画布回传
+
+画布任务读取 `ai/task/{id}`。状态先完成而播放地址未到时，继续查询最多 10 次，并从 `ai/video-generation/task/{id}` 按同一任务 ID 取播放地址。回传与写回节点分开进行，互不等待。写回遇到版本冲突时重新读取画布，只有节点仍关联该任务且提示词未变才写入。服务中途关闭后，用原 `deliveryId` 查询会继续这两件事。回执只保存提示词的哈希。
+
+## Token 与费用
+
+任务完成后读取 `usageCompletionTokens`，缺少时依次取 `usageJson`、`resultJson` 内的 `usage` 和总量 `usageTotalTokens`。火山引擎按 `usage.completion_tokens` 计费。状态先到而用量未到时，约 2.5 秒后再查一次。
+
+- `spark_delivery` 完成时返回 `spend`：`tokens`、`cost`、`unitPrice`、`total` 和可直接附上的 `text`。跨过提醒金额时带 `reminded: true`，同一金额只提醒一次。播放器卡片的状态订阅不含此字段，也不会用掉提醒。统计失败不影响回传。
+- `spark_spend` 按 `period`（`today`、`month`、`all`）汇总，补算没等到回传的任务，每次最多 40 个。`taskId` 只查一个任务，`remindEvery` 修改提醒金额，`0` 为关闭。
+- 单价读取 `https://docs.volcengine.com/docs/zh/ark/model-pricing.md` 的视频价格表。表头或单位不符、同一格有多个价格、模型或分辨率不在表内时不估算，只记 token。网站的 2.6 Fast 对应官方的 2.6-flash。
 
 ## 导演 Skill 与 MCP 参数
 
@@ -280,6 +292,6 @@
 
 MCP 上传素材时使用对象存储 SDK 直接 PUT，小文件一次上传，大文件可能有初始化、分片与合并请求。播放、封面和下载使用对象存储 GET 或媒体地址，返回媒体字节或响应头。这些地址随素材和授权动态变化，不能由静态代码列出每次访问的具体 URL。
 
-清单涵盖页面可见的调用定义。MCP 注册 45 个工具，含 10 个播放器专用工具，未开放批量删除等额外操作。已接入直连的部分包括登录、模块及模型、项目标签、会话、普通视频与图片任务、作品读取、画布读写、素材上传、进度查询和下载。从 0.8.0 起 MCP 只走接口，部分特殊人像引用、网页上未同步的草稿及未识别的存储域名暂不支持，不会调用浏览器。
+清单涵盖页面可见的调用定义。MCP 注册 46 个工具，含 10 个播放器专用工具，未开放批量删除等额外操作。已接入直连的部分包括登录、模块及模型、项目标签、会话、普通视频与图片任务、作品读取、画布读写、素材上传、进度查询和下载。从 0.8.0 起 MCP 只走接口，部分特殊人像引用、网页上未同步的草稿及未识别的存储域名暂不支持，不会调用浏览器。
 
 本次静态核对的入口包括 [主页面脚本](https://ai.sparkprogram.cn/static/js/main-CZCkUV8m.js)、[网关客户端](https://ai.sparkprogram.cn/static/js/alova-clients-BPZm-v6l.js)、[会话](https://ai.sparkprogram.cn/static/js/ai-conversation-D30ztePe.js)、[任务](https://ai.sparkprogram.cn/static/js/video-generation-awaiting-Ck7BMnX2.js)、[生成参数](https://ai.sparkprogram.cn/static/js/use-generate-page-footer-layout-mode-CDc62DW6.js)、[作品](https://ai.sparkprogram.cn/static/js/assets-BufCct7O.js)、[画布编辑器](https://ai.sparkprogram.cn/static/js/editor-CPlv8GG0.js)、[画布数据](https://ai.sparkprogram.cn/static/js/modules-D2omyeG8.js)、[项目](https://ai.sparkprogram.cn/static/js/card.create-DyJ91P6U.js)、[反馈](https://ai.sparkprogram.cn/static/js/badcase-result-modal-CTYCboVr.js)和[对象存储](https://ai.sparkprogram.cn/static/js/date-Bso8pEZy.js)。网站更新后文件名和字段可能变化。

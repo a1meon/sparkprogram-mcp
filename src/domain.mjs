@@ -173,6 +173,13 @@ export class Tickets {
     for (const [key, item] of this.items)
       if (item.expires <= this.now() || item.scope === scope) this.items.delete(key);
   }
+  renew(client, key, keep) {
+    const item = this.items.get(key);
+    if (item?.client !== client) return;
+    if (!keep) return void this.items.delete(key);
+    item.expires = this.now() + 10 * 60 * 1000;
+    return new Date(item.expires).toISOString();
+  }
   take(client, key) {
     const item = this.items.get(key);
     check(

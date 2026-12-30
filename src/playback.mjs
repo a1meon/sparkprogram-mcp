@@ -106,9 +106,9 @@ export async function previewTask(
   { prompt, shotStarts, shotCount: knownCount, model, resolution, source = 'session', recover = false } = {},
 ) {
   let ready = taskPlayback(task, canvasKey);
-  // Canvas status sometimes returns only a key. Request the original video
-  // task's playback URL once and require it to refer to that same result.
-  if (!ready && canvasKey && task.taskId) {
+  // Canvas status sometimes returns only a key, or no address at all. Ask the
+  // original video task. With a key, require it to refer to that same result.
+  if (!ready && (canvasKey || source === 'canvas') && task.taskId) {
     try {
       const original = await pollTask(api, task.taskId);
       prompt ??= original.promptText;

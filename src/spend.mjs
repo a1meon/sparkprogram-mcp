@@ -1,0 +1,365 @@
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { z } from 'zod';
+import { check, hash } from './domain.mjs';
+import { system } from './platform.mjs';
+
+// The official price list in plain text. Public, so nothing about the user or
+// the task is sent.
+export const priceURL = 'https://docs.volcengine.com/docs/zh/ark/model-pricing.md';
+export const pricePage = 'https://www.volcengine.com/docs/82379/1544106';
+const freshFor = 10 * 60000;
+
+const amount = z.number().positive().max(100000);
+const row = z.strictObject({
+  model: z.string().max(80),
+  resolutions: z.array(z.string().max(12)).min(1).max(6),
+  plain: z.strictObject({ list: amount, unit: amount }).nullable(),
+  withVideo: z.strictObject({ list: amount, unit: amount }).nullable(),
+});
+const priceFile = z.strictObject({ at: z.iso.datetime(), rows: z.array(row).min(1).max(100) });
+
+const changed = '火山引擎定价页的格式有变化，暂时算不出费用。';
+// 70.00, or 原价 31.00`限时8折`. Two amounts in one cell are never guessed at.
+function price(cell) {
+  const off = /(\d+(?:\.\d+)?)\s*折/.exec(cell);
+  const numbers = cell.replace(/\d+(?:\.\d+)?\s*折/g, '').match(/\d+(?:\.\d+)?/g) ?? [];
+  if (numbers.length !== 1) return null;
+  const list = Number(numbers[0]),
+    unit = Number((off ? (list * Number(off[1])) / 10 : list).toFixed(4));
+  return amount.safeParse(unit).success && unit <= list ? { list, unit } : null;
+}
+export function parsePrices(markdown) {
+  const lines = String(markdown).split(/\r?\n/);
+  const cells = (line) =>
+    line
+      .trim()
+      .replace(/^\||\|$/g, '')
+      .split('|')
+      .map((c) => c.replace(/<br\s*\/?>/gi, ' ').replaceAll('\\', '').replace(/\s+/g, ' ').trim());
+  const at = lines.findIndex((line) => {
+    if (!line.trim().startsWith('|')) return false;
+    const [model, resolution, plain, video] = cells(line);
+    return (
+      model === '模型' &&
+      /视频分辨率/.test(resolution) &&
+      /输入不含视频.*元\/M token/i.test(plain) &&
+      /输入包含视频.*元\/M token/i.test(video)
+    );
+  });
+  check(at >= 0, changed);
+  const rows = [];
+  let model = '';
+  for (const line of lines.slice(at + 2)) {
+    if (!line.trim().startsWith('|')) break;
+    const [name, resolution, plain, video] = cells(line);
+    model = name || model;
+    const resolutions = resolution?.toLowerCase().match(/\d+p|\dk/g);
+    if (!model || !resolutions) continue;
+    rows.push({ model, resolutions, plain: price(plain ?? ''), withVideo: price(video ?? '') });
+  }
+  const parsed = z.array(row).min(1).safeParse(rows);
+  check(parsed.success && rows.some((r) => r.plain), changed);
+  return parsed.data;
+}
+const family = (name) => {
+  const text = String(name ?? '').toLowerCase();
+  if (!text.includes('seedance')) return {};
+  return { version: /(\d+\.\d+)/.exec(text)?.[1], variant: /mini|flash|fast/.exec(text)?.[0] ?? '' };
+};
+// SparkAI labels a model Seedance2.6, the price list Doubao-Seedance-2.6. The
+// site also calls 2.6-flash "fast". Accept that only while one of them exists.
+export function findPrice(rows, { model, resolution, withVideo }) {
+  const want = family(model);
+  if (!want.version || !resolution || typeof withVideo !== 'boolean') return null;
+  const same = rows.filter((r) => family(r.model).version === want.version);
+  const named = (variant) => same.filter((r) => family(r.model).variant === variant);
+  let found = named(want.variant);
+  if (!found.length && want.variant === 'fast') found = named('flash');
+  else if (!found.length && want.variant === 'flash') found = named('fast');
+  const match = found.find((r) => r.resolutions.includes(String(resolution).toLowerCase()));
+  return match?.[withVideo ? 'withVideo' : 'plain'] ?? null;
+}
+
+const parsed = (v) => {
+  try {
+    return typeof v === 'string' ? JSON.parse(v) : v;
+  } catch {
+    return null;
+  }
+};
+// Volcengine bills usage.completion_tokens. SparkAI passes it on in one of
+// several places, depending on the endpoint.
+export function tokensOf(task) {
+  const result = parsed(task?.resultJson);
+  const usages = [
+    { completion_tokens: task?.usageCompletionTokens, total_tokens: task?.usageTotalTokens },
+    parsed(task?.usageJson),
+    result?.data?.usage,
+    result?.usage,
+    parsed(task?.result)?.usage,
+  ];
+  for (const key of ['completion_tokens', 'total_tokens'])
+    for (const usage of usages) {
+      const n = Number(usage?.[key]);
+      if (Number.isSafeInteger(n) && n > 0) return n;
+    }
+}
+// Only needed for videos made on the website. Never accept a date in the future.
+export function madeAt(task, now = Date.now()) {
+  const v = task?.createTime;
+  const at = typeof v === 'number' ? v : Date.parse(typeof v === 'string' ? v.replace(' ', 'T') : '');
+  return new Date(at > 1.6e12 && at <= now ? at : now).toISOString();
+}
+// Input video changes the unit price. Undefined means that nobody can tell.
+export function hasVideoInput(task, record) {
+  if (typeof record?.withVideo === 'boolean') return record.withVideo;
+  const content = parsed(task?.materialsJson);
+  if (Array.isArray(content)) return content.some((c) => /^video/.test(c?.type ?? ''));
+  if (record?.references) return record.references.some((r) => /^视频\d/.test(r));
+  return record?.scope?.conversationId ? false : undefined;
+}
+
+const short = z.string().max(200);
+const item = z.strictObject({
+  taskId: z.string().regex(/^[\w-]{1,120}$/),
+  at: z.iso.datetime(),
+  tokens: z.number().int().positive(),
+  model: short.optional(),
+  resolution: short.optional(),
+  withVideo: z.boolean().optional(),
+  segmentName: short.optional(),
+  project: short.optional(),
+  unit: amount.optional(),
+  list: amount.optional(),
+  cost: z.number().nonnegative().optional(),
+  priceAt: z.iso.datetime().optional(),
+});
+const sums = z.strictObject({
+  count: z.number().int().nonnegative(),
+  tokens: z.number().nonnegative(),
+  cost: z.number().nonnegative(),
+});
+const ledger = z.strictObject({
+  remindEvery: z.number().int().min(0).max(1000000).default(200),
+  // The last amount, in yuan, that the user was told about.
+  reminded: z.number().nonnegative().default(0),
+  // Totals of the oldest entries, once there are too many to keep.
+  earlier: sums.default({ count: 0, tokens: 0, cost: 0 }),
+  items: z.array(item).default([]),
+});
+const keepAtMost = 5000;
+const cents = (n) => Math.round(n * 100) / 100;
+const yuan = (n) => '¥' + cents(n).toFixed(2);
+const count = (n) => n.toLocaleString('en-US');
+const add = (items, start = { count: 0, tokens: 0, cost: 0 }) =>
+  items.reduce(
+    (s, i) => ({ count: s.count + 1, tokens: s.tokens + i.tokens, cost: s.cost + (i.cost ?? 0) }),
+    start,
+  );
+const rounded = (s) => ({ videos: s.count, tokens: s.tokens, cost: cents(s.cost) });
+
+export class Spend {
+  constructor(dir = system.dir, transport = (...a) => fetch(...a)) {
+    this.dir = dir;
+    this.transport = transport;
+    this.work = new Map();
+    this.running = new Set();
+    this.chain = Promise.resolve();
+  }
+  async #write(file, value) {
+    const tmp = file + '.' + randomUUID();
+    try {
+      await writeFile(tmp, JSON.stringify(value), { flag: 'wx', mode: 0o600 });
+      await rename(tmp, file);
+    } finally {
+      await unlink(tmp).catch(() => {});
+    }
+  }
+  // The live price list. A saved copy only bridges a failed request, and says so.
+  async prices() {
+    if (this.table && Date.now() - Date.parse(this.table.at) < freshFor) return this.table;
+    this.loading ??= this.#loadPrices().finally(() => (this.loading = null));
+    return this.loading;
+  }
+  async #loadPrices() {
+    const file = join(this.dir, 'prices.json');
+    try {
+      const res = await this.transport(new URL(priceURL), {
+        method: 'GET',
+        redirect: 'error',
+        signal: AbortSignal.timeout(8000),
+      });
+      check(res.ok, '火山引擎定价页暂时打不开。');
+      const text = await res.text();
+      check(text.length < 2e6, changed);
+      this.table = { at: new Date().toISOString(), rows: parsePrices(text) };
+      await this.#write(file, this.table).catch(() => {});
+      return this.table;
+    } catch (error) {
+      const saved = priceFile.safeParse(parsed(await readFile(file, 'utf8').catch(() => null)));
+      if (saved.success) return { ...saved.data, stale: true };
+      throw error;
+    }
+  }
+  #file(session) {
+    return join(this.dir, 'spend-' + hash(['spend', String(session.uid), session.spaceId || '']) + '.json');
+  }
+  async #read(file) {
+    let text;
+    try {
+      text = await readFile(file, 'utf8');
+    } catch (error) {
+      if (error.code === 'ENOENT') return ledger.parse({});
+      throw error;
+    }
+    const value = ledger.safeParse(parsed(text));
+    if (value.success) return value.data;
+    // Keep a damaged file. The receipts can fill a new one again.
+    await rename(file, file + '.broken-' + Date.now());
+    return ledger.parse({});
+  }
+  // One change at a time, because several films can finish together.
+  #edit(session, change) {
+    const run = this.chain.then(async () => {
+      const file = this.#file(session);
+      const book = await this.#read(file),
+        before = JSON.stringify(book);
+      const result = await change(book);
+      if (book.items.length > keepAtMost)
+        book.earlier = add(book.items.splice(0, book.items.length - keepAtMost), book.earlier);
+      if (JSON.stringify(book) !== before) await this.#write(file, ledger.parse(book));
+      return result;
+    });
+    this.chain = run.catch(() => {});
+    return run;
+  }
+  // Save the tokens first. A price list that cannot be read must not lose them.
+  // A task keeps the price at which it was first counted.
+  async record(session, entry) {
+    const value = item.parse(JSON.parse(JSON.stringify(entry)));
+    await this.#edit(session, (book) => {
+      const known = book.items.find((i) => i.taskId === value.taskId);
+      if (known) Object.assign(known, { ...value, at: known.at });
+      else book.items.push(value);
+    });
+    await this.reprice(session);
+  }
+  async reprice(session) {
+    const open = await this.#edit(session, (book) => book.items.some((i) => i.cost === undefined));
+    if (!open) return;
+    const { rows, at } = await this.prices();
+    await this.#edit(session, (book) => {
+      for (const i of book.items) {
+        const found = i.cost === undefined && findPrice(rows, i);
+        if (found)
+          Object.assign(i, { ...found, cost: Number(((i.tokens / 1e6) * found.unit).toFixed(4)), priceAt: at });
+      }
+    });
+  }
+  // Runs beside the playback. Neither may ever wait for the other.
+  start(session, taskId, load) {
+    if (this.running.has(taskId)) return this.work.get(taskId);
+    this.running.add(taskId);
+    const job = (async () => {
+      const entry = await load();
+      if (entry) await this.record(session, entry);
+    })()
+      .catch(() => {})
+      .finally(() => this.running.delete(taskId));
+    this.work.set(taskId, job);
+    if (this.work.size > 200) this.work.delete(this.work.keys().next().value);
+    return job;
+  }
+  // Tell every full step once, no matter which conversation asks first.
+  #reminder(book, total) {
+    const step = book.remindEvery;
+    const reached = step ? Math.floor((total + 1e-9) / step) * step : 0;
+    if (!(reached > book.reminded)) return;
+    book.reminded = reached;
+    return (
+      '费用提醒：累计约 ' + yuan(total) + '，已超过 ¥' + reached +
+      '。现在每满 ¥' + step + ' 提醒一次，可以让我改金额或关闭。'
+    );
+  }
+  async report(session, taskId, waitMs = 3000) {
+    let timer;
+    await Promise.race([
+      this.work.get(taskId),
+      new Promise((resolve) => (timer = setTimeout(resolve, waitMs))),
+    ]).finally(() => clearTimeout(timer));
+    return this.#edit(session, (book) => {
+      const own = book.items.find((i) => i.taskId === taskId);
+      if (!own) return;
+      const total = add(book.items, book.earlier).cost;
+      const reminder = this.#reminder(book, total);
+      const priced = own.cost !== undefined;
+      return {
+        tokens: own.tokens,
+        ...(priced ? { cost: cents(own.cost), unitPrice: own.unit } : {}),
+        total: cents(total),
+        text:
+          '本次消耗 ' + count(own.tokens) + ' token，' +
+          (priced
+            ? '约 ' + yuan(own.cost) + '（火山引擎 ' + own.unit + ' 元/百万 token' +
+              (own.unit < own.list ? '，原价 ' + own.list : '') + '）。'
+            : '暂时没有取到对应单价，费用稍后补算。') +
+          '累计约 ' + yuan(total) + '。' +
+          // One text, so that a reminder is never dropped on its own.
+          (reminder ? '\n\n**⚠️ ' + reminder + '**' : ''),
+        ...(reminder ? { reminded: true } : {}),
+      };
+    });
+  }
+  known(session) {
+    return this.#edit(session, (book) => new Set(book.items.map((i) => i.taskId)));
+  }
+  async summary(session, { period = 'all', remindEvery, taskId } = {}, now = new Date()) {
+    const table = await this.prices().catch(() => null);
+    return this.#edit(session, (book) => {
+      const total = add(book.items, book.earlier);
+      if (remindEvery !== undefined && remindEvery !== book.remindEvery) {
+        book.remindEvery = remindEvery;
+        // A new step starts from here, not with a reminder about the past.
+        book.reminded = remindEvery ? Math.floor(total.cost / remindEvery) * remindEvery : 0;
+      }
+      const day = new Date(now.getFullYear(), now.getMonth(), now.getDate()),
+        month = new Date(now.getFullYear(), now.getMonth(), 1);
+      const since = (from) => book.items.filter((i) => Date.parse(i.at) >= from.getTime());
+      const chosen = period === 'today' ? since(day) : period === 'month' ? since(month) : book.items;
+      const group = (key) => {
+        const groups = Map.groupBy(chosen, (i) => i[key] ?? '未记录');
+        return [...groups]
+          .map(([name, items]) => ({ name, ...rounded(add(items)) }))
+          .sort((a, b) => b.cost - a.cost || b.tokens - a.tokens)
+          .slice(0, 12);
+      };
+      const own = taskId && book.items.find((i) => i.taskId === taskId);
+      const line = ({ taskId: id, segmentName, model, resolution, tokens, unit, cost }) => ({
+        taskId: id, segmentName, model, resolution, tokens, unitPrice: unit,
+        ...(cost === undefined ? {} : { cost: cents(cost) }),
+      });
+      const recent = [...chosen].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 5);
+      const unpriced = book.items.filter((i) => i.cost === undefined).length;
+      const reminder = this.#reminder(book, total.cost);
+      return {
+        ...(own ? { task: line(own) } : {}),
+        today: rounded(add(since(day))),
+        month: rounded(add(since(month))),
+        all: rounded(total),
+        ...(book.items.length ? { since: book.items.map((i) => i.at).sort()[0].slice(0, 10) } : {}),
+        period,
+        byProject: group('project'),
+        byModel: group('model'),
+        recent: recent.map(line),
+        ...(unpriced ? { unpriced } : {}),
+        remindEvery: book.remindEvery,
+        ...(reminder ? { reminder } : {}),
+        prices: table
+          ? { source: pricePage, readAt: table.at, ...(table.stale ? { warning: '暂时连不上定价页，用的是上次保存的价格。' } : {}) }
+          : { source: pricePage, warning: '暂时取不到火山引擎定价，只统计了 token。' },
+      };
+    });
+  }
+}

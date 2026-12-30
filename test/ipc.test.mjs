@@ -1,14 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { createConnection } from 'node:net';
 import { platformInfo, ipcAddress } from '../src/platform.mjs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport, getDefaultEnvironment } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -38,6 +38,20 @@ test(
     let err = '';
     child.stderr.on('data', (b) => (err += b));
     const clients = [];
+    // Never open a real window in a test. The stand-in closes at once.
+    const fixture = join(tmp, 'no-window.mjs');
+    await writeFile(
+      fixture,
+      `
+      import cp from 'node:child_process';
+      import {syncBuiltinESMExports} from 'node:module';
+      const original = cp.spawn;
+      cp.spawn = (exe, args, opts) => /(?:osascript|powershell[.]exe)$/i.test(exe)
+        ? original(process.execPath, ['-e', "process.stdin.once('data',()=>{console.log('ready');console.log('cancel');process.stdin.pause()})"], opts)
+        : original(exe, args, opts);
+      syncBuiltinESMExports();
+    `,
+    );
     t.after(async () => {
       await Promise.all(clients.map((c) => c.close()));
       if (child.exitCode === null && child.signalCode === null) {
@@ -80,7 +94,7 @@ test(
         await c.connect(
           new StdioClientTransport({
             command: process.execPath,
-            args: [fileURLToPath(new URL('../src/server.mjs', import.meta.url))],
+            args: ['--import', pathToFileURL(fixture).href, fileURLToPath(new URL('../src/server.mjs', import.meta.url))],
             env,
           }),
         );

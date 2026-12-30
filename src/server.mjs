@@ -13,9 +13,13 @@ import { plan, publicPlan, validateFiles } from './domain.mjs';
 import { health } from './doctor.mjs';
 import { stepFor, withSelections } from './parameters.mjs';
 import { toolResponse, firstDelivery, attachReview } from './delivery.mjs';
+import { SignIn } from './signin.mjs';
+import { ClientVersion, outdatedNote, updateClient } from './client.mjs';
 import { registerPlayer, playerMeta, playerTools, supportsPlayer } from './player.mjs';
 
 const client = randomUUID();
+const signIn = new SignIn();
+const clientVersion = new ClientVersion();
 const server = new McpServer({ name: 'sparkprogram', version }, { instructions });
 registerPlayer(server);
 server.registerResource(
@@ -65,6 +69,9 @@ for (const [tool, { description, schema, listed, mode }] of Object.entries(tools
         const step = stepFor(tool, input);
         let result;
         const capabilities = server.server.getClientCapabilities();
+        const host = server.server.getClientVersion()?.name;
+        // Ready by the time a film arrives. Plain diagnosis stays offline.
+        if (tool !== 'spark_health') void clientVersion.check(host);
         if (tool === 'spark_health')
           result = {
             ...health(),
@@ -73,7 +80,10 @@ for (const [tool, { description, schema, listed, mode }] of Object.entries(tools
             ...(await workerStatus(client)),
           };
         else if (tool === 'spark_update')
-          result = await (await import('./update.mjs')).updateInstallation(input);
+          result =
+            input.target === 'client'
+              ? await updateClient(await clientVersion.within(host, 15000))
+              : await (await import('./update.mjs')).updateInstallation(input);
         else if (tool === 'spark_replay') {
           result = await callWorker({
             client,
@@ -88,12 +98,18 @@ for (const [tool, { description, schema, listed, mode }] of Object.entries(tools
           await validateFiles(model.files);
           result = { ...publicPlan(model), uploaded: false, submitted: false };
         } else
-          result = await withSelections(
-            server.server,
-            step,
-            input,
-            (args) => callWorker({ client, tool: step, input: args }),
-            extra,
+          result = await signIn.around(
+            () =>
+              withSelections(
+                server.server,
+                step,
+                input,
+                (args) => callWorker({ client, tool: step, input: args }),
+                extra,
+                ({ checkId, ticket }, keep) =>
+                  callWorker({ client, tool: 'settle', input: { checkId, ticket, keep } }),
+              ),
+            { tool, mode, force: tool === 'spark_open' && input.login },
           );
         if (tool === 'spark_submit')
           result = await firstDelivery(result, (args) =>
@@ -106,7 +122,13 @@ for (const [tool, { description, schema, listed, mode }] of Object.entries(tools
             Math.min(10000, 52000 - (Date.now() - started)),
           );
         }
-        return toolResponse(present(step, input, result), {
+        const shown = present(step, input, result);
+        if (tool === 'spark_open' || (shown?.state === 'playable' && !supportsPlayer(capabilities))) {
+          const state = await clientVersion.within(host, 2500);
+          if (state?.outdated) Object.assign(shown, { client: state, clientNote: outdatedNote(state) });
+          else if (state && tool !== 'spark_open') shown.client = state;
+        }
+        return toolResponse(shown, {
           capabilities,
           tool,
           watchState: input.watchState,

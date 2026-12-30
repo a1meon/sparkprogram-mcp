@@ -6,6 +6,7 @@ import { privateDir, socket, safeError } from './ipc.mjs';
 import { check } from './domain.mjs';
 import { FrameCache } from './frame-cache.mjs';
 import { ReceiptStore } from './receipts.mjs';
+import { Spend } from './spend.mjs';
 
 if (!system.windows) process.umask(0o077);
 const expectedAccess = await privateDir();
@@ -17,7 +18,7 @@ function enqueue(fn) {
   chain = task.catch(() => {});
   return task;
 }
-const runtime = new Runtime({ enqueue, receipts: new ReceiptStore(), review: { cache: new FrameCache() } });
+const runtime = new Runtime({ enqueue, receipts: new ReceiptStore(), review: { cache: new FrameCache() }, spend: new Spend() });
 const worker = createServer((conn) => {
   conn.setEncoding('utf8');
   conn.on('error', () => {});

@@ -4,7 +4,9 @@
 
 ## 登录与账号
 
-- 未登录时，在安装目录运行 `node scripts/login.mjs` 打开独立窗口，由用户亲自填写。不查看、代填或记录凭据，也不在对话里索要密码和令牌。
+- 未登录时，MCP 会在第一次使用时自己弹出登录窗口，由用户亲自填写。不查看、代填或记录凭据，也不在对话里索要密码和令牌。
+- 只有返回 `loginWindow: "open"` 时才能说窗口已打开。返回 `unavailable` 时按 `message` 让用户在自己的终端登录。
+- 不要代为执行 `node scripts/login.mjs`。Codex 的沙盒命令在隐藏桌面运行，用户看不到窗口。用户关闭过窗口或要切换账号时，用 `spark_open` 传 `login: true`。
 - 切换账号后调用一次 `spark_open`。旧连接的标签、草稿、凭据和缓存全部作废。
 - `spark_health` 的 `apiSessionPresent` 只表示会话文件存在，接口是否可用以 `spark_open` 为准。
 
@@ -22,15 +24,16 @@
 
 ## 确认与上传
 
-1. `spark_check` 只读，核对标签、会话、参数和素材，不上传。返回 `needs_parameters` 时，把每一项的选项编号列给用户选。返回 `needs_confirmation` 时，最后一条回复完整写出 `question.text`，包括编号选项，不只放在过程消息里。
-2. 用户同意后，用 `checkId` 和相同的 `references` 调 `spark_prepare` 上传素材，接着直接 `spark_submit`，不再问第二遍。
+1. `spark_check` 只读，核对标签、会话、参数和素材，不上传。随后弹出选择框列出参数，一直等到用户选择，或用户停止、发送新消息。不要在弹框之外再问一遍，也不要因为等待久而重试。
+2. 返回 `confirmed` 表示用户亲自选了同意。用 `checkId` 和相同的 `references` 调 `spark_prepare` 上传素材，接着直接 `spark_submit`。`changes_requested` 表示用户要改，`cancelled` 表示不生成。
 3. 用户要改任何内容，带新参数重新 `spark_check`，旧的 `checkId` 作废。同意后素材文件有变化也要重新确认。`checkId` 有效 60 分钟，只能用一次。
-4. 客户端的自动审批拦下上传时停止操作，在对话里发出确认问题。用户同意后用同一个 `checkId` 再调一次 `spark_prepare`。不改用其他工具，不自己代答。
+4. 返回 `needs_confirmation` 或 `needs_parameters` 说明客户端不能弹选择框。最后一条回复完整写出 `question.text` 或每个 `questions` 的编号选项，不只放在过程消息里，用户同意后再继续。
+5. 客户端的自动审批拦下上传时停止操作，在对话里发出确认问题。用户同意后用同一个 `checkId` 再调一次 `spark_prepare`。不改用其他工具，不自己代答。
 
 ## 一次生成多段
 
 1. 每段调用一次 `spark_check`，各传自己的 `paragraphId` 或 `segmentName`，不传 `replace`。
-2. 在一条回复里列全每一段的内容，只问一次。用户同意后逐段 `spark_prepare`，再逐段提交，最后等待回传。每张 `ticket` 只提交一次。
+2. 每段各弹一次选择框。客户端不能弹框时，在一条回复里列全每一段的参数，只问一次。用户同意后逐段 `spark_prepare`，再逐段提交，最后等待回传。每张 `ticket` 只提交一次。
 3. 准备较慢导致凭据过期时，用 `spark_review` 传 `paragraphId` 或 `segmentName` 换新凭据，不重新上传。
 4. `spark_delivery` 返回 `remaining` 时，继续等列出的每一段，直到不再返回。
 - 画布节点一次只能有一份待确认草稿，请逐个准备、确认和提交。
@@ -86,6 +89,18 @@
 - 旧对话重新打开后，卡片会自动找回视频。没有自动出现时，用户可以点卡片上的「播放」。
 - 用户在旧对话里要求看视频时，用 `spark_paragraph` 传 `segmentName` 或段落 ID，加 `latest=true`、`preview="online"`。不重新生成。
 
+## 视频没有显示
+
+- 用原 `deliveryId` 再调一次 `spark_delivery`，以 `no_preview`、`stopped`、`timeout` 结束的会重新查询。不重新生成。
+- 返回 `clientNote` 时如实告诉用户客户端版本过旧，同意后用 `spark_update` 传 `target: "client"`。
+- 客户端已是最新版仍不显示时，调用 `spark_health`，把 `videoDisplay` 和 `recentDeliveries` 告诉用户。
+
+## 费用
+
+- `spark_delivery` 返回 `spend` 时，最终回复原样附上 `spend.text`。其中的费用提醒只出现一次，不能省略。
+- 用户问花了多少钱、用了多少 token 时用 `spark_spend`。要改提醒金额时传 `remindEvery`，关闭传 0。
+- 金额是按火山引擎刊例价的估算，不要说成 SparkAI 的实际扣费。
+
 ## 画布
 
 - 已知项目、分画布和节点时直接用 `spark_canvas_node`，不需要本地导出文件。
@@ -97,4 +112,4 @@
 - `spark_resume` 返回本机记录的任务。未完成的用 `deliveryId` 继续 `spark_delivery`，已完成的用 `spark_replay`。
 - `submission_unknown` 表示请求可能已经送达并扣费。先用 `spark_tasks` 核对，禁止直接重提。
 - `draft.state=prepared` 表示草稿已准备、未提交。用 `spark_review` 取得新凭据，仍需用户确认额度。
-- 服务重启后恢复的画布任务只读，不会再自动写回节点。
+- 服务重启后查询原 `deliveryId`，会继续回传并写回原节点。节点已改动或已有其他任务时不覆盖。

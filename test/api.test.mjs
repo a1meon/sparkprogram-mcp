@@ -135,7 +135,7 @@ test('no login returns the native sign-in instructions, and unsupported modes fa
     const answer = await runtime.call('a', 'spark_open', input);
     assert.equal(answer.loginRequired, true);
     assert.equal(answer.mode, 'api');
-    assert.match(answer.message, /scripts\/login.mjs/);
+    assert.match(answer.message, /spark_open/);
     assert.doesNotMatch(answer.message, /browser|Chrome|网页模式/);
   }
 });
@@ -691,7 +691,7 @@ test('a missing playback URL ends cleanly, never initiates a download', async ()
   const result = await q.read('A', { deliveryId, waitSeconds: 1 });
   assert.equal(result.done, true);
   assert.equal(result.state, 'no_preview');
-  assert.equal(state.calls.filter((c) => c.path === base + 'video-generation/task/' + taskId).length, 3);
+  assert.equal(state.calls.filter((c) => c.path === base + 'video-generation/task/' + taskId).length, 11);
   assert.equal(state.downloads, 0);
 });
 
