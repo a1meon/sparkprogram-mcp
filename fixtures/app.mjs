@@ -36,7 +36,10 @@ export async function startApp(t) {
   };
   const clients = [];
   const used = new Set();
+  // Programs that use the home folder. Windows cannot delete files in use.
+  const closing = [];
   t.after(async () => {
+    for (const close of closing) await close();
     await Promise.all(clients.map((c) => c.close()));
     await site.close();
     await rm(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
@@ -68,5 +71,5 @@ export async function startApp(t) {
     };
     return { client, raw, call };
   }
-  return { site, home, media, saved, env, used, connect };
+  return { site, home, media, saved, env, used, connect, onClose: (close) => closing.push(close) };
 }

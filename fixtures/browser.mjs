@@ -3,7 +3,7 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { readFile, rm } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { storage } from './site.mjs';
 
@@ -36,7 +36,7 @@ addEventListener('message', ({ data: m }) => {
 });
 </script>`;
 
-export async function openBrowser(t, app) {
+export async function openBrowser(app) {
   const profile = join(app.home, 'chrome');
   const child = spawn(
     chrome,
@@ -60,14 +60,13 @@ export async function openBrowser(t, app) {
   const waiting = new Map(),
     problems = [];
   let socket;
-  t.after(async () => {
+  app.onClose(async () => {
     const closed = child.exitCode === null && once(child, 'exit');
     if (socket?.readyState === 1) socket.send(JSON.stringify({ id: 0, method: 'Browser.close' }));
     else child.kill();
     const timer = setTimeout(() => child.kill('SIGKILL'), 5000);
     await closed;
     clearTimeout(timer);
-    await rm(profile, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   });
   const wait = async (what, ready, ms = 20000) => {
     const end = Date.now() + ms;

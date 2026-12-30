@@ -13,7 +13,7 @@ test('the card plays, marks, comments and exports in a real browser', { skip: no
   const app = await startApp(t);
   const { site } = app;
   let chat = await app.connect();
-  const card = await openBrowser(t, app);
+  const card = await openBrowser(app);
   const { click, inside, wait } = card;
   const text = (selector) => inside((d, s) => d.querySelector(s).textContent.trim(), selector);
   const time = () => inside((d) => d.querySelector('video').currentTime);
