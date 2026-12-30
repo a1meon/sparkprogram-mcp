@@ -10,7 +10,7 @@ process.env.SPARK_UPLOAD_ROOTS = dir;
 const { Runtime } = await import('../src/runtime.mjs');
 const { ReceiptStore } = await import('../src/receipts.mjs');
 const { ParagraphStore } = await import('../src/paragraphs.mjs');
-const { storyboardOf } = await import('../src/cuts.mjs');
+const { storyboardOf, saveBoard } = await import('../src/cuts.mjs');
 const { reviewSummary } = await import('../src/storyboard.mjs');
 after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 }));
 
@@ -71,7 +71,8 @@ async function service(t) {
     const { paragraphs, api } = runtime.clients.get(client);
     return reviewSummary(await storyboardOf(paragraphs, api.session, { paragraphId }));
   };
-  return { site, call, submit, told };
+  const saveMapping = (id, board) => saveBoard(new ParagraphStore(store), account, id, board);
+  return { site, call, submit, told, saveMapping };
 }
 
 const lines = (n) => Array.from({ length: n }, (_, i) => '镜头' + (i + 1) + '：海浪').join('\n');
@@ -168,13 +169,114 @@ test('new, split and merged shots are numbered in order, without letters', async
   assert.match(question.text, /删除：原 01|已采用的仍留在成片里|原 04＋05/);
   const old = view.takes[1].slots.slice(3);
   assert.deepEqual(view.gone, old);
-  assert.equal(new Set(view.board).size, 8);
+  assert.equal(new Set(view.board).size, 6, 'kept sources of a merge do not add two positions');
   assert.equal(view.film.cells.length, 3);
   assert.equal(view.items.length, 4);
 });
 
+test('inserts, merges and splits never put historical picks back in the next revision', async (t) => {
+  const { call, generate, list, told, v2 } = await reviewed(t);
+  const base = await list(v2);
+  const notes = [{ shot: 4, text: '留作参考' }];
+  await call('spark_cut_opinions', { taskId: v2.id, opinionRevision: base.opinionRevision, opinions: notes });
+  const step = async (n, sources, expected) => {
+    const storyboard = sources.map((s) => ({ from: Array.isArray(s) ? s : [s] }));
+    const take = await generate(n, { prompt: at(sources.length), storyboard });
+    const view = await list(take);
+    assert.deepEqual(view.board, expected, 'V' + n);
+    assert.deepEqual(view.takes.at(-1).slots, expected);
+    assert.equal(view.takes.at(-1).numbers, undefined);
+    assert.deepEqual(view.film, base.film);
+    assert.deepEqual(view.items, base.items);
+    const review = await told(take.paragraphId);
+    assert.deepEqual(review.shots.map((s) => s.shot), expected.map((_, i) => i + 1));
+    return { take, review, view };
+  };
+  await step(3, [1, 2, 3, [], 4, 5], [1, 2, 3, 6, 4, 5]);
+  const inserted = await step(4, [1, 2, 3, [], 4, 5, 6], [1, 2, 3, 7, 6, 4, 5]);
+  assert.deepEqual(inserted.review.shots[5].adopted, ['V2']);
+  const joined = await step(5, [1, 2, 3, [4, 5], 6, 7], [1, 2, 3, 8, 4, 5]);
+  assert.deepEqual(joined.review.shots[4].adopted, ['V2']);
+  const merged = await step(6, [1, 2, 3, [4, 5], 6], [1, 2, 3, 9, 5]);
+  assert.deepEqual(merged.view.gone, [4]);
+  assert.equal(merged.review.shots[3].adopted, undefined);
+  assert.deepEqual(merged.review.shots[4].adopted, ['V2']);
+  await step(7, [1, 2, 3, 4, 4, 5], [1, 2, 3, 10, 11, 5]);
+  await step(8, [1, 2, [], 3, 4, 5, 6], [1, 2, 12, 3, 10, 11, 5]);
+  const final = await step(9, [1, 2, 3, 4, [5, 6], 7], [1, 2, 12, 3, 13, 5]);
+  const old = await list(v2);
+  assert.deepEqual(old.board, final.view.board);
+  assert.deepEqual(old.opinions, notes);
+  assert.equal(old.takes[1].numbers, undefined, 'old versions keep their own labels');
+  assert.deepEqual(old.items, base.items);
+  assert.deepEqual(old.film, base.film);
+  assert.deepEqual(final.review.shots.map((s) => s.slot), final.view.board);
+  assert.deepEqual(final.review.lineage.map((e) => [e.slot, e.from.map((p) => p.slot)]),
+    [[8, [7, 6]], [9, [8, 4]], [10, [9]], [11, [9]], [13, [10, 11]]]);
+  assert.deepEqual(final.review.lineage.at(-1).from, [
+    { slot: 10, version: 'V8', shot: 5 }, { slot: 11, version: 'V8', shot: 6 },
+  ]);
+  assert.deepEqual((await told(v2.paragraphId)).lineage, final.review.lineage);
+});
+
+test('a partial revision after a merge keeps only current positions through sorting and an implicit retry', async (t) => {
+  const { call, generate, list, keep, told, v2 } = await reviewed(t);
+  const v3 = await generate(3, { prompt: at(3), storyboard: [
+    { from: [1], reuse: 1 }, { from: [2] }, { from: [3] }, { from: [4, 5] },
+  ] });
+  const first = await list(v3);
+  assert.deepEqual(first.board, [1, 2, 3, 6]);
+  assert.deepEqual(first.takes[2].numbers, [2, 3, 4]);
+  const cells = first.film.cells.map((c) => c.id).reverse();
+  const moved = await call('spark_cut_film', { taskId: v3.id, act: { do: 'order', cells } });
+  assert.deepEqual(moved.board, first.board);
+  assert.deepEqual(moved.numbers[2], [2, 3, 4]);
+  await keep(mark(v3.id, v3.paragraphId, 3));
+  const v4 = await generate(4, { prompt: at(3) });
+  await keep(mark(v4.id, v4.paragraphId, 3));
+  const again = await list(v2);
+  assert.deepEqual(again.board, first.board);
+  assert.deepEqual(again.takes[3].numbers, [2, 3, 4]);
+  assert.deepEqual(again.film.cells.filter((c) => c.taskId === v3.id), []);
+  assert.ok(again.film.out.some((c) => c.taskId === v3.id));
+  assert.deepEqual(again.film.cells.filter((c) => cells.includes(c.id)).map((c) => c.id), cells);
+  assert.deepEqual((await told(v4.paragraphId)).shots.map((v) => v.reuse), ['V1', undefined, undefined, 'V4']);
+});
+
+test('old partial takes recover labels from the first complete mapping without rewriting prior picks', async (t) => {
+  const { generate, keep, v1, list, saveMapping } = await reviewed(t);
+  const partial = await generate(3, { prompt: at(3) });
+  const shorter = await generate(4, { prompt: at(2) });
+  const retry = await generate(5, { prompt: at(2) });
+  // A legacy installation saved per-prompt slots, then its first reliable
+  // mapping recorded two replacements and the last of the three earlier shots.
+  await keep({ ...mark(partial.id, partial.paragraphId, 3), note: '保留' });
+  const prev = await list(partial);
+  const slots = prev.takes.map((v) => v.slots);
+  await saveMapping(retry.id, { order: [1, 2, 9, 10, 8], shots: [9, 10] });
+  const fixed = await list(v1);
+  assert.deepEqual(fixed.takes.map((v) => v.numbers), [undefined, undefined, [3, 4, 5], [3, 4], [3, 4]]);
+  assert.deepEqual(fixed.takes.map((v) => v.slots), slots);
+  assert.deepEqual(fixed.items, prev.items);
+  assert.deepEqual(fixed.film, prev.film);
+  const next = await generate(6, { prompt: at(4), storyboard: [{ from: [1] }, { from: [2] }, { from: [3, 4] }, { from: [5] }] });
+  assert.deepEqual((await list(next)).takes.slice(0, 5).map((v) => v.numbers), fixed.takes.map((v) => v.numbers));
+  assert.deepEqual((await list(shorter)).items, prev.items);
+});
+
+test('ambiguous historical numbers stay local and never acquire an unrelated identity', async (t) => {
+  const { generate, list, saveMapping } = await reviewed(t);
+  const short = await generate(3, { prompt: at(2) });
+  const last = await generate(4, { prompt: at(2) });
+  await saveMapping(last.id, { order: [1, 9, 10, 11, 7], shots: [9, 10] });
+  const old = (await list(short)).takes[2];
+  assert.equal(old.numbers, undefined);
+  assert.deepEqual(old.slots, [6, 7]);
+});
+
 test('only kept shots can be reused, and the prompt has to match', async (t) => {
   const { site, revise } = await reviewed(t);
+  await assert.rejects(revise([{ from: [1, 1] }], 1), /不同的原镜头号/);
   const rest = [{ from: [3] }, { from: [4], reuse: 2 }, { from: [5], reuse: 2 }];
   // Shot 2 is only a backup, so it is generated again.
   await assert.rejects(revise([{ from: [1], reuse: 1 }, { from: [2], reuse: 2 }, ...rest], 1), /原镜头 02 没有采用 V2/);
@@ -272,7 +374,7 @@ test('an explicitly new storyboard of the same size leaves older marks readable'
   const view = await list({ id, paragraphId: 'SD-BBBBB9' });
   assert.equal(view.items.length, 4);
   assert.match(question.text, /已采用的仍留在成片里/);
-  assert.equal(view.board.length, 8);
+  assert.equal(view.board.length, 5);
   assert.deepEqual(view.gone, [1, 4, 5].map((n) => view.takes[0].slots[n - 1]));
   assert.deepEqual([v1.id, v2.id, id], view.takes.map((v) => v.taskId));
 });

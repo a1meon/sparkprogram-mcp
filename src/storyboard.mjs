@@ -6,13 +6,18 @@ import { check } from './domain.mjs';
 // are positions in a storyboard, so they always run 1, 2, 3 without gaps.
 //   order  every slot of the storyboard at the time of this take
 //   shots  the slots this take contains, in the order they were generated
-const slots = z.array(z.number().int().min(1).max(100000)).min(1).max(240);
+//   origins  new IDs produced by splits and merges, with their parent IDs
+const slotId = z.number().int().min(1).max(100000);
+const slots = z.array(slotId).min(1).max(240);
+const origin = z.strictObject({ slot: slotId, from: z.array(slotId).min(1).max(8) });
 export const boardSchema = z
-  .strictObject({ order: slots, shots: slots })
+  .strictObject({ order: slots, shots: slots, origins: z.array(origin).max(120).optional() })
   .refine(
-    ({ order, shots }) =>
+    ({ order, shots, origins = [] }) =>
       new Set(order).size === order.length &&
       new Set(shots).size === shots.length &&
+      new Set(origins.map((o) => o.slot)).size === origins.length &&
+      origins.every(({ slot, from }) => shots.includes(slot) && from.every((parent) => parent < slot)) &&
       shots.every((s) => order.includes(s)),
     '镜头对应关系无效。',
   );
@@ -50,30 +55,67 @@ export function boards(takes, saved, kept = new Set()) {
         const own = { order: [...(last?.order ?? []), ++top], shots: [top] };
         return last ? { ...own, single: true } : (last = own);
       }
-      if (last?.shots.length === n) board = { order: last.order, shots: last.shots, guess: n < most };
-      else if (last?.order.length === n) board = { order: last.order, shots: last.order, guess: n < most };
-      else {
+      // An explicitly shortened storyboard is still complete. A retry of it
+      // should not look like an unrelated partial take of the same length.
+      if (last?.shots.length === n || last?.order.length === n) {
+        const shots = last.shots.length === n ? last.shots : last.order;
+        board = { order: last.order, shots, guess: last.inferred ? n < most : false, inferred: last.inferred };
+      } else {
         const order = range(n, top + 1);
-        board = { order, shots: order };
+        board = { order, shots: order, inferred: true };
       }
     }
     top = Math.max(top, ...board.order);
     most = Math.max(most, board.order.length);
     return (last = board);
   });
+  recoverLabels(list);
   for (const [i, { origin }] of takes.entries()) {
     const from = origin && list[takes.findIndex((t) => t.taskId === origin.taskId)];
-    const slot = from?.shots[(origin.shot === 'whole' ? 1 : origin.shot) - 1];
-    if (slot) list[i] = { order: from.order, shots: [slot], single: true };
+    if (!from) continue;
+    const at = (origin.shot === 'whole' ? 1 : origin.shot) - 1;
+    const slot = from.shots[at];
+    if (slot) list[i] = { order: from.order, shots: [slot], single: true, labels: from.labels && [from.labels[at]] };
   }
   return list;
 }
 
+// Before explicit storyboards, a partial take only stored its own prompt
+// numbers. Use the first later mapping as evidence, never the film's sort
+// order. Display only: do not rewrite IDs, marks, or any source time range.
+function recoverLabels(list) {
+  const first = list.findIndex((b) => b?.known);
+  if (first < 1) return;
+  const reference = list[first].order;
+  let full;
+  for (const b of list.slice(0, first)) {
+    if (!b || b.single) continue;
+    if (b.order.length >= reference.length) {
+      full = b.order;
+      continue;
+    }
+    if (!full || full.length !== reference.length) continue;
+    const labels = b.shots.map((slot) => reference.indexOf(slot) + 1);
+    if (labels.every(Boolean)) {
+      if (labels.every((n, i) => !i || n > labels[i - 1])) b.labels = labels;
+      continue;
+    }
+    // A later partial take may have replaced some of the original picks.
+    // Fill a single contiguous gap only if an exact match anchors it.
+    const holes = reference.flatMap((slot, i) => full.includes(slot) ? [] : [i + 1]);
+    if (labels.some(Boolean) && holes.length === labels.length &&
+        holes.every((n, i) => n === holes[0] + i && (!labels[i] || labels[i] === n)))
+      b.labels = holes;
+  }
+}
+
 // The newest storyboard, without shots that were made again alone.
 export const newest = (list) => list.findLastIndex((b) => b && !b.single);
-// All shots of the segment. A version with only some of them must not hide the
-// kept shots of earlier ones, so those keep the place they have in the film.
-export function segmentOrder(order, film) {
+// An explicit plan already contains every position, including reused shots.
+// Only legacy segments without any mapping need the film to fill gaps.
+export function segmentOrder(list, film) {
+  const order = list[newest(list)]?.order;
+  if (!order || list.some((b) => b?.known)) return order;
   const known = new Set(film.flat().filter(Number.isInteger));
   if ([...known].every((slot) => order.includes(slot))) return order;
   const all = [...known];
@@ -85,12 +127,20 @@ export function segmentOrder(order, film) {
   }
   return all;
 }
-// Shots that the user agreed to delete. They leave the film only on request.
-export function deleted(list) {
-  const i = list.findLastIndex((b) => b?.known);
-  if (i < 0) return [];
-  const before = new Set(list.slice(0, i).flatMap((b) => b?.order ?? []));
-  return [...before].filter((slot) => !list.slice(i).some((b) => b?.order.includes(slot)));
+
+// Resolve version labels at read time. Single retakes do not change the
+// positions in the source board used to split or merge a shot.
+function lineageOf(takes, list) {
+  const places = new Map(), lineage = [];
+  for (const [i, board] of list.entries()) {
+    if (!board || board.single) continue;
+    const position = (slot, index) => ({ slot, version: 'V' + takes[i].version, shot: index + 1 });
+    for (const { slot, from } of board.origins ?? []) {
+      lineage.push({ ...position(slot, board.order.indexOf(slot)), from: from.map((id) => places.get(id) ?? { slot: id }) });
+    }
+    board.order.forEach((slot, index) => places.set(slot, position(slot, index)));
+  }
+  return lineage;
 }
 
 // What the user has kept so far, by position in the storyboard of the segment.
@@ -98,7 +148,7 @@ export function review(takes, list, items, film = []) {
   const i = newest(list);
   if (i < 0) return;
   const { shots: made } = list[i];
-  const order = segmentOrder(list[i].order, film.map((c) => c.slots));
+  const order = segmentOrder(list, film.map((c) => c.slots));
   // A slot is numbered by its storyboard. Its text is in the last take that made
   // it, where a partial take may give it another number.
   // A shot made again alone counts once it is kept. Before that it is a candidate.
@@ -128,7 +178,7 @@ export function review(takes, list, items, film = []) {
         row.reuse = row.adopted.includes(shown) ? shown : Math.max(...row.adopted);
       }
   const top = Math.max(...list.flatMap((b) => b?.order ?? []));
-  return { version: takes[i].version, order, made, shots, top };
+  return { version: takes[i].version, order, made, shots, top, lineage: lineageOf(takes, list) };
 }
 // Travels with the state of the shots, so it costs nothing in other work.
 export const revisionRules = [
@@ -139,13 +189,16 @@ export const revisionRules = [
   '准备跳过或删除的镜头里，缺了会让站位或剧情接错的，填 continuity.keep 强烈建议保留，并在 storyboard 用 bridge 让它一起生成来带出站位，成片仍用旧镜头。用户坚持就照做。',
   '两个沿用的镜头本身接不上时直接指出，建议重出其中一个。整段意见会让沿用的镜头不一致时也要提醒。',
   '同段重拍、全部重出或改写提示词时保留原镜号，storyboard 每镜用 from:[原镜号]，即使上一版只生成了一镜。只有真正新增的镜头写 from:[]。已采用的镜头要删时，先确认是移出成片还是不再生成。',
+  '每轮增删、合并或拆分前重新读取本段。from 用当前 shots 的 shot。合并列多个原镜号，拆分让多项引用同一个原镜号。slot 是内部标识，lineage 记录拆合来源，不能把历史选片或来源镜号补回当前分镜。',
   '不相邻的镜头放在同一次生成，每镜单独写起始状态。总时长不足模型最短时长时，先带上相邻镜头，再适当加长。',
   '提示词的镜头从 1 连续编号，不用 A、B。先发修改稿和警告，再调 spark_check，参数只在选择框里确认一次。',
 ];
-export const reviewSummary = ({ version, shots }) => ({
+export const reviewSummary = ({ version, shots, lineage = [] }) => ({
   version: 'V' + version,
-  shots: shots.map(({ shot, source, reuse, adopted, backup }) => ({
+  ...(lineage.length ? { lineage } : {}),
+  shots: shots.map(({ shot, slot, source, reuse, adopted, backup }) => ({
     shot,
+    ...(lineage.length ? { slot } : {}),
     ...(source ? { source: 'V' + source.version + ' 提示词镜头 ' + source.shot } : {}),
     ...(reuse ? { reuse: 'V' + reuse } : {}),
     ...(adopted.length ? { adopted: adopted.map((v) => 'V' + v) } : {}),
@@ -167,21 +220,25 @@ export function planBoard(rows, now, count) {
     );
   if (sameLayout) rows = rows.map((row, i) => (row.from ? row : { from: [i + 1] }));
   const uses = new Map();
-  for (const { from = [] } of rows)
+  for (const { from = [] } of rows) {
+    check(new Set(from).size === from.length, '合并时请填写不同的原镜头号。拆分时每个新镜头各写一项。');
     for (const n of from) {
       check(n <= now.order.length, '上一版分镜没有镜头 ' + n + '，共 ' + now.order.length + ' 镜。');
       uses.set(n, (uses.get(n) ?? 0) + 1);
     }
+  }
   let next = now.top + 1,
     made = 0;
   const order = [],
     shots = [],
+    origins = [],
     generated = [],
     kept = [];
   const old = (from) => '原 ' + from.map(pad).join('＋');
   for (const { from = [], reuse, bridge } of rows) {
     const same = from.length === 1 && uses.get(from[0]) === 1;
     const slot = same ? now.order[from[0] - 1] : next++;
+    if (!same && from.length) origins.push({ slot, from: from.map((n) => now.order[n - 1]) });
     order.push(slot);
     check(!bridge || reuse, 'bridge 只用于沿用已采用的镜头，请同时传 reuse。');
     if (reuse) {
@@ -204,7 +261,7 @@ export function planBoard(rows, now, count) {
   );
   const gone = range(now.order.length).filter((n) => !uses.has(n));
   return {
-    board: boardSchema.parse({ order, shots }),
+    board: boardSchema.parse({ order, shots, ...(origins.length ? { origins } : {}) }),
     lines: [
       '重新生成：' + generated.join('、'),
       kept.length && '沿用已采用、不再生成：' + kept.join('、'),

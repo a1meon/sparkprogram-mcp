@@ -462,7 +462,11 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
         recent.find((t) => t.taskId === take.taskId)?.shotCount ??
         (take.taskId === meta.id ? meta.shotCount : undefined);
       const name = identity(take).title;
-      const detail = [count && count + ' 镜', take.resolution, status].filter(Boolean).join(' · ');
+      const labels = take.numbers ?? (take.slots && take.slots.length < (take.order?.length ?? 0) ? take.slots.map((_, i) => i + 1) : null);
+      const shotsText = labels?.length
+        ? '镜头 ' + labels.slice(0, 4).map(pad).join('、') + (labels.length > 4 ? '…' : '')
+        : count && count + ' 镜';
+      const detail = [shotsText, take.resolution, status].filter(Boolean).join(' · ');
       const b = create('button');
       b.value = take.taskId;
       b.title = [name, detail].filter(Boolean).join(' · ');
@@ -488,12 +492,12 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
   }
   function otherRow(v, close) {
     const b = create('button');
-    const name = v.segmentName || v.paragraphId || '未命名片段';
-    const detail = [v.pending && '生成未回传', v.versions ? v.versions + ' 版' : '较早版本', v.resolution, v.session]
+    const name = v.versions ? v.segmentName || v.paragraphId || '未命名片段' : identity(v).title;
+    const detail = [v.pending && '生成未回传', v.versions ? v.versions + ' 版' : v.shotCount && v.shotCount + ' 镜', v.resolution, v.session]
       .filter(Boolean)
       .join(' · ');
     b.value = v.taskId;
-    b.title = [name, v.paragraphId !== name && v.paragraphId, detail].filter(Boolean).join(' · ');
+    b.title = [name, v.versions ? v.paragraphId !== name && v.paragraphId : v.segmentName, detail].filter(Boolean).join(' · ');
     b.disabled = writing || loading;
     b.append(create('span', name, 'takeCode'), create('span', detail, 'muted'));
     b.onclick = () => {
@@ -788,7 +792,7 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
           : twin
             ? '可能与另一版是同一镜'
             : i >= 0 && slots.every((s) => gone.includes(s))
-              ? '分镜里已删除'
+              ? clipName(v.shot, v.taskId) + ' · 已留在成片'
               : '';
       if (!link.children.length) link.append(create('span'), create('span', null, 'muted'));
       link.children[0].textContent = info.clip;
@@ -1251,16 +1255,24 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     const now = item.shot || !related ? undefined : oneShot()?.shot;
     if (!now || (!shots.range() && !takeOf(meta.id)?.origin)) return 0;
     // The same shot can have another number in a version with fewer shots.
-    const at = takeOf(item.taskId)?.slots?.indexOf(slotOf({ taskId: meta.id, shot: now }));
-    return at >= 0 ? at + 1 : takeOf(meta.id)?.origin ? 0 : now;
+    const slots = takeOf(item.taskId)?.slots;
+    const own = takeOf(meta.id);
+    if (slots && own?.slots) return slots.indexOf(slotOf({ taskId: meta.id, shot: now })) + 1;
+    return own?.origin ? 0 : now;
   }
   function applyClip(item, continuous) {
     playing = item;
+    // Early cards sometimes saved the entire duration as shot 1. Only the
+    // individual preview follows the recovered cut. Never rewrite a pick here.
+    if (!continuous && spansWhole(item)) {
+      compare = 1;
+      return shots.chooseWhole();
+    }
     const ok = shots.cue(item, continuous ? next : undefined);
     if (!ok) {
       halt();
       report('来源时长有变化，请核对镜头。');
-    } else if (spansWhole(item) && !continuous) report('旧标记覆盖整段。只要第 1 镜时，请点 01 后重新标记。');
+    }
     draw();
     if (ok && continuous) lookAhead();
   }

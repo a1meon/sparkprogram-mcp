@@ -1016,7 +1016,9 @@ test('previous unlinked tasks can be chosen and marked, and an old whole-range s
   video = newest();
   video.emit('loadeddata');
   await flush();
-  assert.match(n.feedback.textContent, /覆盖整段/);
+  assert.doesNotMatch(n.feedback.textContent, /旧标记|重新标记/);
+  assert.equal(n.numbers.children[0]['aria-pressed'], 'true');
+  assert.equal(n.keep.title, '更新为当前镜头范围');
   assert.equal(n.numbers.children.length, 3);
   assert.equal(items()[0].end, 6);
   n.numbers.children[0].click();
@@ -1157,13 +1159,16 @@ const decode = (film) => {
 };
 test('other segments open from their own panel and never appear among the versions', async () => {
   const other = { taskId: '77', source: 'canvas', paragraphId: B, segmentName: '海边8-5-2', versions: 3, resolution: '720p', session: '海边 第8集' };
-  const { n, requests } = fixture(true, { others: [other, { ...other, taskId: '78', versions: 0 }, { ...other, taskId: '10' }] });
+  const { n, requests } = fixture(true, { others: [other, { ...other, taskId: '78', versions: 0, version: 3, shotCount: 2 }, { ...other, taskId: '10' }] });
   await flush();
   n.version.click();
   const versions = n.options.children.map((b) => b.value);
   assert.ok(!versions.includes('77'));
   assert.equal(versions.filter((id) => id === '10').length, 1, 'a listed take is not repeated');
   assert.equal(versions.at(-1), '78', 'an earlier take of this segment is a version');
+  assert.match(n.options.children.at(-1).children[0].textContent, /V3.*SD-B20000/);
+  assert.match(n.options.children.at(-1).children[1].textContent, /2 镜/);
+  assert.doesNotMatch(n.options.children.at(-1).title, /较早版本|旧版/);
   assert.equal(n.segments.hidden, false);
   n.segments.click();
   assert.equal(n.versions.hidden, true, 'only one menu is open');
@@ -1646,6 +1651,48 @@ test('an opinion on an older version names one source per shot', async () => {
   assert.match(text, /镜头 03（V1 提示词的镜头 3）  慢一点/);
   // Shot 4 was only ever made in V2.
   assert.match(text, /需要重新生成：镜头 02（V1 提示词的镜头 2）、03（V1 提示词的镜头 3）、04（V2 提示词的镜头 3）/);
+});
+
+test('old feedback follows the original shot and cannot land on a new shot with its former number', async () => {
+  const versions = [boarded.versions[0], { ...takes[1], version: 2, slots: [4, 1, 3] }];
+  const { n, messages } = fixture(true, { versions, board: [4, 1, 3], initial: [clip('10', 2)] });
+  await flush();
+  n.suggest.click();
+  assert.equal(n.reuse.hidden, true, 'the old shot was merged');
+  n.numbers.children[0].click();
+  n.changeText.value = '抬头';
+  n.changeText.oninput();
+  n.numbers.children[1].click();
+  n.changeText.value = '回头';
+  n.changeText.oninput();
+  n.sendIdeas.click();
+  await flush();
+  const text = sentText(messages);
+  assert.match(text, /镜头 02（V1 分镜 01，提示词镜头 1）  抬头/);
+  assert.match(text, /V1 分镜 02（提示词镜头 2，已不在当前分镜[^）]*）  回头/);
+  assert.doesNotMatch(text, /镜头 01（V1 提示词的镜头 1）  抬头/);
+});
+
+test('switching versions after a merge matches by identity or opens the whole take', async () => {
+  const versions = [boarded.versions[0], { ...takes[1], version: 2, slots: [4, 1, 3] }];
+  for (const [source, target] of [[0, 1], [1, -1]]) {
+    const { n, newest } = fixture(true, { versions, board: [4, 1, 3] });
+    await flush();
+    n.numbers.children[source].click();
+    chooseVersion(n, '11');
+    await flush();
+    newest().emit('loadeddata');
+    await flush();
+    assert.equal((target < 0 ? n.whole : n.numbers.children[target])['aria-pressed'], 'true');
+  }
+});
+
+test('the version menu names the actual storyboard shots of partial takes', async () => {
+  const { n } = fixture(true, boarded);
+  await flush();
+  n.version.click();
+  assert.match(n.options.children[1].title, /V2.*SD-B20000.*镜头 02、03、04/);
+  assert.match(n.options.children[1].children[1].textContent, /镜头 02、03、04/);
 });
 
 test('nothing is sent when every shot is already kept', async () => {

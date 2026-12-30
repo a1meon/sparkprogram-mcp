@@ -82,6 +82,7 @@ export function otherSegments(groups, taskId, shown = []) {
     resolution: t.resolution,
     shotCount: t.shotCount,
     versions,
+    ...(!versions ? { version: g.tasks.indexOf(t) + 1 } : {}),
     ...(['submitted', 'queued', 'pending', 'running'].includes(t.state) ? { pending: true } : {}),
   });
   const earlier = own.tasks.filter((t) => !failed(t) && !seen.has(t.taskId)).reverse();

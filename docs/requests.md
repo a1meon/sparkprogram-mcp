@@ -1,8 +1,12 @@
 # SparkAI 网站请求与返回字段
 
-**SparkProgram MCP 0.18.7 仅通过接口访问 SparkAI。** 登录使用本机独立窗口，生成、进度查询和画布读写直接请求服务端，不启动浏览器。工具列表及参数示例见 [README](https://github.com/a1meon/sparkprogram-mcp#readme)。
+**SparkProgram MCP 0.18.8 仅通过接口访问 SparkAI。** 登录使用本机独立窗口，生成、进度查询和画布读写直接请求服务端，不启动浏览器。工具列表及参数示例见 [README](https://github.com/a1meon/sparkprogram-mcp#readme)。
 
 同一段按原顺序重拍时，`storyboard` 使用整段原镜号，上一版只生成部分镜头也一样。镜数相同且已指定的原镜号与位置一致时，未写 `from` 的镜头沿用对应原号。真正新增要显式传 `from: []`。`spark_shot` 返回的 `storyboardShot` 用于显示原镜号，`shot` 仍用于读取该版提示词和切点，`filmShot` 表示当前成片中的位置。
+
+每轮操作前重新读取 `spark_paragraph.storyboard`。存在拆合记录时，`shots[].slot` 是本段内部的镜头标识，`lineage` 按生成顺序列出拆合结果及其来源。每项含 `slot`、`version`、`shot` 和来源数组 `from`。沿着相同的 `slot` 可跨轮查找来源。提交给 `spark_check` 的 `storyboard[].from` 只填当前分镜的 `shot` 数字。没有保存拆合关系的早期记录不会凭空补写来源。
+
+只要保存过完整分镜，`spark_cut_list.board` 就按最新分镜排列。`film` 保留原成片顺序，`gone` 只标记仍在成片中、已退出当前分镜的镜头标识。读取旧卡片时利用首份可靠的分镜和前后版本恢复可确认的显示号，不改动选片、切点和修改意见的本地索引。
 
 ## MCP 常用操作与接口
 

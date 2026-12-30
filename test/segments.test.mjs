@@ -101,6 +101,10 @@ test('the player lists other segments of the same project and earlier unlinked v
   const list = async (taskId) => ((await call('spark_cut_list', { taskId })).others ?? []).map((v) => v.taskId);
   assert.deepEqual(await list('903'), ['904', '902']);
   assert.deepEqual(await list('902'), ['901', '904', '903']);
+  const old = (await call('spark_cut_list', { taskId: '902' })).others[0];
+  assert.equal(old.version, 1);
+  assert.equal((await call('spark_cut_list', { taskId: '901' })).others[0].version, 2);
+  assert.equal((await call('spark_cut_list', { taskId: '902' })).catalog.find((t) => t.taskId === '902').version, 2);
   assert.deepEqual(await list('906'), []);
   const take = await call('spark_cut_play', { taskId: '904', source: 'session' });
   assert.equal(take.id, '904');

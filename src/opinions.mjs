@@ -222,7 +222,7 @@ export function mountOpinions(get, create, request, send, info, report) {
     const rows = entries(d);
     const { chosen, rest, again } = reuse(d);
     if (!rows.length && !chosen.length && !again.length) return;
-    const { version, paragraphId, segmentName, slots = [], numberOf } = info();
+    const { version, paragraphId, segmentName, slots = [], numberOf, choices = [] } = info();
     const target = [segmentName, paragraphId, version ? 'V' + version : '当前版本']
       .filter(Boolean)
       .join(' · ');
@@ -234,13 +234,23 @@ export function mountOpinions(get, create, request, send, info, report) {
       slots.some((_, i) => numberOf(i + 1) !== i + 1) ||
       rest.some((c) => origin(c) && (origin(c).shot !== c.n || origin(c).version !== version));
     const from = (v, n) => '（V' + v + ' 提示词的镜头 ' + n + '）';
-    const ref = (id) => label(id) + (shifted && id !== 'whole' && version ? from(version, id) : '');
+    const ref = (id) => {
+      if (id === 'whole' || !version) return label(id);
+      const slot = slots[id - 1];
+      if (slot && choices.length) {
+        const current = choices.find((c) => c.slot === slot)?.n;
+        const original = 'V' + version + ' 分镜 ' + pad(numberOf(id));
+        if (!current) return original + '（提示词镜头 ' + id + '，已不在当前分镜，请先核对拆合来源，勿套用同号镜头）';
+        if (current !== numberOf(id)) return '镜头 ' + pad(current) + '（' + original + '，提示词镜头 ' + id + '）';
+      }
+      return label(id) + (shifted ? from(version, id) : '');
+    };
     const source = (c) => pad(c.n) + (shifted && origin(c) ? from(origin(c).version, origin(c).shot) : '');
     const text = [
       (rows.length
         ? '请按以下意见修改「' + target + '」的视频提示词，保留未提及的内容。'
         : '请为「' + target + '」重新生成下面列出的镜头，提示词内容保持不变。') + '请先给我修改稿，等我确认后再生成。',
-      ...(shifted ? ['镜头号都是整段分镜的编号，和播放器一致。括号里是这一镜在对应版本提示词里的编号，按括号找原文。'] : []),
+      ...(shifted ? ['镜头号都是整段分镜的编号。按注明的来源版本和提示词镜号找原文，避免把旧意见套到同号的新镜头。'] : []),
       ...rows.map((v) => ref(v.shot) + '  ' + v.text),
       ...(again.length
         ? ['之前采用过、这次要重新生成：镜头 ' + again.map((c) => pad(c.n)).join('、') + '。旧版和标记都保留。']

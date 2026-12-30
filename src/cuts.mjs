@@ -12,7 +12,7 @@ import { chooseFile } from './dialogs.mjs';
 import { arrangeFilm, filmMarks } from './film-order.mjs';
 import { previewTask, recentPreviews } from './playback.mjs';
 import { otherSegments, segmentGroups } from './segments.mjs';
-import { boardSchema, boards, deleted, newest, review, segmentOrder } from './storyboard.mjs';
+import { boardSchema, boards, newest, review, segmentOrder } from './storyboard.mjs';
 
 const pid = z.string().regex(/^SD-[A-Z0-9]{6}$/);
 const taskId = z.string().regex(/^[\w-]{1,120}$/);
@@ -243,8 +243,10 @@ async function filmOf(store, session, { takes, scope }, items) {
   }
   const describe = (state) => {
     const last = mapped[newest(mapped)];
-    const order = last && segmentOrder(last.order, state.clips.map(state.slotsOf));
-    const gone = deleted(mapped).filter((slot) => order?.includes(slot));
+    const filmSlots = state.clips.map(state.slotsOf);
+    const order = segmentOrder(mapped, filmSlots);
+    // Old picks still belong to the film. They never reserve a number in a new plan.
+    const gone = order ? [...new Set(filmSlots.flat())].filter((slot) => Number.isInteger(slot) && !order.includes(slot)) : [];
     return {
       film: { cells: state.cells, out: state.out },
       ...(order ? { board: order } : {}),
@@ -253,7 +255,7 @@ async function filmOf(store, session, { takes, scope }, items) {
       numbers: takes.map((take, i) => {
         if (!mapped[i]) return;
         const now = order !== last?.order && mapped[i].shots.map((slot) => order.indexOf(slot) + 1);
-        const numbers = now && now.every(Boolean) ? now : mapped[i].shots.map((slot) => mapped[i].order.indexOf(slot) + 1);
+        const numbers = mapped[i].labels ?? (now && now.every(Boolean) ? now : mapped[i].shots.map((slot) => mapped[i].order.indexOf(slot) + 1));
         return numbers.some((n, k) => n !== k + 1) ? numbers : undefined;
       }),
     };
@@ -539,6 +541,19 @@ export async function cutAction(
       a.taskId ? allSegments(store, api.session, receipts).catch(() => []) : [],
     ]);
     const others = otherSegments(groups, a.taskId, takes.map((t) => t.taskId));
+    // Some older receipts have a segment name but no paragraph link. The
+    // scoped generation history can label them without merging review data.
+    if (!takes.length && a.taskId) {
+      const own = groups.find((g) => g.tasks.some((t) => t.taskId === a.taskId));
+      if (own?.tasks.length > 1) {
+        const index = own.tasks.findIndex((t) => t.taskId === a.taskId);
+        const { taskId, scope, paragraphId, shotCount, resolution } = own.tasks[index];
+        const row = catalog.find((c) => c.taskId === taskId);
+        const source = scope.canvasId ? 'canvas' : 'session';
+        if (row) Object.assign(row, { version: index + 1, source });
+        else catalog.push({ taskId, source, paragraphId, version: index + 1, segmentName: own.segmentName, shotCount, resolution });
+      }
+    }
     const film = await filmOrNone(store, api.session, group, visible);
     const { numbers, ...view } = film.describe(film.arrange(visible));
     for (const [i, own] of numbers.entries()) if (own) takes[i].numbers = own;

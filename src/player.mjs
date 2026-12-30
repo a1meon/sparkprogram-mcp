@@ -9,7 +9,7 @@ import { mountRetake } from './retake-panel.mjs';
 import { mountDesk } from './desk.mjs';
 
 // Use a fresh URI so clients don't reuse a cached, non-interactive receipt.
-const uri = 'ui://sparkprogram/player-v16.html';
+const uri = 'ui://sparkprogram/player-v17.html';
 const mimeType = 'text/html;profile=mcp-app';
 const _meta = { ui: { csp: { resourceDomains: [mediaOrigin] } } };
 export const playerTools = [
@@ -42,6 +42,7 @@ export function registerPlayer(server) {
   // Historical chat cards can request the URI that was advertised at creation.
   const resources = [
     uri,
+    'ui://sparkprogram/player-v16.html',
     'ui://sparkprogram/player-v15.html',
     'ui://sparkprogram/player-v14.html',
     'ui://sparkprogram/player-v13.html',
