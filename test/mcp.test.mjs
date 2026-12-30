@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -15,6 +16,12 @@ test('SDK client initializes over stdio and discovers declared tools', async (t)
   });
   await client.connect(transport);
   t.after(() => client.close());
+  // One version everywhere: what clients see, the lock file and the documents.
+  const file = (name) => readFile(new URL('../' + name, import.meta.url), 'utf8');
+  const { version } = JSON.parse(await file('package.json'));
+  const lock = JSON.parse(await file('package-lock.json'));
+  const [, documented] = /SparkProgram MCP (\d+\.\d+\.\d+)/.exec(await file('docs/requests.md'));
+  assert.deepEqual([client.getServerVersion().version, lock.version, lock.packages[''].version, documented], Array(4).fill(version));
   const list = await client.listTools();
   assert.deepEqual(list.tools.map((t) => t.name).sort(), Object.keys(tools).sort());
   assert.match(client.getInstructions(), /标签/);

@@ -1,8 +1,10 @@
 import { homedir } from 'node:os';
 import { posix, win32 } from 'node:path';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 
-export const version = '0.18.3';
+// The package file is the only place where the version is written.
+export const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 export function platformInfo(platform = process.platform, env = process.env, userHome = homedir()) {
   const windows = platform === 'win32';
   const paths = windows ? win32 : posix;
