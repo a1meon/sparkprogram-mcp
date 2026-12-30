@@ -4,6 +4,7 @@ import { readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { z } from 'zod';
 import { check, hash } from './domain.mjs';
 import { system } from './platform.mjs';
+import { parseJSON } from './http.mjs';
 
 // The official price list in plain text. Public, so nothing about the user or
 // the task is sent.
@@ -98,13 +99,13 @@ export function findPrice(rows, { model, resolution, withVideo }) {
   let found = named(want.variant);
   if (!found.length && want.variant === 'fast') found = named('flash');
   else if (!found.length && want.variant === 'flash') found = named('fast');
-  const match = found.find((r) => r.resolutions.includes(String(resolution).trim().toLowerCase()));
-  return match?.[withVideo ? 'withVideo' : 'plain'] ?? null;
+  const matches = found.filter((r) => r.resolutions.includes(String(resolution).trim().toLowerCase()));
+  return matches.length === 1 ? matches[0][withVideo ? 'withVideo' : 'plain'] : null;
 }
 
 const parsed = (v) => {
   try {
-    return typeof v === 'string' ? JSON.parse(v) : v;
+    return typeof v === 'string' ? parseJSON(v) : v;
   } catch {
     return null;
   }
@@ -132,13 +133,33 @@ export function madeAt(task, now = Date.now()) {
   const at = typeof v === 'number' ? v : Date.parse(typeof v === 'string' ? v.replace(' ', 'T') : '');
   return new Date(at > 1.6e12 && at <= now ? at : now).toISOString();
 }
+function materials(task) {
+  const data = parsed(task?.materialsJson);
+  return Array.isArray(data) ? data : data?.content;
+}
+// A draft is a link to the original inputs, never evidence of a video input.
+// undefined = ordinary task, null = a link exists but cannot be trusted.
+export function draftSource(task) {
+  const content = materials(task);
+  const refs = Array.isArray(content) ? content.filter((c) => c?.type === 'draft_task') : [];
+  const ids = [task?.draftSourceTaskId, task?.draft_source_task_id].filter((v) => v != null && v !== '');
+  for (const ref of refs) ids.push(ref.draft_task?.id);
+  if (!ids.length) return;
+  if (!ids.every((v) => typeof v === 'string' || Number.isSafeInteger(v))) return null;
+  const source = String(ids[0]);
+  return /^[\w-]{1,120}$/.test(source) && source !== String(task.taskId) && ids.every((v) => String(v) === source)
+    ? source : null;
+}
 // Input video changes the unit price. Undefined means that nobody can tell.
 export function hasVideoInput(task, record) {
-  if (typeof record?.withVideo === 'boolean') return record.withVideo;
-  const content = parsed(task?.materialsJson);
-  if (Array.isArray(content)) return content.some((c) => /^video/.test(c?.type ?? ''));
-  if (record?.references) return record.references.some((r) => /^视频\d/.test(r));
-  return record?.scope?.conversationId ? false : undefined;
+  if (draftSource(task) !== undefined) return;
+  const content = materials(task);
+  const types = Array.isArray(content) && content.map((c) => String(c?.type ?? '').trim().toLowerCase());
+  if (types && types.some((t) => t === 'video_url' || t === 'video')) return true;
+  if (record?.withVideo === true || record?.references?.some((r) => /^视频\d/.test(r))) return true;
+  if (record?.withVideo === false) return false;
+  if (types) return types.every((t) => ['text', 'image_url', 'image', 'audio_url', 'audio'].includes(t)) ? false : undefined;
+  if (record?.references?.every((r) => /^(图片|音频)\d/.test(r))) return false;
 }
 
 const short = z.string().max(200);
@@ -165,12 +186,12 @@ const ledger = z.strictObject({
   remindEvery: z.number().int().min(0).max(1000000).default(200),
   // The last amount, in yuan, that the user was told about.
   reminded: z.number().nonnegative().default(0),
-  // Totals of the oldest entries, once there are too many to keep.
+  // Legacy totals have no task IDs or input evidence. Preserve but do not add
+  // them to totals that may already contain re-imported tasks.
   earlier: sums.default({ count: 0, tokens: 0, cost: 0 }),
   items: z.array(item).default([]),
 });
-const keepAtMost = 5000;
-const cents = (n) => Math.round(n * 100) / 100;
+const cents = (n) => Math.round(Number((n * 100).toFixed(6))) / 100;
 const yuan = (n) => '¥' + cents(n).toFixed(2);
 const count = (n) => n.toLocaleString('en-US');
 const add = (items, start = { count: 0, tokens: 0, cost: 0 }) =>
@@ -179,9 +200,16 @@ const add = (items, start = { count: 0, tokens: 0, cost: 0 }) =>
     start,
   );
 const rounded = (s) => ({ videos: s.count, tokens: s.tokens, cost: cents(s.cost) });
-const charge = (tokens, unit) => Number(((tokens / 1e6) * unit).toFixed(4));
-function estimate(items, table) {
+// 4 decimals in the unit price, per million tokens. Round only the display.
+const charge = (tokens, unit) => Number(((tokens / 1e6) * unit).toFixed(10));
+// Keep the existing ledger format readable by clients that are still running
+// an earlier server. A separate account-local file records which inputs have
+// actually been checked. A legacy price alone is not proof of the media type.
+const signature = (i) => hash([i.taskId, i.model, i.resolution, i.withVideo, i.tokens]);
+function estimate(items, table, verified) {
   return items.map((i) => {
+    if (!verified.has(signature(i)))
+      return { ...i, withVideo: undefined, unit: undefined, list: undefined, cost: undefined };
     const price = i.cost === undefined && findPrice(table.rows, i);
     if (!price) return i;
     return { ...i, ...price, cost: charge(i.tokens, price.unit), provisional: true };
@@ -193,6 +221,7 @@ export class Spend {
     this.dir = dir;
     this.transport = transport;
     this.work = new Map();
+    this.verified = new Map();
     this.running = new Set();
     this.chain = Promise.resolve();
   }
@@ -259,34 +288,58 @@ export class Spend {
       const file = this.#file(session);
       const book = await this.#read(file),
         before = JSON.stringify(book);
-      const result = await change(book);
-      if (book.items.length > keepAtMost)
-        book.earlier = add(book.items.splice(0, book.items.length - keepAtMost), book.earlier);
+      const index = file + '.inputs-v1';
+      if (!this.verified.has(file)) {
+        const ids = parsed(await readFile(index, 'utf8').catch(() => null));
+        this.verified.set(file, new Set(Array.isArray(ids) ? ids : []));
+      }
+      const checked = this.verified.get(file);
+      const result = await change(book, checked);
+      // Never discard task IDs: an old take can reappear on a new canvas.
       if (JSON.stringify(book) !== before) await this.#write(file, ledger.parse(book));
+      if (result?.confirm) {
+        const keys = new Set(checked);
+        keys.add(result.confirm);
+        if (keys.size > book.items.length + 100) {
+          const current = new Set(book.items.map(signature));
+          for (const key of keys) if (!current.has(key)) keys.delete(key);
+        }
+        await this.#write(index, [...keys]);
+        this.verified.set(file, keys);
+      }
       return result;
     });
     this.chain = run.catch(() => {});
     return run;
   }
   // Save the tokens first. A price list that cannot be read must not lose them.
-  // A task keeps the price at which it was first counted.
+  // Keep the historical rate when the inputs match. Correct a bad rate in
+  // place when the original request proves the old classification wrong.
   async record(session, entry) {
     const value = item.parse(JSON.parse(JSON.stringify(entry)));
-    await this.#edit(session, (book) => {
+    await this.#edit(session, (book, checked) => {
       const known = book.items.find((i) => i.taskId === value.taskId);
-      if (known) Object.assign(known, { ...value, at: known.at });
-      else book.items.push(value);
+      if (known) {
+        const old = signature(known);
+        if (value.withVideo === undefined && checked.has(old)) return;
+        Object.assign(known, { ...value, at: known.at, withVideo: value.withVideo });
+        if (signature(known) !== old) {
+          for (const key of ['cost', 'unit', 'list', 'priceAt']) delete known[key];
+        } else if (known.unit !== undefined) known.cost = charge(known.tokens, known.unit);
+      } else book.items.push(value);
+      const key = signature(known ?? value);
+      if (value.withVideo !== undefined && !checked.has(key)) return { confirm: key };
     });
     await this.reprice(session);
   }
   async reprice(session) {
-    const open = await this.#edit(session, (book) => book.items.some((i) => i.cost === undefined));
+    const open = await this.#edit(session, (book, verified) => book.items.some((i) => i.cost === undefined && verified.has(signature(i))));
     if (!open) return;
     const { rows, at, baseline, stale } = await this.prices();
     if (baseline || stale) return;
-    await this.#edit(session, (book) => {
+    await this.#edit(session, (book, verified) => {
       for (const i of book.items) {
-        const found = i.cost === undefined && findPrice(rows, i);
+        const found = i.cost === undefined && verified.has(signature(i)) && findPrice(rows, i);
         if (found)
           Object.assign(i, { ...found, cost: charge(i.tokens, found.unit), priceAt: at });
       }
@@ -294,15 +347,16 @@ export class Spend {
   }
   // Runs beside the playback. Neither may ever wait for the other.
   start(session, taskId, load) {
-    if (this.running.has(taskId)) return this.work.get(taskId);
-    this.running.add(taskId);
+    const key = this.#file(session) + ':' + taskId;
+    if (this.running.has(key)) return this.work.get(key);
+    this.running.add(key);
     const job = (async () => {
       const entry = await load();
       if (entry) await this.record(session, entry);
     })()
       .catch((error) => error)
-      .finally(() => this.running.delete(taskId));
-    this.work.set(taskId, job);
+      .finally(() => this.running.delete(key));
+    this.work.set(key, job);
     if (this.work.size > 200) this.work.delete(this.work.keys().next().value);
     return job;
   }
@@ -320,27 +374,28 @@ export class Spend {
   async report(session, taskId, waitMs = 3000) {
     let timer;
     await Promise.race([
-      this.work.get(taskId),
+      this.work.get(this.#file(session) + ':' + taskId),
       new Promise((resolve) => (timer = setTimeout(resolve, waitMs))),
     ]).finally(() => clearTimeout(timer));
-    return this.#edit(session, (book) => {
-      const items = estimate(book.items, this.quote ?? snapshot);
+    return this.#edit(session, (book, verified) => {
+      const items = estimate(book.items, this.quote ?? snapshot, verified);
       const own = items.find((i) => i.taskId === taskId);
       if (!own) return;
-      const total = add(items, book.earlier).cost;
+      const total = add(items).cost;
       const reminder = this.#reminder(book, total);
       const priced = own.cost !== undefined;
       return {
         tokens: own.tokens,
+        withVideo: own.withVideo,
         ...(priced ? { cost: cents(own.cost), unitPrice: own.unit } : {}),
         total: cents(total),
         text:
           '本次消耗 ' + count(own.tokens) + ' token，' +
           (priced
-            ? '约 ' + yuan(own.cost) + '（火山引擎 ' + own.unit + ' 元/百万 token' +
+            ? '约 ' + yuan(own.cost) + '（' + (own.withVideo ? '含视频参考' : '不含视频参考') + '，火山引擎 ' + own.unit + ' 元/百万 token' +
               (own.unit < own.list ? '，原价 ' + own.list : '') + (own.provisional ? '，离线暂估' : '') + '）。'
             : '费用待自动补算，无需提供单价。') +
-          (items.some((i) => i.cost === undefined) ? '已核价部分累计约 ' : '累计约 ') + yuan(total) + '。' +
+          (book.earlier.count || items.some((i) => i.cost === undefined) ? '已核价部分累计约 ' : '累计约 ') + yuan(total) + '。' +
           // One text, so that a reminder is never dropped on its own.
           (reminder ? '\n\n**⚠️ ' + reminder + '**' : ''),
         ...(reminder ? { reminded: true } : {}),
@@ -348,10 +403,10 @@ export class Spend {
     });
   }
   taskIndex(session) {
-    return this.#edit(session, (book) => {
+    return this.#edit(session, (book, verified) => {
       const known = new Set(), incomplete = new Map();
       for (const i of book.items) {
-        if (i.cost !== undefined || (family(i.model).version && i.resolution && typeof i.withVideo === 'boolean'))
+        if (verified.has(signature(i)) && (i.cost !== undefined || (family(i.model).version && i.resolution && typeof i.withVideo === 'boolean')))
           known.add(i.taskId);
         else incomplete.set(i.taskId, i);
       }
@@ -360,9 +415,9 @@ export class Spend {
   }
   async summary(session, { period = 'all', remindEvery, taskId } = {}, now = new Date()) {
     const table = await this.prices();
-    return this.#edit(session, (book) => {
-      const items = estimate(book.items, table);
-      const total = add(items, book.earlier);
+    return this.#edit(session, (book, verified) => {
+      const items = estimate(book.items, table, verified);
+      const total = add(items);
       if (remindEvery !== undefined && remindEvery !== book.remindEvery) {
         book.remindEvery = remindEvery;
         // A new step starts from here, not with a reminder about the past.
@@ -373,15 +428,15 @@ export class Spend {
       const since = (from) => items.filter((i) => Date.parse(i.at) >= from.getTime());
       const chosen = period === 'today' ? since(day) : period === 'month' ? since(month) : items;
       const group = (key) => {
-        const groups = Map.groupBy(chosen, (i) => i[key] ?? '未记录');
+        const groups = Map.groupBy(chosen, typeof key === 'function' ? key : (i) => i[key] ?? '未记录');
         return [...groups]
           .map(([name, items]) => ({ name, ...rounded(add(items)) }))
           .sort((a, b) => b.cost - a.cost || b.tokens - a.tokens)
           .slice(0, 12);
       };
       const own = taskId && items.find((i) => i.taskId === taskId);
-      const line = ({ taskId: id, segmentName, model, resolution, tokens, unit, cost }) => ({
-        taskId: id, segmentName, model, resolution, tokens, unitPrice: unit,
+      const line = ({ taskId: id, segmentName, model, resolution, withVideo, tokens, unit, cost }) => ({
+        taskId: id, segmentName, model, resolution, withVideo, tokens, unitPrice: unit,
         ...(cost === undefined ? {} : { cost: cents(cost) }),
       });
       const recent = [...chosen].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 5);
@@ -396,6 +451,8 @@ export class Spend {
         period,
         byProject: group('project'),
         byModel: group('model'),
+        byInput: group((i) => i.withVideo === undefined ? '待核实' : i.withVideo ? '含视频参考' : '不含视频参考'),
+        ...(book.earlier.count ? { legacyUnverified: book.earlier.count } : {}),
         recent: recent.map(line),
         ...(unpriced ? { unpriced } : {}),
         remindEvery: book.remindEvery,

@@ -35,7 +35,7 @@ import { Retakes } from './retake.mjs';
 import { allSegments, linkTake, cutAction, saveBoard, saveOrigin, saveSegmentName, pickSummary, storyboardOf } from './cuts.mjs';
 import { planBoard, reviewSummary } from './storyboard.mjs';
 import { failed, findSegments } from './segments.mjs';
-import { hasVideoInput, madeAt, tokensOf } from './spend.mjs';
+import { draftSource, hasVideoInput, madeAt, tokensOf } from './spend.mjs';
 import { invalidate, remember, withFresh } from './cache.mjs';
 import {
   canvas,
@@ -701,7 +701,7 @@ export class ApiRuntime {
       ...shotPlan(result.prompt),
       ...(onCanvas ? { promptHash: hash(result.prompt) } : {}),
       references: result.references?.map((r) => short(r.label + ' ' + basename(r.name))),
-      withVideo: !!request.body.content?.some((c) => c.type === 'video_url'),
+      withVideo: hasVideoInput({ materialsJson: request.body.content }),
     };
   }
   // Failed videos are free. Counting is separate from delivery and never delays it.
@@ -712,6 +712,43 @@ export class ApiRuntime {
         check(task[key] == null || id(task[key]) === value, '用量记录与原画布不匹配。');
     }
     return task;
+  }
+  async billingTask(task, record) {
+    if (draftSource(task) !== undefined || hasVideoInput(task, record) !== undefined) return task;
+    let row;
+    if (task.canvasNodeId != null && task.videoAssetId != null)
+      row = await canvasMaterials(this.api, task).catch(optionalBillingData);
+    else if (!record?.scope?.canvasId && task.conversationId != null)
+      row = await history(this.api, { id: id(task.conversationId) }, { id: task.taskId, scrolls: 8 }).catch(optionalBillingData);
+    if (!row) return task;
+    return { ...task, materialsJson: row.materialsJson ?? task.materialsJson,
+      draftSourceTaskId: row.draftSourceTaskId ?? task.draftSourceTaskId,
+      model: task.model ?? row.model, resolution: task.resolution ?? row.resolution };
+  }
+  // The final and its source draft are separate, billable tasks. The draft
+  // itself isn't a video reference. Only its original materials set both rates.
+  async draftInput(task, source, model, record) {
+    if (!source) return;
+    const draft = await pollTask(this.api, source).catch(optionalBillingData);
+    if (draft?.isDraft !== true || taskState(draft.status) !== 'ready' || draftSource(draft) !== undefined) return;
+    if (task.conversationId != null) {
+      if (String(draft.conversationId) !== String(task.conversationId)) return;
+    } else {
+      if (!task.canvasNodeId || !draft.canvasNodeId || draft.conversationId != null || !draft.videoAssetId) return;
+      const original = await canvasMaterials(this.api, draft).catch(optionalBillingData);
+      if (!original) return;
+      draft.materialsJson = original.materialsJson;
+    }
+    const original = await this.billingTask(draft);
+    const withVideo = hasVideoInput(original);
+    const tokens = tokensOf(draft);
+    if (withVideo === undefined || !tokens) return;
+    await this.spend.record(this.api.session, {
+      taskId: source, at: madeAt(draft), tokens, withVideo,
+      model: /seedance/i.test(original.model) ? original.model : model,
+      resolution: '480p', project: record.tag?.primary,
+    });
+    return withVideo;
   }
   charge(task, record) {
     if (!this.spend || record.isVideo === false) return;
@@ -733,27 +770,19 @@ export class ApiRuntime {
         tokens = tokensOf(task);
       }
       if (!tokens) return;
-      let withVideo = hasVideoInput(task, record);
-      if (withVideo === undefined && task.canvasNodeId != null && task.videoAssetId != null) {
-        const original = await canvasMaterials(this.api, task).catch(optionalBillingData);
-        withVideo = hasVideoInput(original, record);
-      }
-      // A video from the website has no receipt. Its conversation lists the media.
-      if (withVideo === undefined && !record.scope?.canvasId && task.conversationId != null) {
-        const row = await history(this.api, { id: id(task.conversationId) }, { id: taskId, scrolls: 8 }).catch(optionalBillingData);
-        withVideo = hasVideoInput(row, record);
-        task = { ...task, model: task.model ?? row?.model, resolution: task.resolution ?? row?.resolution };
-      }
+      task = await this.billingTask(task, record);
       let model = record.model ?? task.model;
       if (!/seedance/i.test(model) && /seedance/i.test(task.model)) model = task.model;
       if (model && !/seedance/i.test(model))
         model = (await models(this.api).catch(optionalBillingData))?.find((m) => !m.draft && m.endpoint === model)?.label ?? model;
+      const source = draftSource(task);
+      const withVideo = source === undefined ? hasVideoInput(task, record) : await this.draftInput(task, source, model, record);
       return {
         taskId,
         at: record.submittedAt ?? madeAt(task),
         tokens,
         model,
-        resolution: task.resolution ?? record.resolution,
+        resolution: task.isDraft === true ? '480p' : task.resolution ?? record.resolution,
         withVideo,
         segmentName: record.segmentName,
         project: record.tag?.primary,
@@ -834,6 +863,8 @@ export class ApiRuntime {
         '用元和 token 简短告诉用户。费用按火山引擎 Seedance 官方刊例价估算，SparkAI 的实际扣费可能不同。不要向用户询问每百万 token 单价。' +
         (result.prices.warning ? result.prices.warning : '') +
         (result.unpriced ? result.unpriced + ' 条待补算，金额未计入合计，不能当成免费。' : '') +
+        (result.legacyUnverified ? '旧版有 ' + result.legacyUnverified + ' 条归档记录只剩合计，缺少任务 ID，不能重复叠加。请说明历史统计可能不完整。' : '') +
+        '按 byInput 区分含视频参考和不含视频参考，样片转正片按原样片输入判定，两次任务分别计入。' +
         (unread ? unread + ' 条用量暂未读到，不计为免费。' : '') +
         (!library ? '网页画布历史暂未完整核对，请说明统计范围。' : '') +
         '统计本机 MCP 视频、已查过的任务及个人作品库可核实的画布视频，按任务去重。' +

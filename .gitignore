@@ -18,6 +18,8 @@ api-session.json*
 paragraph-*.json*
 review-*.json*
 receipt-*.json*
+spend-*.json*
+prices.json*
 watch-frames/
 *.har
 spark-request-shapes*.json

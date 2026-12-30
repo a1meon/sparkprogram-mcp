@@ -1,6 +1,6 @@
 # SparkAI 网站请求与返回字段
 
-**SparkProgram MCP 0.19.1 仅通过接口访问 SparkAI。** 登录使用本机独立窗口，生成、进度查询和画布读写直接请求服务端，不启动浏览器。工具列表及参数示例见 [README](https://github.com/a1meon/sparkprogram-mcp#readme)。
+**SparkProgram MCP 0.19.2 仅通过接口访问 SparkAI。** 登录使用本机独立窗口，生成、进度查询和画布读写直接请求服务端，不启动浏览器。工具列表及参数示例见 [README](https://github.com/a1meon/sparkprogram-mcp#readme)。
 
 `spark_update` 在用户明确要求后更新 MCP。已支持自动重载的连接会在自检后切换服务，并发出工具和资源列表变更通知。返回的 `version` 是已安装版本，`activeVersion` 是当前连接的运行版本。`reloadPending` 表示正在等调用结束，`reloaded` 表示本次已完成切换。通过 `spark_health` 核对实际运行的版本及 `autoReload`。不要重复提交原任务。
 
@@ -80,6 +80,9 @@
 - `spark_delivery` 完成时返回 `spend`：`tokens`、`cost`、`unitPrice`、`total` 和可直接附上的 `text`。跨过提醒金额时带 `reminded: true`，同一金额只提醒一次。播放器卡片的状态订阅不含此字段，也不会用掉提醒。统计失败不影响回传。
 - `spark_spend` 按 `period`（`today`、`month`、`all`）汇总，补算没等到回传的任务，每次最多 40 个。`taskId` 只查一个任务，`remindEvery` 修改提醒金额，`0` 为关闭。
 - 单价读取[火山引擎官方视频价表](https://docs.volcengine.com/docs/zh/ark/model-pricing.md)。网站的 2.6 Fast 对应官方的 2.6-flash。单价按每百万 token 计，金额等于单价乘以实际 token 数再除以 1,000,000。无需向用户询价。
+- `withVideo` 表示本次任务使用的视频参考，`byInput` 返回分组。识别提交请求和 `materialsJson` 数组或其 `content`。只有图片、音频和文字时按不含视频计。材料缺失或类型不明时继续核实，不猜单价。
+- `draftSourceTaskId` 和 `draft_task.id` 指向样片。核对来源 ID、会话或本人画布作品、成功状态与样片标志。样片和正片各计一次，按样片的原始输入类型选价，各取自己的用量。样片按 480p，正片按目标分辨率计价。
+- 首次查询分批复核旧账本。只对复核后有依据的行计价，`waiting` 非空时继续查询。新记录保留任务 ID 以便去重。旧版超过 5000 条后丢失明细的归档只返回 `legacyUnverified` 数量，保留原始汇总，避免将汇总与重查出的记录重复相加。
 - 价表读取失败时优先使用本机缓存，其次用随版本提供的官方刊例价暂估，不把临时估算锁定为历史费用。未识别出模型、分辨率或视频输入状态时，保留用量并列为待补算。后续查询会尝试补齐已有任务的信息。
 
 ## 导演 Skill 与 MCP 参数

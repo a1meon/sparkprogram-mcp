@@ -358,7 +358,7 @@ export const tools = {
     paragraphId: paragraphId.optional(),
     limit: z.number().int().min(1).max(20).default(5),
   }),
-  spark_spend: tool('查费用、用量或改提醒。未登录先登录，核验失败不报金额。按火山引擎 Seedance 官方价估算，不要向用户询问每百万 token 单价。', {
+  spark_spend: tool('登录后查费用或改提醒。按视频参考、模型和分辨率匹配火山引擎官方价。不要向用户询问每百万 token 单价。', {
     period: z.enum(['today', 'month', 'all']).default('all'),
     taskId: taskId.optional().describe('只查一个任务时传'),
     remindEvery: z.number().int().min(0).max(1000000).optional().describe('用户要改提醒时传：每满多少元提醒一次，0 为关闭'),
