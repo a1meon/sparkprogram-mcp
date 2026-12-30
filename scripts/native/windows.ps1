@@ -119,11 +119,12 @@ $form.Add_FormClosed({
   $password.Clear()
   if (-not $state.saved) { try { $outPipe.WriteLine('cancel') } catch {} }
 })
-# The first ShowWindow call obeys the hidden start-up flag of this process, and a
-# sandbox may run it on a private desktop. Show it again and check both.
-function Test-SparkVisible {
-  try {
-    $native = Add-Type -Namespace SparkLogin -Name Native -PassThru -MemberDefinition @'
+# Add-Type by name would first search every installed module, which can take half
+# a minute. Load its assembly directly, and before the window is on screen.
+$native = $null
+try {
+  Import-Module -Assembly ([Reflection.Assembly]::Load('Microsoft.PowerShell.Commands.Utility, Version=3.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35'))
+  $native = Add-Type -Namespace SparkLogin -Name Native -PassThru -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int command);
 [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
 [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
@@ -136,6 +137,11 @@ public static string DesktopName() {
   return GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()), 2, text, 512, out needed) ? text.ToString() : "";
 }
 '@
+} catch {}
+# The first ShowWindow call obeys the hidden start-up flag of this process, and a
+# sandbox may run it on a private desktop. Show it again and check both.
+function Test-SparkVisible {
+  try {
     $null = $native::ShowWindow($form.Handle, 5)
     $null = $native::SetForegroundWindow($form.Handle)
     return $native::IsWindowVisible($form.Handle) -and $native::DesktopName() -eq 'Default'

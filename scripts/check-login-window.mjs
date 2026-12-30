@@ -21,10 +21,13 @@ async function start(command, expected) {
     stdio: ['pipe', 'pipe', 'inherit'],
     windowsHide: true,
   });
+  const started = Date.now();
+  const seconds = () => ((Date.now() - started) / 1000).toFixed(1) + ' s';
   const timer = setTimeout(() => child.kill(), 40000);
-  let first;
+  let first, after;
   createInterface({ input: child.stdout, terminal: false }).once('line', (line) => {
     first = line;
+    after = seconds();
     child.stdin.end();
   });
   child.stdin.on('error', () => {});
@@ -32,7 +35,7 @@ async function start(command, expected) {
   const [code] = await once(child, 'close');
   clearTimeout(timer);
   const passed = first === expected && code === 0;
-  console.log((passed ? '' : '::error::') + 'Windows login: expected ' + expected + ', got ' + first + ', exit ' + code);
+  console.log((passed ? '' : '::error::') + 'Windows login: expected ' + expected + ', got ' + first + ' after ' + after + ', exit ' + code + ' after ' + seconds());
   if (!passed) process.exitCode = 1;
 }
 
@@ -42,6 +45,7 @@ try {
   await writeFile(file, '\ufeff' + script);
   const launcher = `
 $ErrorActionPreference = 'Stop'
+Import-Module -Assembly ([Reflection.Assembly]::Load('Microsoft.PowerShell.Commands.Utility, Version=3.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35'))
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
