@@ -1620,7 +1620,7 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
       return finish(structuredContent, token);
     },
     around: (v) => playAround(v),
-    describe: (v) => ({ ...identity(v), position: around(v).position }),
+    describe: (v) => ({ ...identity(v), storyboardShot: numberOf(v.shot, v.taskId), position: around(v).position }),
   });
   async function openRetake(v) {
     const text = v.taskId === meta.id ? opinions.text(v.shot) : '';

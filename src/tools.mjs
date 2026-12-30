@@ -150,7 +150,7 @@ const segment = {
   capability,
   storyboard: storyboardInput
     .optional()
-    .describe('仅同段修订且有镜头沿用、增删、拆合或整段重写时传：按成片顺序列出全部镜头，提示词只写要生成的'),
+    .describe('同段修订按整段顺序列出全部镜头。重拍保留原镜号 from:[原号]，新增用 from:[]。提示词只写要生成的'),
   continuity: z
     .strictObject({
       adjusted: z.string().trim().max(400).optional().describe('为接上旧镜头改了哪些站位、动作、情绪'),

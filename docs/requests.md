@@ -1,6 +1,8 @@
 # SparkAI 网站请求与返回字段
 
-**SparkProgram MCP 0.18.6 仅通过接口访问 SparkAI。** 登录使用本机独立窗口，生成、进度查询和画布读写直接请求服务端，不启动浏览器。工具列表及参数示例见 [README](https://github.com/a1meon/sparkprogram-mcp#readme)。
+**SparkProgram MCP 0.18.7 仅通过接口访问 SparkAI。** 登录使用本机独立窗口，生成、进度查询和画布读写直接请求服务端，不启动浏览器。工具列表及参数示例见 [README](https://github.com/a1meon/sparkprogram-mcp#readme)。
+
+同一段按原顺序重拍时，`storyboard` 使用整段原镜号，上一版只生成部分镜头也一样。镜数相同且已指定的原镜号与位置一致时，未写 `from` 的镜头沿用对应原号。真正新增要显式传 `from: []`。`spark_shot` 返回的 `storyboardShot` 用于显示原镜号，`shot` 仍用于读取该版提示词和切点，`filmShot` 表示当前成片中的位置。
 
 ## MCP 常用操作与接口
 

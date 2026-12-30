@@ -1707,6 +1707,21 @@ const aboutShot = {
   before: { version: 1, shot: 1 },
   after: { version: 2, shot: 2 },
 };
+test('retaking one shot again shows its original number and sends the local index separately', async () => {
+  const start = { ...takes[1], taskId: '12', paragraphId: 'SD-C30000', version: 3, slots: [3], numbers: [3], origin: { taskId: '10', shot: 3 } };
+  const { n, messages, requests } = fixture(true, { ...boarded, versions: [...boarded.versions, start], start, about: { ...aboutShot, shot: 1 } });
+  await flush();
+  n.remake.click();
+  await flush();
+  assert.equal(n.retakeTitle.textContent, '修改 V3 镜头 03');
+  assert.deepEqual(requests.find((r) => r.name === 'spark_cut_shot').a, { taskId: '12', shot: 1 });
+  n.retakeText.value = '慢一点';
+  n.retakeText.oninput();
+  n.sendRetake.click();
+  await flush();
+  assert.match(sentText(messages), /V3 镜头 03（该版提示词镜头 1）/);
+});
+
 test('one shot of an old version is handed over with its own source, pictures and length', async () => {
   const { n, messages, requests } = fixture(true, { ...boarded, about: aboutShot, initial: [clip('10', 1), clip('10', 2), clip('11', 2)] });
   await flush();
@@ -1749,7 +1764,7 @@ test('one shot of an old version is handed over with its own source, pictures an
   for (const part of [
     '只生成这 1 个镜头',
     '最终提示词只写这一个镜头，编号镜头1。不要输出整段提示词',
-    A + ' · V1 镜头 2（成片 02）',
+    A + ' · V1 镜头 02（成片 02）',
     '任务 ID：10，这一镜在 2.00–4.00 秒',
     '修改要求：只换成正确的林夏',
     '图片1 换成 /fake/new.png，仍对应原来 @图片1 的对象',

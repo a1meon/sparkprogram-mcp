@@ -100,7 +100,7 @@ export function mountRetake({ get, create, icon, request, send, report, pick, ar
     if (!d || get('retake').hidden) return;
     const { settings, canvas } = d.about ?? {};
     const own = describe(d.clip);
-    get('retakeTitle').textContent = '修改 V' + (own.version ?? 1) + ' 镜头 ' + pad(d.clip.shot);
+    get('retakeTitle').textContent = '修改 V' + (own.version ?? 1) + ' 镜头 ' + pad(own.storyboardShot);
     get('retakeTitle').title = own.position ? '成片 ' + pad(own.position) : '';
     get('retakeState').textContent = d.about ? (own.position ? '成片 ' + pad(own.position) : '') : d.failed ? '素材没读到' : '正在读取';
     if (input.value !== d.text) input.value = d.text;
@@ -157,6 +157,8 @@ export function mountRetake({ get, create, icon, request, send, report, pick, ar
   function message(d) {
     const own = describe(d.clip);
     const { taskId, shot, start, end } = d.clip;
+    const label = 'V' + (own.version ?? 1) + ' 镜头 ' + pad(own.storyboardShot);
+    const local = own.storyboardShot === shot ? '' : '（该版提示词镜头 ' + shot + '）';
     const media = [
       ...d.media.filter((m) => m.label && m.file && !m.off).map((m) => m.label + ' 换成 ' + m.file.path + '，仍对应原来 @' + m.label + ' 的对象'),
       ...d.media.filter((m) => m.off).map((m) => '去掉 ' + m.label),
@@ -165,7 +167,7 @@ export function mountRetake({ get, create, icon, request, send, report, pick, ar
     const wanted = frames(d).filter((f) => d.frames.has(f.id));
     return [
       '请单独重拍一个镜头，这次只生成这 1 个镜头。',
-      '来源：' + [own.segmentName, own.paragraphId, 'V' + (own.version ?? 1) + ' 镜头 ' + shot].filter(Boolean).join(' · ') + (own.position ? '（成片 ' + pad(own.position) + '）' : ''),
+      '来源：' + [own.segmentName, own.paragraphId, label + local].filter(Boolean).join(' · ') + (own.position ? '（成片 ' + pad(own.position) + '）' : ''),
       '任务 ID：' + taskId + (end > start ? '，这一镜在 ' + start.toFixed(2) + '–' + end.toFixed(2) + ' 秒' : ''),
       '修改要求：' + (d.text.trim() || '这一镜的内容不变，只按下面的素材或参数调整'),
       ...(media.length ? ['我指定的素材：' + media.join('；')] : []),

@@ -20,7 +20,7 @@ const shot = z.number().int().min(1).max(120);
 export const storyboardInput = z
   .array(
     z.strictObject({
-      from: z.array(shot).min(1).max(8).optional().describe('整段分镜里的原镜头号，不是上一版提示词的编号，合并时写多个，新增不传'),
+      from: z.array(shot).max(8).optional().describe('整段原镜号。重拍第 3 镜填 [3]，合并填多个，真正新增填 []'),
       reuse: z.number().int().min(1).max(999).optional().describe('不再生成，沿用第几版已采用的镜头'),
       bridge: z.literal(true).optional().describe('与 reuse 同传：仍生成一遍来带出站位，成片用旧镜头'),
     }),
@@ -138,7 +138,7 @@ export const revisionRules = [
   '跳过镜头前，先用 spark_watch 看前后镜头的画面，核对站位、朝向、动作、情绪、道具、服装和光线。接不上就改写下一个要生成的镜头，写清人物起始位置、姿势和情绪，并填 continuity.adjusted。',
   '准备跳过或删除的镜头里，缺了会让站位或剧情接错的，填 continuity.keep 强烈建议保留，并在 storyboard 用 bridge 让它一起生成来带出站位，成片仍用旧镜头。用户坚持就照做。',
   '两个沿用的镜头本身接不上时直接指出，建议重出其中一个。整段意见会让沿用的镜头不一致时也要提醒。',
-  '用户说删掉某镜而它已采用时，先问清是成片里不要，还是沿用旧的不再生成。整段重写时 storyboard 每镜都不写 from。',
+  '同段重拍、全部重出或改写提示词时保留原镜号，storyboard 每镜用 from:[原镜号]，即使上一版只生成了一镜。只有真正新增的镜头写 from:[]。已采用的镜头要删时，先确认是移出成片还是不再生成。',
   '不相邻的镜头放在同一次生成，每镜单独写起始状态。总时长不足模型最短时长时，先带上相邻镜头，再适当加长。',
   '提示词的镜头从 1 连续编号，不用 A、B。先发修改稿和警告，再调 spark_check，参数只在选择框里确认一次。',
 ];
@@ -157,6 +157,15 @@ export const reviewSummary = ({ version, shots }) => ({
 // Turn the wanted storyboard into slots, and into lines the user can check.
 export function planBoard(rows, now, count) {
   check(now, '没有找到本段上一版的分镜。请用 supersedes 传上一次实际生成的段落 ID，或去掉 storyboard。');
+  // A full retry may follow a partial take. Compare against the segment, not
+  // the last prompt. Only fill gaps when every given position still lines up.
+  // An explicit [] means new, even if the total number of shots is unchanged.
+  const sameLayout =
+    rows.length === now.order.length &&
+    rows.every(({ from, reuse, bridge }, i) =>
+      from === undefined ? !reuse && !bridge : from.length === 1 && from[0] === i + 1,
+    );
+  if (sameLayout) rows = rows.map((row, i) => (row.from ? row : { from: [i + 1] }));
   const uses = new Map();
   for (const { from = [] } of rows)
     for (const n of from) {

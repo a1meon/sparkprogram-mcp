@@ -145,6 +145,17 @@ for (const mapped of [true, false])
     await assert.rejects(call('spark_cut_film', { taskId: ids[17], act: { do: 'omit', cell: 99999 } }), /成片顺序已更新/);
   });
 
+test('a partial take keeps the original shot number in its lookup and confirmation', async (t) => {
+  const { call, ids } = await sevenShots(t, true);
+  const retake = { taskId: ids[17], shot: 1 };
+  const about = await call('spark_shot', retake);
+  assert.deepEqual([about.storyboardShot, about.shot], [5, 1]);
+  assert.match(about.prompt.shot, /^镜头1：V17的第1镜/);
+  const references = [{ from: '图片1' }, { from: '图片2' }];
+  const check = await call('spark_check', { retake, prompt: write(17, 1), references, duration: 5 });
+  assert.match(check.question.text, /单独重拍：V17 镜头 05（成片 05）/);
+});
+
 test('one shot of an old version is made again alone and takes its own place', async (t) => {
   const { site, call, ids, list, keep, references } = await sevenShots(t, true);
   const names = label(ids);
@@ -189,7 +200,7 @@ test('one shot of an old version is made again alone and takes its own place', a
   const check = await call('spark_check', { retake, prompt, references: swapped, duration: 5 });
   assert.deepEqual(check.materials, ['图片1：正确的林夏.png', '图片2：沙滩.png（原图片2）']);
   const { text } = check.question;
-  assert.match(text, /单独重拍：V8 镜头 4（成片 04），其他镜头不参与生成/);
+  assert.match(text, /单独重拍：V8 镜头 04（成片 04），其他镜头不参与生成/);
   assert.match(text, /离线模型（沿用 V8）/);
   assert.match(text, /16:9（沿用 V8）/);
   assert.doesNotMatch(text, /林夏|回头/);
@@ -237,7 +248,8 @@ test('one shot of an old version is made again alone and takes its own place', a
   assert.deepEqual(names(undone.film), seven);
 
   // A retake of the retake still belongs to shot 04.
-  assert.equal((await call('spark_shot', { taskId: made.id, shot: 1 })).filmShot, 4);
+  const again = await call('spark_shot', { taskId: made.id, shot: 1 });
+  assert.deepEqual([again.storyboardShot, again.shot, again.filmShot], [4, 1, 4]);
   // A file that is gone from the storage stops before anything is paid.
   site.gone.push(keys(old)[1]);
   await assert.rejects(call('spark_check', { retake, prompt, references: swapped }), /图片2 已不在 SparkAI/);

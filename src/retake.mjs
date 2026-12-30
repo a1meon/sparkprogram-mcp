@@ -109,7 +109,10 @@ export class Retakes {
     const starts = (await savedShots(store, api.session, taskId)) ?? shotPlan(row.promptText).shotStarts;
     const mark = segment.items.find((v) => v.taskId === taskId && v.shot === shot);
     const range = starts?.[shot - 1] === undefined ? mark && { start: mark.start, end: mark.end } : { start: starts[shot - 1], end: starts[shot] ?? mark?.end };
-    return { take, row, receipt, parts, segment, range, materials: materialsOf(row, receipt?.references) };
+    // The local index addresses the prompt and cut points. The storyboard
+    // number identifies the same shot across full and partial revisions.
+    const storyboardShot = segment.numbers?.[segment.takes.indexOf(take)]?.[shot - 1] ?? shot;
+    return { take, row, receipt, parts, segment, range, storyboardShot, materials: materialsOf(row, receipt?.references) };
   }
   // The place in the film, and what is really next to it there.
   place({ takes, state, board }, target) {
@@ -166,6 +169,7 @@ export class Retakes {
     return {
       taskId: a.taskId,
       shot: a.shot,
+      storyboardShot: found.storyboardShot,
       version: 'V' + take.version,
       paragraphId: take.paragraphId,
       segmentName: take.segmentName,
@@ -232,7 +236,7 @@ export class Retakes {
     const extra = otherShots(a.prompt, found.parts, retake.shot);
     check(!extra, '单独重拍的提示词只能写这一个镜头，现在' + extra + '。请删掉其他镜头的内容，编号只写镜头1。');
     const { position } = this.place(segment, retake);
-    const lines = ['单独重拍：V' + take.version + ' 镜头 ' + retake.shot + (position ? '（成片 ' + pad(position) + '）' : '') + '，其他镜头不参与生成'];
+    const lines = ['单独重拍：V' + take.version + ' 镜头 ' + pad(found.storyboardShot) + (position ? '（成片 ' + pad(position) + '）' : '') + '，其他镜头不参与生成'];
     if (canvas) {
       check(take.source === 'canvas' && take.scope.canvasNodeId === a.nodeId, '请在生成原镜头的画布节点里重拍。');
       return { args: { ...a, supersedes: a.supersedes ?? take.paragraphId }, lines };

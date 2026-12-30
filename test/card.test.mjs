@@ -113,7 +113,7 @@ test('the card plays, marks, comments and exports in a real browser', { skip: no
     await click('#retakeFrames button');
     await click('#sendRetake');
     await wait('the request', () => messages.length > sent);
-    assert.match(messages.at(-1), /只生成这 1 个镜头[\s\S]*V1 镜头 2[\s\S]*任务 ID：900[\s\S]*回头慢一点[\s\S]*spark_shot/);
+    assert.match(messages.at(-1), /只生成这 1 个镜头[\s\S]*V1 镜头 02[\s\S]*任务 ID：900[\s\S]*回头慢一点[\s\S]*spark_shot/);
     assert.equal(site.paid.length, 1);
     await click('#closeRetake');
   });

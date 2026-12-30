@@ -198,9 +198,74 @@ test('a bridge is made again but the kept shot stays, and warnings never block',
   assert.ok((await call('spark_prepare', { checkId })).ticket);
 });
 
-test('a rewritten segment starts a new storyboard and older marks stay readable', async (t) => {
+test('regenerating the entire segment after a one-shot revision keeps its seven original positions', async (t) => {
+  const { call, submit, told } = await service(t);
+  let prior;
+  const generate = async (paragraphId, count, storyboard) => {
+    const { checkId, question } = await call('spark_check', {
+      tag, session: '样片', model, resolution: '720p', ratio: '16:9', suggestedDuration: 10,
+      paragraphId, supersedes: prior, prompt: at(count), storyboard,
+    });
+    const { id } = await submit(await call('spark_prepare', { checkId }));
+    prior = paragraphId;
+    return { id, paragraphId, question };
+  };
+  const first = await generate('SD-AA0001', 7);
+  const list = (taskId) => call('spark_cut_list', { taskId });
+  const adopt = async (take, shots) => {
+    const { revision, items } = await list(take.id);
+    await call('spark_cut_edit', {
+      taskId: take.id, revision, items: [...items, ...shots.map((n) => mark(take.id, take.paragraphId, n))],
+    });
+  };
+  await adopt(first, [1, 2, 4, 5, 6, 7]);
+  const positions = [1, 2, 3, 4, 5, 6, 7];
+  const partial = await generate('SD-AA0002', 1, positions.map((n) =>
+    n === 3 ? { from: [3] } : { from: [n], reuse: 1 }));
+  const before = await list(partial.id);
+  assert.deepEqual(before.takes[1].numbers, [3]);
+  const full = await generate('SD-AA0003', 7, positions.map(() => ({})));
+  const view = await list(full.id);
+  assert.deepEqual(view.board, positions);
+  assert.deepEqual(view.takes[2].slots, view.takes[0].slots);
+  assert.deepEqual(view.takes.map((v) => v.numbers), [undefined, [3], undefined]);
+  assert.deepEqual(view.film, before.film);
+  assert.equal(view.gone, undefined);
+  assert.doesNotMatch(full.question.text, /新增|删除/);
+  assert.match(full.question.text, /镜头 3（原 03）/);
+  assert.deepEqual((await told(full.paragraphId)).shots.map((s) => s.shot), positions);
+  await adopt(full, [2, 3]);
+  const replaced = await list(first.id);
+  assert.deepEqual(replaced.film.cells.map((c) => c.shot), positions);
+  assert.equal(replaced.film.cells[1].id, before.film.cells[1].id);
+  assert.deepEqual(replaced.film.out.map((c) => [c.taskId, c.shot]), [[first.id, 2]]);
+  assert.equal(replaced.film.cells[2].taskId, full.id);
+});
+
+test('unchanged neighbours can be reused while the unlabelled retakes keep their slots', async (t) => {
+  const { call, submit, list, revise } = await reviewed(t);
+  const { checkId } = await revise(
+    [{ from: [1], reuse: 1 }, {}, {}, { from: [4], reuse: 2 }, { from: [5], reuse: 2 }],
+    2,
+  );
+  const { id } = await submit(await call('spark_prepare', { checkId }));
+  const view = await list({ id, paragraphId: 'SD-BBBBB9' });
+  assert.deepEqual(view.takes.at(-1).slots, [2, 3]);
+  assert.deepEqual(view.board, [1, 2, 3, 4, 5]);
+});
+
+test('a full positional retry after reordering uses stable slots, not literal shot numbers', async (t) => {
+  const { generate, list } = await reviewed(t);
+  const reordered = await generate(3, { storyboard: [2, 1, 4, 5, 3].map((n) => ({ from: [n] })) });
+  const retry = await generate(4, { storyboard: [{}, {}, {}, {}, {}] });
+  const view = await list(retry);
+  assert.deepEqual(view.takes[3].slots, [2, 1, 4, 5, 3]);
+  assert.deepEqual(view.takes[3].slots, view.takes.find((t) => t.taskId === reordered.id).slots);
+});
+
+test('an explicitly new storyboard of the same size leaves older marks readable', async (t) => {
   const { call, submit, list, revise, v1, v2 } = await reviewed(t);
-  const { checkId, question } = await revise([{}, {}, {}, {}, {}], 5);
+  const { checkId, question } = await revise(Array.from({ length: 5 }, () => ({ from: [] })), 5);
   assert.match(question.text, /镜头 5（新增）/);
   assert.match(question.text, /删除：原 01＋02＋03＋04＋05/);
   const { id } = await submit(await call('spark_prepare', { checkId }));

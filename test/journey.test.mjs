@@ -253,7 +253,7 @@ test('every tool works from the client to the website and back', { timeout: 1500
     const retake = { taskId: first.id, shot: 1 };
     const references = [{ path: file.path }, { from: '图片2' }];
     const { checkId, question } = await call('spark_check', { retake, prompt: '镜头1 @图片1在@图片2，回头', references });
-    assert.match(question.text, /单独重拍：V1 镜头 1（成片 01），其他镜头不参与生成/);
+    assert.match(question.text, /单独重拍：V1 镜头 01（成片 01），其他镜头不参与生成/);
     const draft = await call('spark_prepare', { checkId, references });
     assert.equal(site.uploads.length, uploads + 1);
     const made = await call('spark_submit', { ticket: draft.ticket, tag, confirmSpend: true });
