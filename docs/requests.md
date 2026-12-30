@@ -1,6 +1,6 @@
 # SparkAI 网站请求与返回字段
 
-**SparkProgram MCP 0.18.4 仅通过接口访问 SparkAI。** 登录使用本机独立窗口，生成、进度查询和画布读写直接请求服务端，不启动浏览器。工具列表及参数示例见 [README](https://github.com/a1meon/sparkprogram-mcp#readme)。
+**SparkProgram MCP 0.18.5 仅通过接口访问 SparkAI。** 登录使用本机独立窗口，生成、进度查询和画布读写直接请求服务端，不启动浏览器。工具列表及参数示例见 [README](https://github.com/a1meon/sparkprogram-mcp#readme)。
 
 ## MCP 常用操作与接口
 
@@ -49,6 +49,10 @@
 | `spark_cut_name` | 按任务与 `key` 验证当前账号和空间后保存本段 `segmentName`。使用项目简称加集、场、段编号。播放器按生成版次和镜头号补齐名称。准备视频草稿时也可传此字段，只有提交成功后才在本机记录，不进入 SparkAI 请求。 |
 | `spark_cut_edit` | 按 `revision` 保存顺序、起止秒、备注和 `keep`、`maybe` 两档，兼容旧记录里的 `drop`。整片使用 `shot: "whole"`，单镜用从 1 开始的序号。旧卡片可带 `baseItems` 合并无冲突的单项变更。 |
 | `spark_cut_export` | 需本段 `taskId`、`confirmExport: true` 和匹配的 `revision`。`selection` 为 `keep`（默认，仅采用）、`usable`（采用和备选）或 `all`（含不用）。返回 `jobId`。目录只由本机选择框提供。按版本保存完整视频，按标记生成 CSV / JSON 索引，整片与单镜分别记录。 |
+| `spark_cut_film` | 只改成片顺序，不改标记。`act.do` 为 `order`（按 `cells` 排序）、`split` 和 `join`（拆开、合回整片）、`omit`（移出）、`add` 和 `restore`（放回、换回旧版）或 `only`（只用这版）。返回新的 `film`。顺序存在本机 `film-*.json`。 |
+| `spark_cut_shot` | 按 `taskId` 和 `shot` 返回这一版这一镜的参数、成片前后镜头和素材名称。缩略图由服务端读取后只放在 `_meta`，不返回地址和存储路径。`spark_shot` 供智能体读取同一镜的原提示词、素材和看片参数。 |
+| `spark_cut_pick` | 传 `confirmPick: true` 后打开系统选文件窗口，返回用户选中的本机素材，不上传。 |
+| `spark_cut_save` | 传任务和 `confirmSave: true` 后打开另存为窗口，只保存这一版的完整原视频，不生成索引。用 `spark_cut_status` 查进度。 |
 | `spark_cut_status` | 按 `jobId` 读取进度。成功返回 `path`（目录）、`bytes`（原片总字节数）、`files`（原片数）与 `entries`（标记数）。取消选择返回 `cancelled: true`。 |
 
 切换时，播放器并行读取该任务的本机切点和新视频，指定单镜时先定位到保存的起点。新画面就绪后只替换视频元素，保留选片夹和播放设置，失败时保留原片。选片和导出不会触发生成、画布写入或素材上传。播放栏下载图标和选片夹内的「导出」打开同一确认面板。搜索只过滤列表，导出按本段所有版本和所选档位计算，用户选择文件夹后开始保存。索引字段见 [README](../README.md)。
@@ -292,6 +296,6 @@
 
 MCP 上传素材时使用对象存储 SDK 直接 PUT，小文件一次上传，大文件可能有初始化、分片与合并请求。播放、封面和下载使用对象存储 GET 或媒体地址，返回媒体字节或响应头。这些地址随素材和授权动态变化，不能由静态代码列出每次访问的具体 URL。
 
-清单涵盖页面可见的调用定义。MCP 注册 46 个工具，含 10 个播放器专用工具，未开放批量删除等额外操作。已接入直连的部分包括登录、模块及模型、项目标签、会话、普通视频与图片任务、作品读取、画布读写、素材上传、进度查询和下载。从 0.8.0 起 MCP 只走接口，部分特殊人像引用、网页上未同步的草稿及未识别的存储域名暂不支持，不会调用浏览器。
+清单涵盖页面可见的调用定义。MCP 注册 51 个工具，含 14 个播放器专用工具，未开放批量删除等额外操作。已接入直连的部分包括登录、模块及模型、项目标签、会话、普通视频与图片任务、作品读取、画布读写、素材上传、进度查询和下载。从 0.8.0 起 MCP 只走接口，部分特殊人像引用、网页上未同步的草稿及未识别的存储域名暂不支持，不会调用浏览器。
 
 本次静态核对的入口包括 [主页面脚本](https://ai.sparkprogram.cn/static/js/main-CZCkUV8m.js)、[网关客户端](https://ai.sparkprogram.cn/static/js/alova-clients-BPZm-v6l.js)、[会话](https://ai.sparkprogram.cn/static/js/ai-conversation-D30ztePe.js)、[任务](https://ai.sparkprogram.cn/static/js/video-generation-awaiting-Ck7BMnX2.js)、[生成参数](https://ai.sparkprogram.cn/static/js/use-generate-page-footer-layout-mode-CDc62DW6.js)、[作品](https://ai.sparkprogram.cn/static/js/assets-BufCct7O.js)、[画布编辑器](https://ai.sparkprogram.cn/static/js/editor-CPlv8GG0.js)、[画布数据](https://ai.sparkprogram.cn/static/js/modules-D2omyeG8.js)、[项目](https://ai.sparkprogram.cn/static/js/card.create-DyJ91P6U.js)、[反馈](https://ai.sparkprogram.cn/static/js/badcase-result-modal-CTYCboVr.js)和[对象存储](https://ai.sparkprogram.cn/static/js/date-Bso8pEZy.js)。网站更新后文件名和字段可能变化。

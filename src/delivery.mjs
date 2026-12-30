@@ -277,8 +277,10 @@ export async function attachReview(result, read, budgetMs) {
   return result;
 }
 export function toolResponse(input, options) {
-  const { _playback, _image, _media, cardActive, ...result } = playerOnly(input);
+  const { _playback, _image, _media, _pictures, cardActive, ...result } = playerOnly(input);
   let _meta = result.state === 'playable' ? renderPlayer(result, _playback, options) : undefined;
+  // Only the card draws these. Keep them out of everything a model may read.
+  if (_pictures) _meta = { 'sparkprogram/pictures': _pictures };
   if (_meta && options?.tool === 'spark_delivery' && !options.watchState) {
     _meta = undefined;
     result.display = cardActive ? 'original_card' : 'replay_required';

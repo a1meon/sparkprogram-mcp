@@ -159,7 +159,7 @@ export async function openBrowser(app) {
     inside,
     // Load the card and hand it the result of a tool, as a client does.
     async show({ client, raw }, result) {
-      const { contents } = await client.readResource({ uri: 'ui://sparkprogram/player-v14.html' });
+      const { contents } = await client.readResource({ uri: 'ui://sparkprogram/player-v15.html' });
       html = contents[0].text;
       const messages = [];
       const deliver = (m) =>
@@ -196,6 +196,20 @@ export async function openBrowser(app) {
       );
       for (const type of ['mousePressed', 'mouseReleased'])
         await send('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount: 1 });
+    },
+    // Press on one element, move in small steps to just past another, release.
+    async drag(from, to) {
+      const middle = (selector) =>
+        inside((d, s) => {
+          const r = d.querySelector(s).getBoundingClientRect(),
+            frame = d.defaultView.frameElement.getBoundingClientRect();
+          return { x: r.x + r.width / 2 + frame.x, y: r.y + r.height / 2 + frame.y };
+        }, selector);
+      const [a, b] = [await middle(from), await middle(to)];
+      const mouse = (type, y) => send('Input.dispatchMouseEvent', { type, x: a.x, y, button: 'left', buttons: 1, clickCount: 1 });
+      await mouse('mousePressed', a.y);
+      for (let n = 1; n <= 6; n++) await mouse('mouseMoved', a.y + ((b.y + Math.sign(b.y - a.y) * 5 - a.y) * n) / 6);
+      await mouse('mouseReleased', b.y);
     },
     type: (text) => send('Input.insertText', { text }),
   };

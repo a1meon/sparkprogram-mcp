@@ -6,7 +6,7 @@
     <meta name="referrer" content="no-referrer" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; media-src https://xh-sparkprogram.oss-cn-hangzhou.aliyuncs.com; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+      content="default-src 'none'; img-src data:; media-src https://xh-sparkprogram.oss-cn-hangzhou.aliyuncs.com; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
     />
     <title>SparkAI 视频</title>
     <style>
@@ -645,7 +645,7 @@
         color: var(--muted);
       }
       #deck #toggle,
-      #deck #exportQuick,
+      #deck #saveFilm,
       #deck #sound,
       #deck #full {
         width: 30px;
@@ -797,6 +797,8 @@
         padding: 0 8px;
       }
       #deck #shots #split,
+      #deck #shots #remake,
+      #deck #shots #context,
       #deck #shots #merge {
         padding: 0;
         width: 25px;
@@ -806,9 +808,131 @@
         width: 15px;
         height: 15px;
       }
+      #deck #shots #remake svg,
+      #deck #shots #context svg,
+      #deck #shots #versus svg,
       #deck #shots #split svg {
         width: 18px;
         height: 18px;
+      }
+      #deck #shots #versus {
+        gap: 3px;
+        padding: 0 5px;
+      }
+      #deck #shots #versus .label {
+        font-size: 11px;
+        font-variant-numeric: tabular-nums;
+      }
+      #deck #shots #remake[aria-expanded='true'] {
+        background: var(--ink);
+        color: Canvas;
+      }
+      #deck #saveFilm[data-saved] {
+        color: var(--green);
+      }
+      /* One shot, made again on its own. */
+      #deck #retakeText {
+        flex: none;
+        height: 76px;
+      }
+      #deck #retake #retakeCopy {
+        flex: none;
+        height: 90px;
+      }
+      #deck #retakeMedia {
+        flex: none;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 7px 6px;
+      }
+      #deck #retakeMedia[hidden] {
+        display: none;
+      }
+      #deck .asset {
+        width: 48px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 2px;
+        font-size: 10px;
+        color: var(--muted);
+      }
+      #deck #retake .thumb {
+        width: 48px;
+        height: 40px;
+        padding: 0;
+        overflow: hidden;
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        color: var(--muted);
+      }
+      #deck .thumb img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        display: block;
+      }
+      #deck .assetName {
+        max-width: 100%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        line-height: 13px;
+      }
+      #deck #retake .swap {
+        min-height: 18px;
+        padding: 0 5px;
+        border-radius: 5px;
+        font-size: 10px;
+        color: var(--ink);
+      }
+      #deck .asset[data-changed] .thumb {
+        border-color: var(--green);
+        color: var(--green);
+      }
+      #deck .asset[data-off] .thumb {
+        border-style: dashed;
+        opacity: 0.42;
+      }
+      #deck .asset[data-off] .assetName {
+        text-decoration: line-through;
+      }
+      #deck .retakeLine {
+        flex: none;
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        font-size: 11px;
+      }
+      #deck .retakeHead {
+        flex: none;
+        color: var(--muted);
+      }
+      #deck #retakeFrames {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        min-width: 0;
+      }
+      #deck #retakeSeconds {
+        width: 46px;
+        height: 26px;
+        flex: none;
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        background: Canvas;
+        color: var(--ink);
+        text-align: center;
+        font: 12px system-ui;
+      }
+      #deck #retakeLength {
+        min-width: 0;
+        font-size: 10.5px;
+        line-height: 1.35;
+      }
+      #deck #retake #sendRetake {
+        flex: none;
+        margin-top: auto;
       }
       #deck #shots button:hover:enabled {
         color: var(--ink);
@@ -887,10 +1011,11 @@
       #trayCount:empty {
         display: none;
       }
-      #deck #tray:has(#ideas:not([hidden])) > :not(#ideas) {
+      #deck #tray:has(#ideas:not([hidden])) > :not(#ideas),
+      #deck #tray:has(#retake:not([hidden])) > :not(#retake) {
         display: none;
       }
-      #deck :is(#ideas, #alert) {
+      #deck :is(#ideas, #retake, #alert) {
         display: flex;
         flex-direction: column;
         min-height: 0;
@@ -901,7 +1026,7 @@
         overscroll-behavior: contain;
         scrollbar-width: thin;
       }
-      #deck :is(#ideas, #alert) .strip {
+      #deck :is(#ideas, #retake, #alert) .strip {
         flex-shrink: 0;
         padding: 0;
         margin: 0;
@@ -918,10 +1043,11 @@
         stroke-linecap: round;
         stroke-linejoin: round;
       }
-      #deck #ideaIcon {
+      #deck #ideaIcon,
+      #deck #retakeIcon {
         color: var(--accent);
       }
-      #deck #ideas textarea {
+      #deck :is(#ideas, #retake) textarea {
         min-height: 42px;
         width: 100%;
         resize: none;
@@ -942,18 +1068,19 @@
         flex: none;
         height: 96px;
       }
-      #deck #ideas textarea:focus {
+      #deck :is(#ideas, #retake) textarea:focus {
         border-color: color-mix(in srgb, var(--accent) 62%, transparent);
         box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 9%, transparent);
       }
-      #deck #ideas textarea::placeholder {
+      #deck :is(#ideas, #retake) textarea::placeholder {
         color: var(--muted);
       }
-      #deck #ideas button {
+      #deck :is(#ideas, #retake) button {
         min-height: 25px;
         font-size: 11px;
       }
       #deck #draftState,
+      #deck #retakeState,
       #deck #exportContext {
         font-size: 10px;
         font-weight: 400;
@@ -963,6 +1090,7 @@
         text-overflow: ellipsis;
       }
       #deck #ideaTitle,
+      #deck #retakeTitle,
       #deck #alert strong {
         white-space: nowrap;
         font-weight: 600;
@@ -1108,17 +1236,17 @@
         overflow: hidden auto;
         scrollbar-width: thin;
       }
-      #deck #ideas .chip {
+      #deck :is(#ideas, #retake) .chip {
         min-height: 26px;
         padding: 0 8px;
         border: 1px solid var(--line);
         border-radius: 7px;
         font-variant-numeric: tabular-nums;
       }
-      #deck #ideas .chip[aria-pressed='false'] {
+      #deck :is(#ideas, #retake) .chip[aria-pressed='false'] {
         border-style: dashed;
       }
-      #deck #ideas .chip[aria-pressed='true'] {
+      #deck :is(#ideas, #retake) .chip[aria-pressed='true'] {
         color: var(--green);
         border-color: color-mix(in srgb, var(--green) 55%, transparent);
         background: color-mix(in srgb, var(--green) 11%, transparent);
@@ -1333,6 +1461,37 @@
         width: 21px;
         min-height: 27px;
       }
+      /* A row is moved by its number. */
+      #deck .take b[data-grip] {
+        cursor: grab;
+        touch-action: none;
+        user-select: none;
+        align-self: stretch;
+        display: grid;
+        place-items: center;
+        border-radius: 5px;
+      }
+      #deck .take b[data-grip]:hover {
+        background: Canvas;
+        color: var(--ink);
+      }
+      #deck .take[data-dragging] {
+        z-index: 3;
+        background: Canvas;
+        box-shadow: 0 4px 16px #00000026;
+      }
+      #deck .take[data-dragging] b {
+        cursor: grabbing;
+      }
+      #deck .take[data-aside] .clip {
+        opacity: 0.62;
+      }
+      #deck .take button[hidden] {
+        display: none;
+      }
+      #deck .take button.step:not(.clip) {
+        width: 18px;
+      }
       #deck .take .rating {
         color: var(--mark);
         margin-left: auto;
@@ -1466,6 +1625,7 @@
         margin-left: auto;
       }
       #deck #ideas #sendIdeas,
+      #deck #retake #sendRetake,
       #deck #alert #confirm {
         font-size: 12px;
         font-weight: 550;
@@ -1542,7 +1702,7 @@
         #deck #noteLine:not([hidden]) {
           animation: open-menu 160ms var(--ease);
         }
-        #deck :is(#trim, #ideas, #alert):not([hidden]) {
+        #deck :is(#trim, #ideas, #retake, #alert):not([hidden]) {
           animation: reveal-panel 240ms var(--ease);
         }
         #deck :is(#versions, #segmentPanel):not([hidden]) {
@@ -1579,7 +1739,7 @@
             transform: scaleX(0.2);
           }
         }
-        #deck :is(#exportQuick, #render)[aria-busy='true'] svg {
+        #deck :is(#saveFilm, #render)[aria-busy='true'] svg {
           animation: saving 900ms ease-in-out infinite alternate;
         }
         @keyframes reveal-panel {
@@ -1612,11 +1772,11 @@
         }
       }
       @media (max-width: 599px) {
-        #deck :is(#ideas, #alert) {
+        #deck :is(#ideas, #retake, #alert) {
           gap: 4px;
           padding: 0 3px;
         }
-        #deck #ideas textarea {
+        #deck :is(#ideas, #retake) textarea {
           line-height: 1.5;
           padding: 5px 8px;
         }
@@ -1634,6 +1794,7 @@
           font-size: 12px;
         }
         #deck #ideas #sendIdeas,
+      #deck #retake #sendRetake,
         #deck #alert #confirm {
           min-height: 28px;
         }
@@ -1651,6 +1812,23 @@
         }
       }
       @media (max-width: 599px) {
+        body:has(#deck[data-panel='retake']:not([data-fullscreen])) {
+          --tray-height: 284px;
+        }
+        /* Several rows, so that the order can be seen while it is changed. */
+        body:has(#deck[data-panel='tray']:not([data-fullscreen])) {
+          --tray-height: 238px;
+          --stage-height: 352px;
+        }
+        #deck #retakeFrames {
+          gap: 3px;
+        }
+        #deck #retakeFrames .chip {
+          padding-inline: 5px;
+        }
+        #deck #retakeText {
+          height: 46px;
+        }
         body:has(#deck[data-panel]) video {
           width: 100%;
           height: calc(100% - var(--tray-height) - 4px);
@@ -1695,22 +1873,22 @@
           padding-left: 3px;
         }
       }
-      @media (max-width: 465px) {
-        /* The shot buttons wrap to another row at this width. */
+      @media (max-width: 699px) {
+        body:has(#deck[data-panel='retake']:not([data-fullscreen])) {
+          --stage-height: max(398px, min(100vw * var(--film-scale, 0.5625), 540px));
+        }
+        #deck #retakeIcon {
+          display: none;
+        }
+        #deck #retakeState {
+          flex-shrink: 0;
+        }
+        /* The shot buttons get a row of their own at this width. */
         #deck #trim {
           display: flex;
           flex-direction: column;
           min-height: 116px;
           justify-content: space-evenly;
-        }
-        #deck #cutDuration {
-          display: none;
-        }
-        #deck:not([data-fullscreen]) #trim .line:last-child {
-          padding-right: 8px;
-        }
-        #deck .indexLine {
-          font-size: 0;
         }
         #deck .edit {
           flex-wrap: wrap;
@@ -1722,6 +1900,17 @@
         #deck #ratings {
           margin-left: auto;
           border: 0;
+        }
+      }
+      @media (max-width: 465px) {
+        #deck #cutDuration {
+          display: none;
+        }
+        #deck:not([data-fullscreen]) #trim .line:last-child {
+          padding-right: 8px;
+        }
+        #deck .indexLine {
+          font-size: 0;
         }
         #deck #speed {
           min-width: 28px;
@@ -1783,6 +1972,12 @@
       @media (max-width: 599px) {
         body:has(#deck[data-fullscreen]:not([hidden])) {
           --tray-height: min(154px, 42dvh);
+        }
+        body:has(#deck[data-fullscreen][data-panel='tray']:not([hidden])) {
+          --tray-height: min(238px, 42dvh);
+        }
+        body:has(#deck[data-fullscreen][data-panel='retake']:not([hidden])) {
+          --tray-height: min(284px, 50dvh);
         }
       }
       #quick {
@@ -1887,7 +2082,7 @@
             <span id="spec"><span id="modelName"></span><span id="resolution"></span></span>
             <button id="segments" aria-controls="segmentPanel" aria-expanded="false" hidden></button>
             <button id="speed" title="切换播放速度" aria-label="切换播放速度">1×</button>
-            <button id="exportQuick" aria-label="导出原片和选片索引" aria-controls="alert" disabled></button>
+            <button id="saveFilm" aria-label="仅保存当前视频" disabled></button>
             <button id="full" aria-label="全屏"></button>
             <div id="segmentPanel" class="dock" role="group" aria-label="同项目的其他片段" hidden>
               <div class="line strip">
@@ -1935,6 +2130,8 @@
             <button id="whole" type="button" title="从头播放整片">整片</button>
             <div id="numbers" role="group" aria-label="选择单个镜头"></div>
             <span id="hint" role="status"></span>
+            <button id="split" type="button" aria-controls="trim" aria-label="调整切点"></button>
+            <button id="remake" type="button" aria-controls="retake" aria-expanded="false" disabled></button>
             <button id="merge" type="button" title="与上一镜合并" aria-label="与上一镜合并" hidden>
               <svg
                 width="17"
@@ -1948,7 +2145,8 @@
                 <path d="M2 10h6m-3-3 3 3-3 3m13-3h-6m3-3-3 3 3 3" />
               </svg>
             </button>
-            <button id="split" type="button" aria-controls="trim" aria-label="调整切点"></button>
+            <button id="versus" type="button" hidden></button>
+            <button id="context" type="button" hidden></button>
           </div>
 
           <div id="ratings" class="line">
@@ -2009,6 +2207,37 @@
           </div>
           <button id="sendIdeas" class="primary" disabled>
             <span id="sendLabel">提交到对话</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6" /></svg>
+          </button>
+        </div>
+        <div id="retake" hidden>
+          <div class="line strip">
+            <span class="panelIcon" id="retakeIcon" aria-hidden="true"></span>
+            <span id="retakeTitle"></span>
+            <span id="retakeState" role="status"></span>
+            <button class="end" id="retakeAround"></button>
+            <button id="closeRetake" aria-label="关闭单独修改"></button>
+          </div>
+          <textarea
+            id="retakeText"
+            rows="3"
+            maxlength="600"
+            placeholder="这一镜要改什么？没写到的画面都尽量保留。"
+            aria-label="这一镜的修改要求"
+          ></textarea>
+          <textarea id="retakeCopy" aria-label="待发送的修改要求" readonly hidden></textarea>
+          <div id="retakeMedia" role="group" aria-label="参考素材" hidden></div>
+          <div class="retakeLine">
+            <span class="retakeHead">衔接参考</span>
+            <div id="retakeFrames" role="group" aria-label="衔接参考图"></div>
+          </div>
+          <label class="retakeLine">
+            <span class="retakeHead">生成时长</span>
+            <input id="retakeSeconds" type="number" step="1" aria-label="生成秒数" disabled />
+            <span id="retakeLength" class="muted"></span>
+          </label>
+          <button id="sendRetake" class="primary" disabled>
+            <span id="retakeLabel">提交到对话</span>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6" /></svg>
           </button>
         </div>
@@ -2094,6 +2323,10 @@
             'spark_cut_export',
             'spark_cut_status',
             'spark_cut_reveal',
+            'spark_cut_film',
+            'spark_cut_shot',
+            'spark_cut_pick',
+            'spark_cut_save',
           ].includes(name)
         )
           return Promise.reject();
@@ -2722,7 +2955,7 @@
         method: 'ui/initialize',
         params: {
           protocolVersion: '2026-01-26',
-          appInfo: { name: 'sparkprogram-player', version: '14.0.0' },
+          appInfo: { name: 'sparkprogram-player', version: '15.0.0' },
           appCapabilities: {},
         },
       });

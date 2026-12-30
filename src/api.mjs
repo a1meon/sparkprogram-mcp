@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import { basename } from 'node:path';
 import { check, compact, hash, plan, publicPlan, validateFiles, unique, Tickets, sleep } from './domain.mjs';
 import { id, transientRead } from './http.mjs';
@@ -21,14 +21,15 @@ import {
   getAsset,
 } from './api-history.mjs';
 import { models, selectVideo, modelChoices, validateMedia, videoRequest } from './api-models.mjs';
-import { kinds, upload, saveMedia } from './api-media.mjs';
+import { kinds, missing, saveMedia, thumbnails, upload } from './api-media.mjs';
 import { previewTask, taskPlayback, shotPlan, noPlayback } from './playback.mjs';
 import { ParagraphStore, lookupParagraph } from './paragraphs.mjs';
 import { confirmQuestion, directorInput, showQuestion } from './parameters.mjs';
 import { TagMemory, requireTag, scriptTag, askTag } from './tags.mjs';
 import { askSession, checkReplace, misplaced, placeSession, readChoice, segmentKey, sessionQuestion } from './sessions.mjs';
 import { watch } from './watch.mjs';
-import { allSegments, linkTake, cutAction, saveBoard, saveSegmentName, pickSummary, storyboardOf } from './cuts.mjs';
+import { Retakes } from './retake.mjs';
+import { allSegments, linkTake, cutAction, saveBoard, saveOrigin, saveSegmentName, pickSummary, storyboardOf } from './cuts.mjs';
 import { planBoard, reviewSummary } from './storyboard.mjs';
 import { failed, findSegments } from './segments.mjs';
 import { hasVideoInput, madeAt, tokensOf } from './spend.mjs';
@@ -52,6 +53,8 @@ function sameContent(agreed, a, build, settings) {
     '素材文件或参数在用户同意后有变化。请重新调用 spark_check 并再次确认，未上传或提交。',
   );
 }
+// A new version needs an ID of its own. The user never has to think of one.
+const newParagraph = () => 'SD-' + Array.from({ length: 6 }, () => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[randomInt(32)]).join('');
 const segmentLabel = ({ segmentName, paragraphId }) =>
   segmentName && paragraphId ? segmentName + '（' + paragraphId + '）' : (segmentName ?? paragraphId);
 // One state per MCP connection. Only scoped playback URLs can reach the renderer.
@@ -60,7 +63,7 @@ export class ApiRuntime {
     client,
     api,
     deliveries,
-    media = { upload, save: saveMedia },
+    media = { upload, save: saveMedia, missing, thumbnails },
     paragraphs = new ParagraphStore(),
     receipts = null,
     spend = null,
@@ -86,6 +89,9 @@ export class ApiRuntime {
     return [...this.drafts.values()].at(-1) ?? null;
   }
   // An unnamed draft cannot be told apart from a rewrite. Keep it in place.
+  get retakes() {
+    return new Retakes({ api: this.api, store: this.paragraphs, receipts: this.receipts, media: this.media });
+  }
   get held() {
     return this.drafts.has('');
   }
@@ -262,7 +268,7 @@ export class ApiRuntime {
   // until the user agrees, then prepare it only if it is still the same.
   async propose(a, { build, settings, sources, session, tag }) {
     const key = segmentKey(a);
-    const shots = a.storyboard && (await this.planShots(a));
+    const shots = a.storyboard ? await this.planShots(a) : a.lines && { lines: a.lines };
     for (const [checkId, item] of this.checks) {
       if (item.key !== key || Date.now() - item.at > checkFor) continue;
       check(
@@ -273,7 +279,7 @@ export class ApiRuntime {
     }
     const checkId = randomUUID();
     const sessionId = session && id(session.id);
-    const item = { key, args: a, board: shots?.board, at: Date.now(), sessionId, digest: contentOf(a, build, settings) };
+    const item = { key, args: a, board: shots?.board, at: Date.now(), sessionId, digest: contentOf(a, build, settings), retake: a.retake };
     remember(this.checks, checkId, item, 60);
     const { references, unused, prompt } = publicPlan(build);
     const waiting = [...this.checks.values()].filter((v) => v !== item && Date.now() - v.at < checkFor).length;
@@ -315,9 +321,11 @@ export class ApiRuntime {
     check(item && Date.now() - item.at < checkFor, '核对结果已失效或已使用。' + again);
     const extra = Object.keys(rest).filter((k) => rest[k] !== undefined && rest[k] !== false);
     check(!extra.length, '参数以用户同意的内容为准，不能在这一步改 ' + extra.join('、') + '。要改' + again);
-    const paths = (list) => hash(list.map((r) => r.path));
+    const paths = (list) => hash(list.map((r) => r.path ?? 'from:' + r.from));
     check(paths(references) === paths(item.args.references), 'references 与用户同意的素材不一致，请传相同的素材。');
     let args = item.args;
+    // The files of the earlier task may be gone, or the account may differ.
+    if (args.retake) args = { ...args, ...(await this.retakes.apply(args)).args };
     // Another segment of this batch may have created the same session meanwhile.
     const target = item.sessionId ?? this.made.get(hash([args.newSession, args.tag]))?.after(item.at);
     if (target) {
@@ -405,7 +413,8 @@ export class ApiRuntime {
     await validateFiles(build.files);
     const options = selectVideo(list, a, session.title);
     if (options.pending) return options.pending;
-    const { m, settings, sources } = options;
+    const { m, settings, sources: own } = options;
+    const sources = { ...own, ...a.inherited };
     validateMedia(
       m,
       settings,
@@ -432,7 +441,8 @@ export class ApiRuntime {
     const [options, place] = [selectVideo(list, a), await this.place(a, tags)];
     if (place.ask) return askSession(place.ask, options.pending);
     if (options.pending) return options.pending;
-    const { m, settings, sources } = options;
+    const { m, settings, sources: own } = options;
+    const sources = { ...own, ...a.inherited };
     validateMedia(
       m,
       settings,
@@ -474,7 +484,9 @@ export class ApiRuntime {
   // login. Storage keys belong to the account and space, never to a signed URL.
   async uploadFiles(files) {
     const known = files.map((f) => f.stamp && this.uploads.get(f.stamp));
-    const usable = known.map((k) => (k && Date.now() - k.at < 30 * 60000 ? k.ref : null));
+    const usable = known.map((k, i) =>
+      files[i].key ? { kind: kinds[files[i].kind], url: files[i].key } : k && Date.now() - k.at < 30 * 60000 ? k.ref : null,
+    );
     const missing = files.filter((_, i) => !usable[i]);
     const sent = missing.length ? await this.media.upload(this.api, missing) : [];
     let next = 0;
@@ -503,11 +515,11 @@ export class ApiRuntime {
       session: session.title,
       tag,
       settings,
-      uploaded: files.length > 0,
+      uploaded: build.files.some((f) => !f.key),
     };
     for (const old of taken) this.drop(old);
     const key = segmentKey(a);
-    const draft = { key, result, identity, request, sources, isVideo: true, supersedes: a.supersedes, board: agreed?.board };
+    const draft = { key, result, identity, request, sources, isVideo: true, supersedes: a.supersedes, board: agreed?.board, retake: agreed?.retake };
     this.drafts.set(key, draft);
     return this.issue(draft, 'generate:' + key, a.tag, !!agreed);
   }
@@ -575,6 +587,11 @@ export class ApiRuntime {
             draft.supersedes ?? draft.args?.supersedes,
           );
           if (draft.board) await saveBoard(this.paragraphs, api.session, taskId, draft.board);
+          const retake = draft.retake ?? draft.args?.retake;
+          if (retake) {
+            await saveOrigin(this.paragraphs, api.session, taskId, retake);
+            result.retakeOf = retake;
+          }
         } catch {
           result.warning = '段落已关联，跨版本索引更新失败。请保留任务 ID，勿重复生成。';
         }
@@ -941,6 +958,17 @@ export class ApiRuntime {
     if (['spark_check', 'spark_prepare', 'spark_canvas_prepare'].includes(tool)) {
       const dry = tool === 'spark_check';
       a = readChoice(directorInput(a));
+      let made;
+      if (a.retake) {
+        a = { ...a, paragraphId: a.paragraphId ?? newParagraph() };
+        made = await this.retakes.apply(a, { canvas: tool === 'spark_canvas_prepare' });
+        if (made.conversationId) {
+          check(!this.held || this.current === made.conversationId, '存在尚未提交的草稿，未切换会话。');
+          this.current = made.conversationId;
+          this.currentTitle = undefined;
+        }
+        a = { ...made.args, lines: made.lines, inherited: made.sources };
+      }
       const { tag, source } = await this.resolveTag(tool, a);
       requireTag(tag);
       a = { ...a, tag };
@@ -949,7 +977,8 @@ export class ApiRuntime {
         return result.ticket ? { ...result, tagSource: 'script' } : result;
       }
     }
-    if (tool.startsWith('spark_cut_')) return cutAction(api, this.paragraphs, tool, a, { receipts: this.receipts });
+    if (tool.startsWith('spark_cut_')) return cutAction(api, this.paragraphs, tool, a, { receipts: this.receipts, shot: (v) => this.retakes.show(v) });
+    if (tool === 'spark_shot') return this.retakes.describe(a);
     if (tool === 'spark_watch') return watch(api, this.paragraphs, this.receipts, a);
     if (tool === 'spark_segments')
       return findSegments(await allSegments(this.paragraphs, api.session, this.receipts), a);

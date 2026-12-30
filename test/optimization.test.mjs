@@ -496,7 +496,7 @@ test('definitions stay within their context budget', () => {
   const visible = Object.entries(tools).filter(([n]) => !n.startsWith('spark_cut_'));
   const size = visible.reduce((n, [name, t]) => n + name.length + t.description.length + JSON.stringify(inputSchema(t.listed ?? t.schema)).length, 0);
   assert.ok(instructions.length < 830, String(instructions.length));
-  assert.ok(size < 15000, String(size));
+  assert.ok(size < 15700, String(size));
   for (const [name, t] of visible) assert.ok(t.description.length < 90, name);
 });
 

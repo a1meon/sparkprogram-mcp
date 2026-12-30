@@ -39,7 +39,7 @@ test('SDK client initializes over stdio and discovers declared tools', async (t)
   }
   assert.deepEqual(list.tools.find((t) => t.name === 'spark_replay')._meta.ui, app);
   assert.deepEqual(list.tools.find((t) => t.name === 'spark_paragraph')._meta.ui, app);
-  assert.equal(app.resourceUri, 'ui://sparkprogram/player-v14.html');
+  assert.equal(app.resourceUri, 'ui://sparkprogram/player-v15.html');
   for (const name of ['spark_download', 'spark_canvas_download', 'spark_asset_download']) {
     const item = list.tools.find((t) => t.name === name);
     assert.ok(item.inputSchema.required.includes('confirmDownload'));

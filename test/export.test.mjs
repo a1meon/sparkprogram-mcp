@@ -4,7 +4,9 @@ import { join } from 'node:path';
 import { mkdtemp, rm, readdir, readFile, writeFile, realpath } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import { exportOriginals, chooseDirectory } from '../src/export.mjs';
-import { selectedClips, exportMarks } from '../src/shot-controls.mjs';
+import { chooseFile, chooseTarget } from '../src/dialogs.mjs';
+import { arrangeFilm, filmMarks } from '../src/film-order.mjs';
+import { selectedClips } from '../src/shot-controls.mjs';
 import { mediaOrigin } from '../src/playback.mjs';
 
 const base = {
@@ -39,16 +41,16 @@ async function folder(t) {
 }
 test('sequence deduplication does not remove any marked shot from the index', () => {
   assert.deepEqual(selectedClips(marks), [marks[1], base]);
-  assert.deepEqual(exportMarks(marks, 'keep'), marks.slice(0, 3));
-  assert.deepEqual(exportMarks(marks, 'usable'), marks.slice(0, 4));
-  assert.deepEqual(exportMarks(marks, 'all'), marks);
+  assert.deepEqual(filmMarks(arrangeFilm(undefined, marks), marks, 'keep'), [marks[1], marks[2], marks[0]]);
+  assert.deepEqual(filmMarks(arrangeFilm(undefined, marks), marks, 'usable'), [marks[1], marks[2], marks[0], marks[3]]);
+  assert.deepEqual(filmMarks(arrangeFilm(undefined, marks), marks, 'all'), [marks[1], marks[2], marks[0], ...marks.slice(3)]);
 });
 test('one complete source per version, relative index entries for each mark, no credentials', async (t) => {
   const dir = await folder(t);
   const calls = [],
     reads = [];
   const run = () =>
-    exportOriginals(exportMarks(marks, 'usable'), {
+    exportOriginals(marks.slice(0, 4), {
       catalog,
       pick: async () => dir,
       source: async (v) => {
@@ -192,4 +194,34 @@ test('native pickers use static commands and cancellation does not fall back to 
       null,
     );
   }
+});
+test('the save and file dialogs pass the name as data and check the chosen file', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'spark-dialogs-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const name = '海边8-5-1_V8 "$(x)`\'.mp4';
+  const calls = [];
+  const system = (platform, answer) => ({
+    platform,
+    systemRoot: 'C:\\Windows',
+    execute: async (exe, args, opts) => (calls.push({ exe, args, opts }), { stdout: answer + '\n' }),
+  });
+  assert.equal(await chooseTarget(name, system('darwin', '/样片/a.mp4')), '/样片/a.mp4');
+  assert.equal(await chooseTarget(name, system('win32', 'D:\\样片\\a.mp4')), 'D:\\样片\\a.mp4');
+  const [mac, windows] = calls;
+  assert.equal(mac.args.at(-1), name);
+  assert.ok(!mac.args[1].includes('海边8'), 'never part of the script');
+  assert.equal(windows.opts.env.SPARK_FILE_NAME, name);
+  assert.ok(!windows.args.join(' ').includes('海边8'));
+  assert.match(windows.args.at(-1), /SaveFileDialog[\s\S]*OverwritePrompt = \$false/);
+  assert.equal(await chooseTarget(name, system('darwin', '')), null);
+
+  const picture = join(dir, '林夏.png');
+  await writeFile(picture, Buffer.from('89504e470d0a1a0a', 'hex'));
+  const picked = await chooseFile(system('win32', picture), [dir]);
+  assert.deepEqual([picked.file.kind, picked.file.name, picked.file.type], ['图片', '林夏.png', 'png']);
+  assert.match(calls.at(-1).args.at(-1), /OpenFileDialog/);
+  assert.equal(await chooseFile(system('darwin', ''), [dir]), null);
+  const text = join(dir, 'a.txt');
+  await writeFile(text, 'x');
+  await assert.rejects(chooseFile(system('darwin', text), [dir]));
 });

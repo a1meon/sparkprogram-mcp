@@ -1,55 +1,17 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-import { mkdir, open, realpath, rmdir, unlink } from 'node:fs/promises';
+import { copyFile, link as hardLink, mkdir, open, realpath, rmdir, unlink } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
-import { extname, join, win32 } from 'node:path';
+import { basename, dirname, extname, join } from 'node:path';
 import { playback } from './playback.mjs';
 import { check } from './domain.mjs';
 import { verifyMedia } from './api-media.mjs';
 import { isLocalPath } from './platform.mjs';
 import { clipLabel } from './shot-controls.mjs';
 import { segmentName, takeInput } from './cuts.mjs';
+import { chooseDirectory, chooseTarget } from './dialogs.mjs';
 
-// Only a native, user-confirmed selection can provide the parent directory.
-// Neither a path nor executable code is accepted from the card.
-const macPicker = [
-  'try',
-  'return POSIX path of (choose folder with prompt "选择保存 SparkAI 原片和选片索引的文件夹")',
-  'on error number -128',
-  'return ""',
-  'end try',
-].join('\n');
-const windowsPicker = [
-  "$ErrorActionPreference = 'Stop'",
-  '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)',
-  'Add-Type -AssemblyName System.Windows.Forms',
-  '$owner = [System.Windows.Forms.Form]::new()',
-  '$dialog = [System.Windows.Forms.FolderBrowserDialog]::new()',
-  'try {',
-  '$owner.TopMost = $true',
-  "$dialog.Description = '选择保存 SparkAI 原片和选片索引的文件夹'",
-  'if ($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {',
-  '[Console]::WriteLine($dialog.SelectedPath)',
-  '}',
-  '} finally { $dialog.Dispose(); $owner.Dispose() }',
-].join('\n');
-
-export async function chooseDirectory({
-  platform = process.platform,
-  execute = promisify(execFile),
-  systemRoot = process.env.SystemRoot,
-} = {}) {
-  const mac = platform === 'darwin';
-  check(mac || (platform === 'win32' && systemRoot), '请选择本机文件夹。');
-  const [command, args] = mac
-    ? ['/usr/bin/osascript', ['-e', macPicker]]
-    : [
-        win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-        ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-Command', windowsPicker],
-      ];
-  const { stdout } = await execute(command, args, { windowsHide: true, timeout: 300000, encoding: 'utf8' });
-  return stdout.replace(/\r?\n$/, '') || null;
-}
+export { chooseDirectory };
 
 const timecode = (seconds) => new Date(Math.round(seconds * 1000)).toISOString().slice(11, 23);
 const csvCell = (value) => {
@@ -80,7 +42,7 @@ function indexCsv(rows) {
       v.order,
       v.name,
       v.file,
-      decisions[v.decision],
+      v.replaced ? '已换下' : decisions[v.decision],
       v.shot === 'whole' ? '整片' : v.shot,
       v.startTime,
       v.endTime,
@@ -95,14 +57,85 @@ function indexCsv(rows) {
   ];
   return '\uFEFF' + matrix.map((row) => row.map(csvCell).join(',')).join('\r\n') + '\r\n';
 }
-function fileName(take, link, names) {
+function suffixOf(link) {
   const ext = extname(new URL(link).pathname).toLowerCase();
-  const suffix = /^\.(mp4|webm|mov|m4v)$/.test(ext) ? ext : '.mp4';
+  return /^\.(mp4|webm|mov|m4v)$/.test(ext) ? ext : '.mp4';
+}
+function fileName(take, link, names) {
+  const suffix = suffixOf(link);
   const stem = clipLabel({ ...take, shot: 'whole' }).replace(/[^\p{L}\p{N} ·_-]/gu, '_');
   let name = stem + suffix;
   for (let i = 2; names.has(name.toLowerCase()); i++) name = stem + '-' + i + suffix;
   names.add(name.toLowerCase());
   return name;
+}
+
+// Copy a film as it is. Never re-encode it, and never accept half of it.
+async function download(link, read, write) {
+  const res = await read(link, {
+    redirect: 'error',
+    credentials: 'omit',
+    signal: AbortSignal.timeout(180000),
+  });
+  check(res.status === 200 && res.body, '无法获取完整原片。');
+  const target = await write((h) => pipeline(res.body, h.createWriteStream()));
+  const { size } = await verifyMedia(target, 'video');
+  const length = res.headers.get('content-length');
+  if (length && !res.headers.has('content-encoding')) check(size === Number(length), '原片下载不完整。');
+  return size;
+}
+// Save one film where the user points. An existing file is never replaced.
+export async function saveOriginal(
+  take,
+  { source, pick = chooseTarget, read = fetch, progress = () => {} },
+) {
+  const stem = ((take.segmentName || take.paragraphId || 'SparkAI 视频') + (take.version ? '_V' + take.version : ''))
+    .replace(/[^\p{L}\p{N} ·_-]/gu, '_');
+  // The dialog and the check of the link run at the same time.
+  const ready = Promise.resolve(source()).then((value) => {
+    const link = playback(value)?._playback;
+    check(link, '视频链接不可用。');
+    return link;
+  });
+  ready.catch(() => {});
+  const chosen = await pick(stem + '.mp4');
+  if (!chosen) return null;
+  check(isLocalPath(chosen), '请选择本机位置。');
+  const link = await ready;
+  const dir = await realpath(dirname(chosen));
+  check(isLocalPath(dir), '请选择本机位置。');
+  const suffix = suffixOf(link);
+  const name = basename(chosen).replace(/\.(mp4|webm|mov|m4v)$/i, '') || stem;
+  progress('正在保存视频');
+  // Build it next to its place, so that an unfinished file is never seen as one.
+  const part = join(dir, '.' + randomUUID() + '.part');
+  try {
+    const bytes = await download(link, read, async (write) => {
+      const handle = await open(part, 'wx', 0o600);
+      try {
+        await write(handle);
+      } finally {
+        await handle.close();
+      }
+      return part;
+    });
+    for (let n = 1; n < 1000; n++) {
+      const file = join(dir, name + (n > 1 ? ' (' + n + ')' : '') + suffix);
+      try {
+        await hardLink(part, file).catch((e) => {
+          if (e.code === 'EEXIST') throw e;
+          // Some external drives have no links.
+          return copyFile(part, file, constants.COPYFILE_EXCL);
+        });
+        return { file, bytes };
+      } catch (e) {
+        if (e.code !== 'EEXIST') throw e;
+      }
+    }
+    throw new Error('同名文件太多。');
+  } finally {
+    await unlink(part).catch(() => {});
+  }
 }
 
 // The version menu and the export share one segment name across all revisions.
@@ -155,7 +188,7 @@ export async function exportOriginals(
   let bytes = 0;
   try {
     for (const mark of marks) {
-      const { taskId, shot, decision, start, end, note } = mark;
+      const { taskId, shot, decision, start, end, note, replaced } = mark;
       if (!files.has(taskId)) {
         const known = catalog.find((t) => t.taskId === taskId);
         const take = {
@@ -168,19 +201,8 @@ export async function exportOriginals(
         progress('正在保存原片 ' + (files.size + 1) + ' / ' + total);
         const link = playback(await source(take))?._playback;
         check(link, '视频链接不可用。');
-        const res = await read(link, {
-          redirect: 'error',
-          credentials: 'omit',
-          signal: AbortSignal.timeout(180000),
-        });
-        check(res.status === 200 && res.body, '无法获取完整原片。');
         const file = fileName(take, link, names);
-        const target = await create(file, (h) => pipeline(res.body, h.createWriteStream()));
-        const { size } = await verifyMedia(target, 'video');
-        const length = res.headers.get('content-length');
-        if (length && !res.headers.has('content-encoding'))
-          check(size === Number(length), '原片下载不完整。');
-        bytes += size;
+        bytes += await download(link, read, (write) => create(file, write));
         files.set(taskId, { ...take, file });
       }
       const take = files.get(taskId);
@@ -191,6 +213,7 @@ export async function exportOriginals(
         name: clipLabel({ ...take, shot, numbers }),
         shot: numbers?.[shot - 1] ?? shot,
         decision,
+        ...(replaced ? { replaced } : {}),
         startSeconds: start,
         endSeconds: end,
         startTime: timecode(start),

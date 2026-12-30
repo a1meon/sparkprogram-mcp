@@ -67,6 +67,24 @@ export function shotCount(prompt) {
   return count > 0 && count <= 120 ? count : undefined;
 }
 
+// The text of each shot, and everything that applies to all of them: what comes
+// before the first shot, and separate paragraphs after the last one.
+export function promptShots(prompt) {
+  if (typeof prompt !== 'string') return;
+  const head = [],
+    shots = [];
+  for (const line of prompt.split(/\r?\n/)) {
+    if (heading.test(strip(line).replace(range, ''))) shots.push([line]);
+    else (shots.at(-1) ?? head).push(line);
+  }
+  if (!shots.length || shots.length > 120) return;
+  const last = shots.at(-1);
+  const gap = last.findIndex((line, i) => i && !line.trim());
+  const tail = gap > 0 ? last.splice(gap) : [];
+  const text = (lines) => lines.join('\n').trim();
+  return { global: [text(head), text(tail)].filter(Boolean).join('\n\n'), shots: shots.map(text) };
+}
+
 // Accept a complete contiguous shot schedule, never an isolated cue or a
 // duration divided by the number of prompt headings.
 export function shotTimeline(prompt) {

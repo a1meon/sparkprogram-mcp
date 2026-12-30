@@ -161,7 +161,10 @@ export async function openSite() {
       return ok();
     }
     const bytes = site.objects.get(key);
+    if (method === 'HEAD') return res.writeHead(bytes ? 200 : 404, { 'x-oss-request-id': 'test' }).end();
     if (method !== 'GET' || !bytes) throw new Error(method + ' storage ' + key);
+    // A small picture is made by the storage. It is not a download.
+    if (url.searchParams.has('x-oss-process')) return ok(bytes, { 'content-length': bytes.length, 'content-type': 'image/png' });
     site.downloads.push(key);
     ok(bytes, { 'content-length': bytes.length, 'content-type': 'video/mp4' });
   };
@@ -169,6 +172,9 @@ export async function openSite() {
   const native = ({ exe, args }) => {
     const text = args.join(' ');
     if (/choose folder|FolderBrowserDialog/.test(text)) return site.folder + '\n';
+    // Where the user saves one film, and which file they pick. Empty is Cancel.
+    if (/choose file name|SaveFileDialog/.test(text)) return (site.target ?? '') + '\n';
+    if (/choose file |OpenFileDialog/.test(text)) return (site.picked ?? '') + '\n';
     if (/CFBundleIdentifier/.test(text)) return 'com.openai.codex\n';
     if (/CFBundleShortVersionString|Get-AppxPackage/.test(text)) return site.client.installed + '\n';
     if (/ms-windows-store:/.test(text)) return site.windows.push({ kind: 'store' }), '';

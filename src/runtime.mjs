@@ -21,7 +21,7 @@ export class Runtime {
     const execute = () => (disconnected?.() ? undefined : this.#execute(client, tool, input));
     // Fullscreen and film reads look up one task and then wait for the film.
     // They must neither wait for, nor hold up, other requests from the client.
-    if (['spark_delivery', 'spark_health', 'spark_cut_fullscreen', 'spark_watch'].includes(tool))
+    if (['spark_delivery', 'spark_health', 'spark_cut_fullscreen', 'spark_cut_shot', 'spark_watch'].includes(tool))
       return execute();
     // Protect draft and session changes within one connection. Reserve the
     // shared queue for submissions and versioned canvas mutations.
@@ -30,6 +30,7 @@ export class Runtime {
       const exclusive =
         tool === 'spark_submit' ||
         tool === 'spark_cut_edit' ||
+        tool === 'spark_cut_film' ||
         tool === 'spark_cut_opinions' ||
         tool === 'spark_cut_name' ||
         tool === 'spark_cut_timeline' ||
@@ -138,6 +139,7 @@ export class Runtime {
       tool === 'spark_paragraph' ||
       tool === 'spark_segments' ||
       tool === 'spark_watch' ||
+      tool === 'spark_shot' ||
       tool === 'spark_resume' ||
       tool === 'spark_spend' ||
       tool.startsWith('spark_cut_') ||

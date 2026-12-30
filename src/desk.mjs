@@ -1,5 +1,7 @@
 import { mountOpinions } from './opinions.mjs';
-import { clipLabel, exportMarks, selectedClips } from './shot-controls.mjs';
+import { arrangeFilm, aroundShot, filmMarks } from './film-order.mjs';
+import { mountRetake } from './retake-panel.mjs';
+import { clipLabel } from './shot-controls.mjs';
 
 // Embedded in the player. User-provided notes and site labels are always text.
 export function mountDesk(video, root, shots, request, replaceVideo, sendOpinions, ahead) {
@@ -26,6 +28,14 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     all: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
     keep: 'M4 12l5 5L20 6',
     maybe: 'M6 4h12v17l-6-4-6 4z',
+    // One frame of film with a pencil on it: change this shot only.
+    remake: 'M20 9V6.5A1.5 1.5 0 0 0 18.500 5h-14A1.500 1.500 0 0 0 3 6.500v10A1.500 1.500 0 0 0 4.500 18H9M6.500 5v13M12 19.500l.7-3L19 10.200l2.300 2.300-6.300 6.300z',
+    undo: 'M8.500 5 4 9.500 8.500 14M4.500 9.500H14a5.500 5.500 0 0 1 0 11h-3',
+    versus: 'M12 3v18M3.500 7H9v10H3.500zM15 7h5.500v10H15z',
+    around: 'M9 6h6v12H9zM5.500 8.500v7M18.500 8.500v7M2.500 10.500v3M21.500 10.500v3',
+    image: 'M4 5h16v14H4zM4 16l5-5 4 4 2.500-2.500L20 17M15.500 9h.01',
+    film: 'M4 5h16v14H4zM8 5v14M16 5v14',
+    sound: 'M9 18V6l10-2v12M9 18a2.500 2.500 0 1 1-5 0 2.500 2.500 0 0 1 5 0Zm10-2a2.500 2.500 0 1 1-5 0 2.500 2.500 0 0 1 5 0Z',
     drop: 'M6 6l12 12m0-12L6 18',
     download: 'M12 3v12m-4.5-4.5L12 15l4.5-4.5M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3',
     folder: 'M3 7V5a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Zm0 3h18',
@@ -75,6 +85,11 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     recent = [],
     others = [],
     board,
+    filmState,
+    gone = [],
+    saving,
+    saved,
+    dragging,
     timelineKey,
     items = [],
     revision,
@@ -98,6 +113,8 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
   // are positions in that storyboard, also in a take that leaves shots out.
   const takeOf = (taskId) => takes.find((t) => t.taskId === taskId);
   const numberOf = (shot, taskId = meta.id) => takeOf(taskId)?.numbers?.[shot - 1] ?? shot;
+  // The whole of a take that was made for one shot is that shot.
+  const alone = (v) => v.shot === 'whole' && !!takeOf(v.taskId)?.origin;
   const slotsOf = (v) => {
     const slots = takeOf(v.taskId)?.slots;
     return !slots ? [] : v.shot === 'whole' ? slots : [slots[v.shot - 1]];
@@ -115,7 +132,7 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
       v.segmentName ||
       (v.taskId === meta.id ? '当前版本' : '未命名片段');
     const segmentName = known?.segmentName ?? v.segmentName;
-    const clip = v.shot ? clipLabel({ ...v, segmentName, paragraphId, version, numbers: takeOf(v.taskId)?.numbers }) : '';
+    const clip = v.shot ? clipLabel({ ...v, shot: alone(v) ? 1 : v.shot, segmentName, paragraphId, version, numbers: takeOf(v.taskId)?.numbers }) : '';
     return {
       version,
       paragraphId,
@@ -152,49 +169,21 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     (meta.shotCount > 1 || get('numbers').children.length > 1) &&
     Math.abs(v.end - video.duration) < 0.1;
   const correctsRange = (v, r) => spansWhole(v) && r?.shot === 1 && r.end < v.end - 0.04;
-  const kept = () => selectedClips(items);
-  // The finished film: every shot once, from the newest version that was kept.
-  // A single kept shot takes its place inside a kept whole film.
-  function film() {
-    const clips = kept();
-    if (!board) return clips;
-    const version = (v) => takeOf(v.taskId)?.version ?? 0;
-    const best = new Map();
-    for (const v of clips) {
-      const [slot] = v.shot === 'whole' ? [] : slotsOf(v);
-      if (slot && !(version(best.get(slot) ?? {}) > version(v))) best.set(slot, v);
-    }
-    const wholes = clips.filter((v) => v.shot === 'whole');
-    const used = new Set();
-    const result = [];
-    const add = (v) => !used.has(v) && used.add(v) && result.push(v);
-    for (const v of clips) {
-      const slots = slotsOf(v);
-      if (!slots.length || !slots[0]) add(v);
-      else if (v.shot !== 'whole') {
-        if (board.includes(slots[0]) && best.get(slots[0]) === v) add(v);
-      } else if (!slots.some((s) => board.includes(s))) continue;
-      else if (wholes.some((w) => version(w) > version(v) && slots.every((s) => slotsOf(w).includes(s)))) continue;
-      else {
-        const { ends } = takeOf(v.taskId);
-        if (!ends || !slots.some((s) => best.has(s) || !board.includes(s))) add(v);
-        else
-          slots.forEach((slot, i) => {
-            if (best.has(slot)) add(best.get(slot));
-            else if (board.includes(slot))
-              result.push({ ...v, shot: i + 1, start: i ? ends[i - 1] : 0, end: ends[i], part: v });
-          });
-      }
-    }
-    return result.length ? result : clips;
-  }
+  // The finished film has its own saved order. What the newest version contains
+  // does not change it. The server and the card use the same function.
+  const arranged = (act, list = items, from = filmState) => arrangeFilm(from, list, takes, act);
+  const orderOf = ({ cells, out }) => ({ cells, out });
+  const film = () => arranged().clips;
   // Kept shots by storyboard position, for a revision that skips them.
-  const brief = () => ({
+  const brief = () => {
+    const now = arranged();
+    const inFilm = (slot) => now.clips.find((c) => now.slotsOf(c).includes(slot));
+    return {
     ...identity(current()),
     numberOf,
     slots: takeOf(meta.id)?.slots,
     // The last revision left kept shots out, so later ones do so by default.
-    partial: (takes.findLast((t) => t.slots)?.slots.length ?? 0) < (board?.length ?? 0),
+    partial: (takes.findLast((t) => t.slots && !t.origin)?.slots.length ?? 0) < (board?.length ?? 0),
     choices: (board ?? []).map((slot, i) => {
       const last = takes.findLast((t) => t.slots?.includes(slot));
       const source = last && { version: last.version, shot: last.slots.indexOf(slot) + 1 };
@@ -204,17 +193,21 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
         if (v.decision !== 'keep' || at < 0 || (v.shot !== 'whole' && v.shot !== at + 1)) continue;
         versions.set(takeOf(v.taskId).version, { version: takeOf(v.taskId).version, shot: at + 1 });
       }
-      return { n: i + 1, slot, source, kept: [...versions.values()].sort((a, b) => b.version - a.version) };
+      // What the film really uses comes first, then the newest version.
+      const used = takeOf(inFilm(slot)?.taskId)?.version;
+      const first = (v) => (v.version === used ? Infinity : v.version);
+      return { n: i + 1, slot, source, kept: [...versions.values()].sort((a, b) => (first(b) > first(a) ? 1 : -1)) };
     }),
-  });
+    };
+  };
   const selection = () =>
     shots.range() ??
     (Number.isFinite(video.duration) && video.duration > 0
       ? { shot: 'whole', start: 0, end: video.duration }
       : null);
-  const clipName = (shot, taskId) => (shot === 'whole' ? '整片' : '镜头 ' + pad(numberOf(shot, taskId)));
+  const clipName = (shot, taskId) => (alone({ shot, taskId: taskId ?? meta.id }) ? '镜头 ' + pad(numberOf(1, taskId)) : shot === 'whole' ? '整片' : '镜头 ' + pad(numberOf(shot, taskId)));
   const countLabel = (clips) => {
-    const whole = clips.filter((c) => c.shot === 'whole').length;
+    const whole = clips.filter((c) => c.shot === 'whole' && !alone(c)).length;
     const singles = clips.length - whole;
     return [whole && whole + ' 条整片', singles && singles + ' 镜'].filter(Boolean).join(' + ') || '0 镜';
   };
@@ -561,8 +554,9 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
           ? correctsRange(chosen, range)
             ? '更新为当前镜头范围'
             : '取消标记'
-          : text + clipName(range.shot);
+          : text + clipName(range.shot) + (key === 'keep' ? replaces(range) : '');
     }
+    remakeTools();
     opinions.select(range?.shot ?? 'whole');
     get('ideas').inert = loading;
     get('ratings').inert = loading;
@@ -583,6 +577,55 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
       target.click();
     }
   }
+  // A take with one shot is that shot, also while it plays as a whole.
+  const oneShot = () => {
+    const r = selection();
+    if (!r) return;
+    const single = takeOf(meta.id)?.origin || (takeOf(meta.id)?.slots?.length ?? meta.shotCount) === 1;
+    return r.shot === 'whole' ? (single ? { ...r, shot: 1 } : undefined) : r;
+  };
+  const around = (v) => aroundShot(arranged(), board, v);
+  // Keeping a shot that was made again puts it in the place of the old one.
+  function replaces(r) {
+    if (!takeOf(meta.id)?.origin) return '';
+    const { position, now } = around({ taskId: meta.id, shot: r.shot === 'whole' ? 1 : r.shot });
+    return now && now.taskId !== meta.id ? '，替换成片 ' + pad(position) + ' 的 V' + identity(now).version : '';
+  }
+  // The version it was made from, or the newest one that was made from it.
+  function counterpart() {
+    const r = oneShot();
+    const own = takeOf(meta.id);
+    if (!r || !own) return;
+    if (own.origin) return { ...own.origin, version: takeOf(own.origin.taskId)?.version };
+    const made = takes.findLast((t) => t.origin?.taskId === meta.id && t.origin.shot === r.shot);
+    return made && { taskId: made.taskId, shot: 1, version: made.version };
+  }
+  function remakeTools() {
+    const r = oneShot();
+    const b = get('remake');
+    b.hidden = !canEdit;
+    b.disabled = !r || loading;
+    b.title = r ? '修改并单独生成' : '修改并单独生成，请先选一个镜头';
+    b.setAttribute('aria-label', '修改并单独生成');
+    b.setAttribute('aria-expanded', String(!get('retake').hidden));
+    const other = canEdit ? counterpart() : undefined;
+    get('versus').hidden = get('context').hidden = !other?.version;
+    if (!other?.version) return;
+    icon(get('versus'), 'versus', '对比 V' + other.version + ' 的这一镜');
+    get('versus').append(create('span', 'V' + other.version, 'label'));
+    icon(get('context'), 'around', '连着成片里的前后镜头看');
+  }
+  // Play the shot between the ones it will really stand between.
+  function playAround(clip) {
+    const { before, after } = around(clip);
+    const { taskId, source = 'session', paragraphId } = takeOf(clip.taskId) ?? current();
+    const own = { taskId, source, paragraphId, shot: clip.shot, start: clip.start, end: clip.end, note: '' };
+    halt();
+    queue = [before, own, after].filter(Boolean).map(({ part, cell, ...v }) => v);
+    queue.back = own;
+    next();
+  }
+  const slotOf = (v) => arranged().slotsOf(v)[0];
   // The field takes the place of the title, so the menu keeps its size.
   function naming(on) {
     for (const id of ['menuTitle', 'editName']) get(id).hidden = on || (id === 'editName' && !canEdit);
@@ -595,16 +638,18 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     if (focus) get('version').focus({ preventScroll: true });
   }
   let exported;
-  function showTray(open, ideas = false) {
+  function showTray(open, ideas = false, again = false) {
     closeVersions(false);
     closeSegments(false);
     if (!ideas) opinions.close();
-    if (open) root.dataset.panel = ideas ? 'ideas' : 'tray';
+    if (open) root.dataset.panel = again ? 'retake' : ideas ? 'ideas' : 'tray';
     else delete root.dataset.panel;
     get('tray').hidden = !open;
     get('ideas').hidden = !ideas;
+    get('retake').hidden = !again;
+    get('remake').setAttribute('aria-expanded', String(again));
     get('suggest').setAttribute('aria-expanded', String(ideas));
-    get('library').setAttribute('aria-expanded', String(open && !ideas));
+    get('library').setAttribute('aria-expanded', String(open && !ideas && !again));
     if (ideas) opinions.draw();
     get('alert').hidden = true;
     editing = undefined;
@@ -639,68 +684,116 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
   };
   function missing(clips) {
     if (!board) return '';
-    const found = new Set(clips.flatMap(slotsOf));
+    const found = new Set(clips.flatMap(arranged().slotsOf));
     const list = board.flatMap((slot, i) => (found.has(slot) ? [] : [pad(i + 1)]));
     return list.length ? '  ·  还缺 ' + list.join('、') : '';
   }
-  const leftOut = (v) => {
-    if (!kept().includes(v)) return '已包含在整片中';
-    return slotsOf(v).some((s) => board?.includes(s)) ? '已改用更新的版本' : '新分镜里没有这一镜';
-  };
+  // A kept clip that is not in the film, and why.
+  const leftOut = (v, now) => (now.aside.some((o) => o.taskId === v.taskId && o.shot === v.shot) ? '已换下' : '已包含在整片中');
   const rowNodes = new Map();
+  const actions = {
+    keep: '采用',
+    maybe: '备选',
+    only: '只用这版',
+    add: '放回成片',
+    omit: '移出成片',
+    join: '合回整片',
+    clear: '移除',
+    close: '关闭',
+  };
   function draw() {
-    const blocked = !canEdit || !!job || writing || loading || !revision;
-    for (const id of ['render', 'exportQuick']) {
-      const b = get(id);
-      b.disabled = blocked;
-      b.setAttribute('aria-busy', String(!!job));
-      b.title = job ? '正在导出…' : !canEdit ? '当前客户端不支持导出' : '导出完整原片和选片索引';
-    }
-    if (get('tray').hidden || !get('ideas').hidden) return;
+    if (dragging) return;
+    const blocked = !canEdit || !!job || !!saving || writing || loading || !revision;
+    get('render').disabled = blocked;
+    get('render').setAttribute('aria-busy', String(!!job));
+    get('render').title = job ? '正在导出…' : !canEdit ? '当前客户端不支持导出' : '导出完整原片和选片索引';
+    const save1 = get('saveFilm');
+    const there = saved?.taskId === meta.id;
+    icon(save1, there ? 'folder' : 'download', saving || (there ? '已保存 ' + saved.file + '，打开所在文件夹' : '仅保存当前视频'));
+    if (!canEdit) save1.title = '当前客户端不支持保存';
+    save1.disabled = !canEdit || !!job || !!saving || loading;
+    save1.setAttribute('aria-busy', String(!!saving));
+    if (there) save1.dataset.saved = 'true';
+    else delete save1.dataset.saved;
+    if (get('tray').hidden || !get('ideas').hidden || !get('retake').hidden) return;
     const query = get('search').value?.trim().toLowerCase();
-    const sequence = film();
-    const lineup = kept().filter((v) => sequence.some((c) => c === v || c.part === v));
+    const now = arranged();
+    const sequence = now.clips;
     if (tab === 'drop' && !items.some((v) => v.decision === 'drop')) tab = lastTab = 'keep';
     const results = items.filter((v) => matches(v, query));
-    const listed = results.filter((v) => tab === 'all' || v.decision === tab);
+    const count = (key) => (key === 'all' ? results.length : results.filter((v) => v.decision === key).length);
     for (const [key, id] of Object.entries(tabs)) {
       const button = get(id);
-      const count = key === 'all' ? results.length : results.filter((v) => v.decision === key).length;
-      button.children[1].textContent = String(count);
-      button.setAttribute('aria-label', button.title + '，' + count + ' 条');
+      button.children[1].textContent = String(count(key));
+      button.setAttribute('aria-label', button.title + '，' + count(key) + ' 条');
       button.setAttribute('aria-pressed', String(key === tab));
       if (key === 'drop') button.hidden = !items.some((v) => v.decision === 'drop');
     }
+    // 采用 lists the film itself, then kept clips that are not in it.
+    const own = (c) => c.part ?? items.find((v) => v.taskId === c.taskId && v.shot === c.shot);
+    const used = new Set(sequence.map(own));
+    const parts = now.aside.filter((o) => o.part).map((o) => ({ ...items.find((v) => v.taskId === o.taskId && v.shot === 'whole'), ...o, aside: o }));
+    const listed =
+      tab === 'keep'
+        ? [
+            ...sequence.filter((c) => results.includes(own(c))).map((c) => ({ ...c, item: own(c) })),
+            ...parts.map((v) => ({ ...v, item: items.find((m) => m.taskId === v.taskId && m.shot === 'whole') })),
+            ...results
+              .filter((v) => v.decision === 'keep' && !used.has(v))
+              .map((v) => ({ ...v, item: v, aside: now.aside.find((o) => !o.part && o.taskId === v.taskId && o.shot === v.shot) })),
+          ]
+        : results.filter((v) => tab === 'all' || v.decision === tab).map((v) => ({ ...v, item: v }));
     const rows = get('rows');
     const children = listed.map((v) => {
-      const i = lineup.indexOf(v);
+      const { item, aside } = v;
+      const i = now.cells.findIndex((c) => c.id === v.cell && !aside);
       const covered = tab === 'keep' && i < 0;
-      const key = v.taskId + ':' + v.shot;
+      const key = i >= 0 ? 'cell:' + v.cell : v.taskId + ':' + v.shot + (v.part ? ':part' : '');
       const row = rowNodes.get(key) ?? create('div', null, 'take line');
       rowNodes.set(key, row);
       row.dataset.mark = v.decision;
+      if (i >= 0) row.dataset.cell = String(v.cell);
+      if (covered) row.dataset.aside = 'true';
+      else delete row.dataset.aside;
       const link = row.children[1] ?? create('button', null, 'clip');
       link.disabled = writing || (!canEdit && v.taskId !== meta.id);
       link.setAttribute('aria-disabled', String(loading || link.disabled));
       link.setAttribute('aria-pressed', String(v.taskId === meta.id && v.shot === selection()?.shot));
       const info = identity(v);
       const title = info.clip + '  ·  ' + info.title + '  ·  ' + clipName(v.shot, v.taskId);
-      const span = stamp(v.start) + ' – ' + stamp(v.end);
-      const warning = spansWhole(v) ? '范围覆盖整片 · ' : covered ? leftOut(v) + ' · ' : '';
+      const span = stamp(v.start ?? 0) + ' – ' + stamp(v.end ?? 0);
+      const slots = now.slotsOf(v);
+      // Two versions of what may be one shot. Only the user can tell.
+      const twin =
+        i >= 0 && slots.length === 1 && sequence.some((c) => c.cell !== v.cell && now.slotsOf(c).length === 1 && now.slotsOf(c)[0] === slots[0]);
+      const warning = spansWhole(v)
+        ? '范围覆盖整片'
+        : covered
+          ? leftOut(v, now)
+          : twin
+            ? '可能与另一版是同一镜'
+            : i >= 0 && slots.every((s) => gone.includes(s))
+              ? '分镜里已删除'
+              : '';
       if (!link.children.length) link.append(create('span'), create('span', null, 'muted'));
       link.children[0].textContent = info.clip;
       link.setAttribute('aria-label', title + '，' + decisions[v.decision]);
-      link.children[1].textContent = [info.title, warning.trim().replace(/·$/u, ''), v.note]
-        .filter(Boolean)
-        .join(' · ');
-      link.title = title + '   ' + warning + span + '   ' + v.note;
+      link.children[1].textContent = [info.title, warning, v.note].filter(Boolean).join(' · ');
+      link.title = title + '   ' + (warning ? warning + ' · ' : '') + span + '   ' + v.note;
       link.onclick = () => {
         if (loading) return;
         halt();
-        switchTo(v);
+        const { item: _, aside: __, part, cell, ...clip } = v;
+        switchTo(clip);
       };
       if (!row.children.length) row.append(create('b'), link, create('button', null, 'rating'));
-      row.children[0].textContent = tab === 'keep' && !covered ? pad(i + 1) : '';
+      const grip = row.children[0];
+      grip.textContent = i >= 0 ? pad(i + 1) : '';
+      const movable = i >= 0 && !query && sequence.length > 1;
+      grip.title = movable ? '拖动调整成片顺序' : '';
+      if (movable) grip.dataset.grip = 'true';
+      else delete grip.dataset.grip;
+      grip.onpointerdown = (e) => movable && !writing && !loading && drag(e, row);
       const status = row.children[2];
       if (status.dataset.choice !== v.decision) {
         icon(status, v.decision, decisions[v.decision]);
@@ -717,42 +810,80 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
       for (const step of [-1, 1]) {
         let b = row.children[step < 0 ? 3 : 4];
         if (!b) {
-          b = create('button');
+          b = create('button', null, 'step');
           icon(b, step < 0 ? 'up' : 'down', step < 0 ? '上移' : '下移');
           row.append(b);
         }
-        b.hidden = tab !== 'keep' || !!query || covered;
-        const other = lineup[i + step];
-        b.disabled = !other || writing;
+        b.hidden = i < 0 || !!query;
+        b.disabled = !now.cells[i + step] || writing;
         b.inert = loading;
-        b.onclick = () => save(items.map((m) => (m === v ? other : m === other ? v : m)));
+        b.onclick = () => {
+          const ids = now.cells.map((c) => c.id);
+          [ids[i], ids[i + step]] = [ids[i + step], ids[i]];
+          arrange({ do: 'order', cells: ids });
+        };
       }
       let choices = row.children[5];
+      if (!choices) {
+        choices = create('div', null, 'choices');
+        row.append(choices, create('button', null, 'own'), create('button', null, 'own'));
+      }
       if (editing === key) {
-        if (!choices) {
-          choices = create('div', null, 'choices');
-          row.append(choices);
-          for (const [decision, name] of Object.entries({ keep: decisions.keep, maybe: decisions.maybe, clear: '移除', close: '关闭' })) {
+        if (!choices.children.length)
+          for (const [decision, name] of Object.entries(actions)) {
             const option = create('button', name);
             option.dataset.choice = decision;
             choices.append(option);
           }
-        }
+        const shown = {
+          keep: !v.part,
+          maybe: !v.part,
+          only: twin,
+          add: !!aside,
+          omit: i >= 0 && !!v.part,
+          join: i >= 0 && !!v.part,
+          clear: !v.part,
+          close: true,
+        };
         for (const option of choices.children) {
           const decision = option.dataset.choice;
+          option.hidden = !shown[decision];
           option.setAttribute('aria-pressed', String(decision === v.decision));
           option.onclick = () => {
             editing = undefined;
             if (decision === 'close' || decision === v.decision) return draw();
+            if (decision === 'add') return arrange({ do: 'add', taskId: aside.taskId, shot: aside.shot });
+            // Nothing of the film would be left, so its mark goes as well.
+            const last = v.part && now.cells.filter((c) => c.part && c.taskId === v.taskId).length === 1;
+            if (decision === 'omit' && last) return save(items.filter((m) => m !== item));
+            if (['only', 'omit', 'join'].includes(decision)) return arrange({ do: decision, cell: v.cell });
             save(
               decision === 'clear'
-                ? items.filter((m) => m !== v)
-                : items.map((m) => (m === v ? { ...v, decision } : m)),
+                ? items.filter((m) => m !== item)
+                : items.map((m) => (m === item ? { ...item, decision } : m)),
             );
           };
         }
       }
-      if (choices) choices.hidden = editing !== key;
+      choices.hidden = editing !== key;
+      // One shot can be made again on its own. A whole film can be split at its
+      // known cuts, and a clip that was replaced can come back.
+      const [again, extra] = row.children.slice?.(6) ?? Array.from(row.children).slice(6);
+      again.hidden = v.shot === 'whole' && !takeOf(v.taskId)?.origin;
+      if (!again.children.length) icon(again, 'remake', '修改并单独生成');
+      again.disabled = !canEdit || writing;
+      again.inert = loading;
+      again.onclick = () => openRetake({ ...v, shot: v.shot === 'whole' ? 1 : v.shot });
+      const splits = i >= 0 && v.shot === 'whole' && takeOf(v.taskId)?.ends?.length > 1;
+      extra.hidden = !(aside || splits);
+      const kind = aside ? 'undo' : 'split';
+      if (!extra.hidden && extra.dataset.kind !== kind) {
+        icon(extra, kind, aside ? '恢复这一版，换回成片' : '拆成单个镜头排序');
+        extra.dataset.kind = kind;
+      }
+      extra.disabled = writing;
+      extra.inert = loading;
+      extra.onclick = () => arrange(aside ? { do: 'restore', taskId: aside.taskId, shot: aside.shot } : { do: 'split', cell: v.cell });
       return row;
     });
     if (!children.length)
@@ -790,14 +921,70 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     get('total').textContent = job || countLabel(sequence) + '  ·  ' + length(sequence).toFixed(1) + ' 秒' + missing(sequence);
     get('sequence').hidden = !showSequence && !queue;
     get('sequence').textContent = queue ? '停止预览' : '预览成片';
-    const sorted = lineup.slice().sort((a, b) => place(a) - place(b));
-    const sortable = showSequence && !!board && !queue && sorted.some((v, k) => v !== lineup[k]);
+    // Only offered where the storyboard knows the place of every clip.
+    const rank = (c) => Math.min(...now.slotsOf(c).map((s) => board?.indexOf(s) ?? -1));
+    const sorted = sequence.slice().sort((a, b) => rank(a) - rank(b));
+    const sortable = showSequence && !queue && sequence.every((c) => rank(c) >= 0) && sorted.some((v, k) => v !== sequence[k]);
     get('sortShots').hidden = !sortable;
     get('sortShots').disabled = writing;
-    get('sortShots').onclick = () => save(items.map((v) => (lineup.includes(v) ? sorted.shift() : v)));
+    get('sortShots').onclick = () => arrange({ do: 'order', cells: sorted.map((c) => c.cell) });
     get('sequence').disabled = writing;
     get('sequence').inert = loading;
     if (!get('alert').hidden) exportSummary();
+  }
+  // Drag a row by its number. The other rows move around it, so the row that
+  // holds the pointer never leaves the page.
+  function drag(event, row) {
+    if (event.button) return;
+    event.preventDefault?.();
+    const rows = get('rows');
+    const film = () => Array.from(rows.children).filter((r) => r.dataset.cell && !r.dataset.aside);
+    const from = film().map((r) => r.dataset.cell).join();
+    let y = event.clientY,
+      base = y,
+      top = rows.scrollTop;
+    dragging = true;
+    row.dataset.dragging = 'true';
+    const shift = () => (row.style.transform = 'translateY(' + (y - base + rows.scrollTop - top) + 'px)');
+    const move = (e) => {
+      y = e.clientY;
+      const box = rows.getBoundingClientRect();
+      if (y < box.top + 18) rows.scrollTop -= 8;
+      if (y > box.bottom - 18) rows.scrollTop += 8;
+      for (const side of ['previousElementSibling', 'nextElementSibling']) {
+        const other = row[side];
+        if (!other?.dataset.cell || other.dataset.aside) continue;
+        const { top: edge, height } = other.getBoundingClientRect();
+        const middle = edge + height / 2;
+        if (side === 'previousElementSibling' ? y > middle : y < middle) continue;
+        const was = other.offsetTop,
+          mine = row.offsetTop;
+        if (side === 'previousElementSibling') row.after(other);
+        else row.before(other);
+        base += row.offsetTop - mine;
+        motion(other, [{ transform: `translateY(${was - other.offsetTop}px)` }, { transform: 'none' }], 160);
+        break;
+      }
+      shift();
+    };
+    const stop = (e) => {
+      for (const [name, fn] of [['pointermove', move], ['pointerup', stop], ['pointercancel', stop], ['keydown', escape]])
+        doc.removeEventListener(name, fn, true);
+      dragging = undefined;
+      delete row.dataset.dragging;
+      row.style.transform = '';
+      const ids = film().map((r) => r.dataset.cell);
+      if (e.type === 'pointerup' && ids.join() !== from) arrange({ do: 'order', cells: ids.map(Number) });
+      else draw();
+    };
+    const escape = (e) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      stop(e);
+    };
+    for (const [name, fn] of [['pointermove', move], ['pointerup', stop], ['pointercancel', stop], ['keydown', escape]])
+      doc.addEventListener(name, fn, true);
   }
   const render = () => {
     details();
@@ -823,7 +1010,7 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
       const newList = await (initial ?? preload(meta, canEdit));
       if (seq !== readId) return;
       if (!newList) throw Error();
-      ({ revision, items, takes, timelineKey, recent = [], catalog = [], others = [], board } = newList);
+      ({ revision, items, takes, timelineKey, recent = [], catalog = [], others = [], board, film: filmState, gone = [] } = newList);
       shots.labels(takeOf(meta.id)?.numbers);
       opinions.restore(meta.id, newList);
       lastRead = Date.now();
@@ -863,9 +1050,10 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
           baseItems: items,
         });
         if (token !== generation) return;
-        ({ items, revision } = response.structuredContent);
+        accept(response.structuredContent);
         report('');
       } else {
+        filmState = orderOf(arranged(undefined, next, orderOf(arranged())));
         items = next;
         report('当前客户端仅在本卡临时保留选片，无法跨版本或导出。');
       }
@@ -873,6 +1061,40 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
       if (token !== generation) return;
       reload = true;
       report('未保存，正在同步选片夹。请核对后重试。');
+    } finally {
+      if (token === generation) {
+        writing = false;
+        render();
+        if (reload) refresh();
+      }
+    }
+  }
+  function accept(data) {
+    // Without a saved order the card keeps its own, so nothing moves.
+    filmState = data.film ?? orderOf(arranged(undefined, data.items, orderOf(arranged())));
+    ({ items, revision, board = board, gone = [] } = data);
+  }
+  // Change the order of the film, or what stands in one of its places.
+  async function arrange(act) {
+    if (writing || loading) return;
+    const before = filmState;
+    filmState = orderOf(arranged(act));
+    if (!canEdit) return draw();
+    const token = generation;
+    writing = true;
+    readId++;
+    render();
+    let reload = false;
+    try {
+      const { structuredContent } = await request('spark_cut_film', { taskId: meta.id, act });
+      if (token !== generation) return;
+      accept(structuredContent);
+      report('');
+    } catch {
+      if (token !== generation) return;
+      filmState = before;
+      reload = true;
+      report('成片顺序未保存，正在同步。请核对后重试。');
     } finally {
       if (token === generation) {
         writing = false;
@@ -911,7 +1133,10 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     if (!queue) return;
     const item = queue.shift();
     if (item) return switchTo(item, true);
+    const { back } = queue;
     halt();
+    // After its neighbours, the shot itself is on screen again.
+    if (back) return switchTo(back);
     video.pause();
     video.loop = true;
     report('预览结束');
@@ -1005,7 +1230,11 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
   }
   function compareFor(item) {
     const related = index() >= 0 && takes.some((t) => t.taskId === item.taskId);
-    return item.shot || !related ? 0 : shots.range()?.shot;
+    const now = item.shot || !related ? undefined : oneShot()?.shot;
+    if (!now || (!shots.range() && !takeOf(meta.id)?.origin)) return 0;
+    // The same shot can have another number in a version with fewer shots.
+    const at = takeOf(item.taskId)?.slots?.indexOf(slotOf({ taskId: meta.id, shot: now }));
+    return at >= 0 ? at + 1 : takeOf(meta.id)?.origin ? 0 : now;
   }
   function applyClip(item, continuous) {
     playing = item;
@@ -1066,7 +1295,7 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     // Without old rejected marks this would be the same choice twice.
     get('scopeAll').hidden = !items.some((v) => v.decision === 'drop');
     get('exportContext').textContent = get('search').value?.trim() ? '本段 · 不受搜索限制' : '本段各版本';
-    const marks = exportMarks(items, scope);
+    const marks = filmMarks(arranged(), items, scope);
     const files = new Set(marks.map((m) => m.taskId)).size;
     get('summary').textContent = !items.length
       ? '请先标记整片或镜头'
@@ -1088,7 +1317,7 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
         if (token !== generation) return;
         // Progress and the result stay in the action row. Only a problem, or a
         // closed tray, needs the line below the player.
-        const quiet = !get('tray').hidden && get('ideas').hidden && (!result.done || result.path);
+        const quiet = !get('tray').hidden && get('ideas').hidden && get('retake').hidden && (!result.done || result.path);
         report(quiet ? '' : result.message);
         job = result.message;
         if (!result.done) draw();
@@ -1124,6 +1353,7 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     get(key).onclick = () => mark(key);
   }
   icon(get('split'), 'split', '调整切点');
+  icon(get('remake'), 'remake', '修改并单独生成');
   icon(get('framePrev'), 'previousFrame', '上一帧');
   icon(get('frameNext'), 'nextFrame', '下一帧');
   icon(get('suggest'), 'edit', '修改');
@@ -1133,7 +1363,6 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
   icon(get('cutNext'), 'right', '下一个切点');
   icon(get('cutNew'), 'plus', '添加新切点');
   icon(get('exportIcon'), 'download', '导出');
-  icon(get('exportQuick'), 'download', '导出原片和选片索引');
   icon(get('render'), 'download', '导出', true);
   icon(get('cancel'), 'close', '返回选片夹');
   icon(get('confirm'), 'folder', '选择文件夹', true);
@@ -1188,7 +1417,7 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     refresh();
   };
   get('library').onclick = () => {
-    showTray(get('tray').hidden || !get('ideas').hidden);
+    showTray(get('tray').hidden || !get('ideas').hidden || !get('retake').hidden);
     if (!get('tray').hidden) refresh();
   };
   icon(get('closeTray'), 'close', '收起选片夹');
@@ -1280,6 +1509,7 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
       draw();
     } else if (!get('alert').hidden) get('cancel').click();
     else if (!get('ideas').hidden) get('closeIdeas').click();
+    else if (!get('retake').hidden) get('closeRetake').click();
     else if (!get('tray').hidden) get('closeTray').click();
   });
   // The pointer arrives before the click. Use that time to find the first film.
@@ -1295,7 +1525,7 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
       draw();
       return;
     }
-    queue = film().map(({ part, ...v }) => v);
+    queue = film().map(({ part, cell, ...v }) => v);
     next();
   };
   get('render').onclick = () => {
@@ -1307,11 +1537,91 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     exportSummary();
     get(scopes[scope]).focus({ preventScroll: true });
   };
-  get('exportQuick').onclick = () => {
-    if (get('exportQuick').disabled) return;
-    if (!get('alert').hidden) return get('cancel').click();
-    showTray(true);
-    get('render').click();
+  // Only the film on screen, whole and unchanged. The tray keeps the export.
+  get('saveFilm').onclick = async () => {
+    if (saving || get('saveFilm').disabled) return;
+    const token = generation;
+    if (saved?.taskId === meta.id) {
+      const { jobId, path } = saved;
+      saved = null;
+      draw();
+      return request('spark_cut_reveal', { jobId, confirmOpen: true }).catch(() => report('文件夹没有打开，位置是 ' + path));
+    }
+    const { taskId, paragraphId, source } = current();
+    saved = null;
+    saving = '请选择保存位置';
+    report('');
+    draw();
+    try {
+      let { structuredContent: v } = await request('spark_cut_save', {
+        taskId,
+        source,
+        ...(paragraphId ? { paragraphId } : {}),
+        confirmSave: true,
+      });
+      v = await finish(v, token, (now) => {
+        saving = now.message;
+        draw();
+      });
+      if (!v) return;
+      saving = null;
+      if (v.path) saved = { taskId, jobId: v.jobId, path: v.path, file: v.file };
+      report(v.failed ? v.message : '');
+    } catch {
+      if (token !== generation) return;
+      saving = null;
+      report('无法确认是否已保存，请检查所选位置。');
+    }
+    draw();
+  };
+  // Ask until a native window or a download is done.
+  async function finish(result, token, tell = () => {}) {
+    while (!result.done) {
+      tell(result);
+      await new Promise((resolve) => setTimeout(resolve, 900));
+      if (token !== generation) return;
+      result = (await request('spark_cut_status', { jobId: result.jobId })).structuredContent;
+    }
+    return token === generation ? result : undefined;
+  }
+  // One shot of the version on screen, or of any row in the tray.
+  const again = mountRetake({
+    get,
+    create,
+    icon,
+    request,
+    send: sendOpinions,
+    report,
+    pick: async () => {
+      const token = generation;
+      const { structuredContent } = await request('spark_cut_pick', { confirmPick: true });
+      return finish(structuredContent, token);
+    },
+    around: (v) => playAround(v),
+    describe: (v) => ({ ...identity(v), position: around(v).position }),
+  });
+  async function openRetake(v) {
+    const text = v.taskId === meta.id ? opinions.text(v.shot) : '';
+    showTray(true, false, true);
+    again.open(v, text);
+  }
+  get('remake').onclick = () => {
+    if (!get('retake').hidden) return get('closeRetake').click();
+    const r = oneShot();
+    if (r) openRetake({ ...current(), ...r });
+  };
+  get('closeRetake').onclick = () => {
+    showTray(false);
+    get('remake').focus({ preventScroll: true });
+  };
+  get('versus').onclick = () => {
+    const other = counterpart();
+    const take = other && takeOf(other.taskId);
+    if (take) switchTo({ taskId: take.taskId, source: take.source, paragraphId: take.paragraphId });
+  };
+  get('context').onclick = () => {
+    const r = oneShot();
+    if (r) playAround({ taskId: meta.id, ...r });
   };
   for (const [name, id] of Object.entries(scopes)) {
     get(id).onclick = () => {
@@ -1354,7 +1664,11 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     ratings();
     if (!get('tray').hidden) draw();
   });
-  get('shots').addEventListener('click', () => {
+  get('shots').addEventListener('click', (e) => {
+    // These two start something of their own. Their icon may have been drawn
+    // again by now, so the node that was clicked is no longer inside them.
+    const path = e?.composedPath?.() ?? [e?.target];
+    if (['versus', 'context'].some((id) => path.includes(get(id)))) return;
     halt();
     compare = 0;
     draw();
@@ -1379,7 +1693,9 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     lastTab = 'keep';
     recent = [];
     others = [];
-    board = undefined;
+    board = filmState = saving = saved = dragging = undefined;
+    gone = [];
+    again.reset();
     timelineKey = undefined;
     items = [];
     revision = undefined;
@@ -1409,7 +1725,10 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     full.hidden = !canEdit;
     get('ratings').hidden = !meta.id;
     compare = target?.compare ?? 0;
-    if (takes.length && index() < 0) takes = [];
+    if (takes.length && index() < 0) {
+      takes = [];
+      board = filmState = undefined;
+    }
     if (!job) report(meta.id && !connected ? '此客户端仅支持本卡临时选片，无法跨版本或导出。' : '');
     shown = live = undefined;
     transport();

@@ -52,6 +52,15 @@ test('every tool works from the client to the website and back', { timeout: 1500
     const draft = await call('spark_prepare', { checkId, references });
     return call('spark_submit', { ticket: draft.ticket, tag, confirmSpend: true });
   };
+  // The card asks until a window or a download is done.
+  const finished = async (tool, input) => {
+    let job = await call(tool, input);
+    for (let n = 0; n < 50 && !job.done; n++) {
+      await new Promise((r) => setTimeout(r, 100));
+      job = await call('spark_cut_status', { jobId: job.jobId });
+    }
+    return job;
+  };
   const receive = async (deliveryId) => {
     for (let n = 0; n < 5; n++) {
       const r = await call('spark_delivery', { deliveryId });
@@ -213,6 +222,52 @@ test('every tool works from the client to the website and back', { timeout: 1500
     await call('spark_cut_reveal', { jobId, confirmOpen: true });
     await until(() => site.windows.at(-1).kind === 'open');
     assert.deepEqual(site.windows.at(-1), { kind: 'open', args: [job.path] });
+
+    // The film on screen alone: one file, no folder and no index.
+    const alone = join(app.home, '单独保存');
+    await mkdir(alone);
+    site.target = join(alone, '海边8-6-1_V1.mp4');
+    for (let round = 0; round < 2; round++) {
+      job = await finished('spark_cut_save', { ...take, confirmSave: true });
+      assert.equal(job.path, alone, JSON.stringify(job));
+    }
+    assert.deepEqual((await readdir(alone)).sort(), ['海边8-6-1_V1 (2).mp4', '海边8-6-1_V1.mp4']);
+    assert.ok((await readFile(site.target)).equals(site.movie));
+    site.target = '';
+    assert.equal((await finished('spark_cut_save', { ...take, confirmSave: true })).cancelled, true);
+  });
+
+  await step('one old shot is made again with another picture, and takes its place', async () => {
+    const about = await call('spark_shot', { taskId: first.id, shot: 1 });
+    assert.deepEqual([about.prompt.shot, about.references.length], ['镜头1 @图片1在@图片2', 2]);
+    assert.doesNotMatch(JSON.stringify(about), /users\/|Signature|https?:/);
+    const card = await raw('spark_cut_shot', { taskId: first.id, shot: 1 });
+    app.used.add('spark_cut_shot');
+    assert.match(card._meta['sparkprogram/pictures'][0], /^data:image\/png;base64,/);
+    assert.doesNotMatch(JSON.stringify([card.content, card.structuredContent]), /base64/);
+    site.picked = join(app.media, '新角色.png');
+    await writeFile(site.picked, png(80));
+    const { file } = await finished('spark_cut_pick', { confirmPick: true });
+    assert.equal(file.name, '新角色.png');
+    const uploads = site.uploads.length;
+    const retake = { taskId: first.id, shot: 1 };
+    const references = [{ path: file.path }, { from: '图片2' }];
+    const { checkId, question } = await call('spark_check', { retake, prompt: '镜头1 @图片1在@图片2，回头', references });
+    assert.match(question.text, /单独重拍：V1 镜头 1（成片 01），其他镜头不参与生成/);
+    const draft = await call('spark_prepare', { checkId, references });
+    assert.equal(site.uploads.length, uploads + 1);
+    const made = await call('spark_submit', { ticket: draft.ticket, tag, confirmSpend: true });
+    await receive(made.deliveryId);
+    const urls = (n) => site.paid.at(n).content.slice(1).map((c) => c.image_url.url);
+    assert.equal(urls(-1)[1], urls(0)[1]);
+    assert.notEqual(urls(-1)[0], urls(0)[0]);
+    let list = await call('spark_cut_list', { taskId: made.id });
+    const { paragraphId } = list.takes.at(-1);
+    const mark = { taskId: made.id, source: 'session', paragraphId, shot: 'whole', start: 0, end: 4.5, decision: 'keep', note: '' };
+    list = await call('spark_cut_edit', { taskId: made.id, revision: list.revision, items: [...list.items, mark] });
+    assert.deepEqual(list.film.cells.map((c) => c.taskId), [made.id]);
+    list = await call('spark_cut_film', { taskId: made.id, act: { do: 'restore', ...retake } });
+    assert.deepEqual(list.film.cells.map((c) => c.taskId), [first.id]);
   });
 
   await step('a canvas film is made, returned, written to the board and downloaded', async () => {

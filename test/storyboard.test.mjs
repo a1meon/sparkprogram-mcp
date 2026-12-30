@@ -163,10 +163,13 @@ test('new, split and merged shots are numbered in order, without letters', async
   const { id } = await submit(await call('spark_prepare', { checkId }));
   const view = await list({ id, paragraphId: 'SD-BBBBB9' });
   assert.deepEqual(view.takes[2].numbers, [2, 3, 4, 5, 6]);
-  assert.equal(new Set(view.board).size, 6);
-  // Shots that no longer exist keep their mark, but have no place in the film.
-  const slot = view.takes[1].slots[3];
-  assert.ok(!view.board.includes(slot));
+  // Deleting a shot from the storyboard never drops a kept one from the film.
+  // It is only offered for removal.
+  assert.match(question.text, /删除：原 01|已采用的仍留在成片里|原 04＋05/);
+  const old = view.takes[1].slots.slice(3);
+  assert.deepEqual(view.gone, old);
+  assert.equal(new Set(view.board).size, 8);
+  assert.equal(view.film.cells.length, 3);
   assert.equal(view.items.length, 4);
 });
 
@@ -203,6 +206,8 @@ test('a rewritten segment starts a new storyboard and older marks stay readable'
   const { id } = await submit(await call('spark_prepare', { checkId }));
   const view = await list({ id, paragraphId: 'SD-BBBBB9' });
   assert.equal(view.items.length, 4);
-  assert.ok(!view.takes[0].slots.some((s) => view.board.includes(s)));
+  assert.match(question.text, /已采用的仍留在成片里/);
+  assert.equal(view.board.length, 8);
+  assert.deepEqual(view.gone, [1, 4, 5].map((n) => view.takes[0].slots[n - 1]));
   assert.deepEqual([v1.id, v2.id, id], view.takes.map((v) => v.taskId));
 });

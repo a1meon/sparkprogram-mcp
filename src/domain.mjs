@@ -11,6 +11,10 @@ export const directTools = new Set([
   'spark_cut_edit',
   'spark_cut_name',
   'spark_cut_timeline',
+  'spark_cut_film',
+  'spark_cut_save',
+  'spark_cut_shot',
+  'spark_cut_pick',
   'spark_cut_export',
   'spark_controls',
   'spark_tags',
@@ -23,6 +27,7 @@ export const directTools = new Set([
   'spark_segments',
   'spark_paragraph',
   'spark_watch',
+  'spark_shot',
   'spark_assets',
   'spark_canvas_projects',
   'spark_canvas_open',
@@ -82,6 +87,11 @@ export async function validateFiles(files, allowedRoots = roots) {
   const allowed = (await Promise.all(allowedRoots.map((p) => realpath(p).catch(() => null)))).filter(Boolean);
   const paths = new Set();
   for (const file of files) {
+    // Already stored for this account. It was checked when it was looked up.
+    if (file.key) {
+      file.stamp = 'stored:' + file.key;
+      continue;
+    }
     check(isLocalPath(file.path), '请提供本地文件的绝对路径。');
     const actual = await realpath(file.path);
     check(
@@ -120,14 +130,15 @@ export async function validateFiles(files, allowedRoots = roots) {
 export function plan(prompt, references = [], linked = []) {
   const numbers = { 图片: 0, 视频: 0, 音频: 0 },
     aliases = new Map();
-  const files = references.map(({ path, alias }) => {
-    const kind = mediaKind(path),
+  const files = references.map(({ path, alias, from, key, name, kind: known }) => {
+    check(path || key, (from ?? '素材') + ' 只能在单独重拍镜头时沿用，请同时传 retake。');
+    const kind = known ?? mediaKind(path),
       label = kind + ++numbers[kind];
     if (alias) {
       check(!aliases.has(alias), '素材别名重复 ' + alias);
       aliases.set(alias, label);
     }
-    return { path, kind, label, alias };
+    return key ? { kind, label, alias, key, name } : { path, kind, label, alias };
   });
   const valid = new Set([...files.map((f) => f.label), ...linked]);
   const canonical = prompt
@@ -150,7 +161,7 @@ export function plan(prompt, references = [], linked = []) {
 export function publicPlan({ canonical, files, mentions, unused }) {
   return {
     prompt: canonical,
-    references: files.map(({ path, label, alias, bytes }) => ({ name: basename(path), label, alias, bytes })),
+    references: files.map(({ path, name, label, alias, bytes }) => ({ name: name ?? basename(path), label, alias, bytes })),
     mentions,
     unused,
   };

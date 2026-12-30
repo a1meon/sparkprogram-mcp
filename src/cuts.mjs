@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { lstat, readdir, readFile, writeFile, rename, unlink } from 'node:fs/promises';
 import { z } from 'zod';
 import { check, hash } from './domain.mjs';
@@ -8,10 +8,11 @@ import { lookupParagraph } from './paragraphs.mjs';
 import { pollTask, taskState } from './api-history.mjs';
 import { openFullscreen } from './fullscreen.mjs';
 import { openFolder } from './reveal.mjs';
-import { exportMarks } from './shot-controls.mjs';
+import { chooseFile } from './dialogs.mjs';
+import { arrangeFilm, filmMarks } from './film-order.mjs';
 import { previewTask, recentPreviews } from './playback.mjs';
 import { otherSegments, segmentGroups } from './segments.mjs';
-import { boardSchema, boards, review } from './storyboard.mjs';
+import { boardSchema, boards, deleted, newest, review, segmentOrder } from './storyboard.mjs';
 
 const pid = z.string().regex(/^SD-[A-Z0-9]{6}$/);
 const taskId = z.string().regex(/^[\w-]{1,120}$/);
@@ -170,18 +171,114 @@ const boardFile = (store, session, id) =>
   join(store.dir, 'board-' + hash([session.uid, session.spaceId || '', id]) + '.json');
 export const saveBoard = (store, session, taskId, board) =>
   writePrivate(boardFile(store, session, taskId), boardSchema.parse(board));
+// Which shot of which version was made again alone.
+export const originSchema = z.strictObject({ taskId, shot: z.number().int().min(1).max(120) });
+const originFile = (store, session, id) =>
+  join(store.dir, 'retake-' + hash([session.uid, session.spaceId || '', id]) + '.json');
+export const saveOrigin = (store, session, taskId, origin) =>
+  writePrivate(originFile(store, session, taskId), originSchema.parse(origin));
 // The boards are a separate record. Without them every take keeps its own numbers.
 async function readBoards(store, session, takes) {
-  const files = await Promise.all(
-    takes.map((t) => readPrivate(boardFile(store, session, t.taskId), boardSchema).catch(() => undefined)),
-  );
+  const load = (file, schema) =>
+    Promise.all(takes.map((t) => readPrivate(file(store, session, t.taskId), schema).catch(() => undefined)));
+  const [files, origins] = await Promise.all([load(boardFile, boardSchema), load(originFile, originSchema)]);
+  for (const [i, origin] of origins.entries())
+    if (origin && takes.some((t) => t.taskId === origin.taskId)) takes[i].origin = origin;
   return boards(takes, new Map(takes.flatMap((t, i) => (files[i] ? [[t.taskId, files[i]]] : []))));
 }
+
+const cellId = z.number().int().min(1).max(1000000);
+const place = {
+  taskId,
+  shot: z.union([z.literal('whole'), z.number().int().min(1).max(120)]),
+  part: z.number().int().min(1).max(120).optional(),
+  start: z.number().min(0).max(180).optional(),
+  end: z.number().positive().max(181).optional(),
+};
+const filmSchema = z.strictObject({
+  cells: z.array(z.strictObject({ id: cellId, ...place })).max(600),
+  out: z.array(z.strictObject({ cell: cellId, ...place })).max(600),
+});
+// What the user can do to the order of the film.
+export const filmAct = z.discriminatedUnion('do', [
+  z.strictObject({ do: z.literal('order'), cells: z.array(cellId).min(1).max(600) }),
+  z.strictObject({ do: z.enum(['split', 'join', 'omit', 'only']), cell: cellId }),
+  z.strictObject({ do: z.enum(['restore', 'add']), taskId, shot: place.shot }),
+]);
+// The film of a segment in one record of its own. Older versions of this
+// program neither read nor change it.
+async function filmOf(store, session, { takes, scope }, items) {
+  const mapped = await readBoards(store, session, takes);
+  const kept = new Set(items.filter((v) => v.shot === 'whole' && v.decision === 'keep').map((v) => v.taskId));
+  await Promise.all(
+    takes.map(async (take, i) => {
+      const board = mapped[i];
+      if (board) {
+        take.slots = board.shots;
+        if (board.order.length > board.shots.length) take.order = board.order;
+        if (board.guess) take.guess = true;
+      }
+      // Known cuts let a kept film be split without touching the file.
+      if (!kept.has(take.taskId)) return;
+      const file = timelineFile(store, session, take.taskId);
+      const { shotStarts, duration } = (await readPrivate(file, timelineSchema).catch(() => null)) ?? {};
+      if (shotStarts && (!take.slots || shotStarts.length === take.slots.length))
+        take.ends = [...shotStarts.slice(1), duration];
+    }),
+  );
+  const path = (id) => join(store.dir, 'film-' + hash([session.uid, session.spaceId || '', id]) + '.json');
+  let saved;
+  for (const id of new Set([...scope, ...takes.map((t) => t.taskId)])) {
+    saved = await readPrivate(path(id), filmSchema);
+    if (saved) break;
+  }
+  const describe = (state) => {
+    const last = mapped[newest(mapped)];
+    const order = last && segmentOrder(last.order, state.clips.map(state.slotsOf));
+    const gone = deleted(mapped).filter((slot) => order?.includes(slot));
+    return {
+      film: { cells: state.cells, out: state.out },
+      ...(order ? { board: order } : {}),
+      ...(gone.length ? { gone } : {}),
+      // Numbers in the storyboard of the segment, where a take needs its own.
+      numbers: takes.map((take, i) => {
+        if (!mapped[i]) return;
+        const now = order !== last?.order && mapped[i].shots.map((slot) => order.indexOf(slot) + 1);
+        const numbers = now && now.every(Boolean) ? now : mapped[i].shots.map((slot) => mapped[i].order.indexOf(slot) + 1);
+        return numbers.some((n, k) => n !== k + 1) ? numbers : undefined;
+      }),
+    };
+  };
+  return {
+    mapped,
+    arrange: (items, act, from = saved) => arrangeFilm(from, items, takes, act),
+    describe,
+    save: ({ cells, out }) => writePrivate(path(scope[0]), filmSchema.parse({ cells, out })),
+  };
+}
+// A film record that cannot be read must not stop the marks from working.
+const filmOrNone = (store, session, group, items) =>
+  filmOf(store, session, group, items).catch(async () => {
+    const mapped = await readBoards(store, session, group.takes);
+    return { mapped, broken: true, arrange: (items, act, from) => arrangeFilm(from, items, group.takes, act), describe: () => ({ numbers: [] }), save: async () => {} };
+  });
 // What is kept of a segment, for the conversation and for the next revision.
 export async function storyboardOf(store, session, a) {
+  const { takes, items, mapped, state } = await segmentOf(store, session, a);
+  const clips = state.clips.map((c) => ({
+    slots: state.slotsOf(c),
+    version: takes.find((t) => t.taskId === c.taskId)?.version,
+  }));
+  return review(takes, mapped, items, clips);
+}
+// Everything known about the segment of one take, read from the private records.
+export async function segmentOf(store, session, a) {
   const { data } = await read(store, session);
-  const { takes, accepts } = await versions(store, session, data, a, []);
-  return review(takes, await readBoards(store, session, takes), data.items.filter(accepts));
+  const group = await versions(store, session, data, a, []);
+  const items = data.items.filter(group.accepts);
+  const film = await filmOrNone(store, session, group, items);
+  const state = film.arrange(items);
+  return { takes: group.takes, items, mapped: film.mapped, state, ...film.describe(state) };
 }
 // Number a revision family inside its original conversation (or canvas node).
 // Derive labels separately so old marks and the optimistic revision stay intact.
@@ -232,6 +329,7 @@ async function versions(store, session, { links, items }, a, recent) {
           resolution,
           shotCount,
           createdAt,
+          scope,
         });
       }
     }
@@ -340,23 +438,31 @@ export async function savedShots(store, session, taskId) {
   const saved = await readPrivate(timelineFile(store, session, taskId), timelineSchema).catch(() => null);
   return saved?.taskId === taskId ? saved.shotStarts : undefined;
 }
-// Only a take that leaves shots out needs numbers other than its own.
-const numbersOf = ({ order, shots }) => {
-  const numbers = shots.map((slot) => order.indexOf(slot) + 1);
-  return numbers.some((n, i) => n !== i + 1) ? { numbers } : {};
-};
 const jobs = new WeakMap();
 export async function cutAction(
   api,
   store,
   tool,
   a,
-  { pick, read: fetchSource, showFilm = openFullscreen, reveal = openFolder, receipts } = {},
+  { pick, read: fetchSource, showFilm = openFullscreen, reveal = openFolder, choose = chooseFile, receipts, shot: aboutShot } = {},
 ) {
   const current = jobs.get(api);
   if (tool === 'spark_cut_status') {
     check(current && current.jobId === a.jobId, '请在原连接检查导出结果。');
     return { ...current };
+  }
+  // The card shows what is known about one shot, with small pictures of its files.
+  if (tool === 'spark_cut_shot') return aboutShot(a);
+  // A file on this computer for a new shot. Nothing is uploaded here.
+  if (tool === 'spark_cut_pick') {
+    check(!current || current.done, '请先完成已打开的窗口。');
+    const job = { jobId: randomUUID(), done: false, message: '请选择素材文件' };
+    jobs.set(api, job);
+    choose().then(
+      (picked) => Object.assign(job, picked ?? { cancelled: true }, { done: true, message: picked ? '已选择素材' : '已取消' }),
+      (error) => Object.assign(job, { done: true, failed: true, message: /素材|文件/.test(error.message) ? error.message : '无法打开文件窗口。' }),
+    );
+    return { ...job };
   }
   if (tool === 'spark_cut_play') return loadTake(api, store, a);
   if (tool === 'spark_cut_fullscreen') {
@@ -407,7 +513,8 @@ export async function cutAction(
   check(a.taskId || (tool === 'spark_cut_list' && a.paragraphId), '请指定选片所属的视频。');
   const { data, save } = await read(store, api.session);
   const previews = tool === 'spark_cut_list' ? recentPreviews(api) : [];
-  const { takes, catalog, scope, accepts } = await versions(store, api.session, data, a, previews);
+  const group = await versions(store, api.session, data, a, previews);
+  const { takes, catalog, scope, accepts } = group;
   const visible = data.items.filter(accepts);
   check(visible.length <= 300, '所选段落合计超过 300 条，请先减少标记。');
   const snapshot = (items) => ({ items, revision: listRevision(api.session, scope, items) });
@@ -423,20 +530,11 @@ export async function cutAction(
       a.taskId ? allSegments(store, api.session, receipts).catch(() => []) : [],
     ]);
     const others = otherSegments(groups, a.taskId, takes.map((t) => t.taskId));
-    const mapped = await readBoards(store, api.session, takes);
-    const whole = new Set(visible.filter((v) => v.shot === 'whole' && v.decision === 'keep').map((v) => v.taskId));
-    await Promise.all(
-      takes.map(async (take, i) => {
-        if (!mapped[i]) return;
-        Object.assign(take, { slots: mapped[i].shots, ...numbersOf(mapped[i]) });
-        // Known cuts let a better single shot take its place in a kept film.
-        if (!whole.has(take.taskId)) return;
-        const file = timelineFile(store, api.session, take.taskId);
-        const { shotStarts, duration } = (await readPrivate(file, timelineSchema).catch(() => null)) ?? {};
-        if (shotStarts?.length === take.slots.length) take.ends = [...shotStarts.slice(1), duration];
-      }),
-    );
-    const board = mapped.findLast(Boolean)?.order;
+    const film = await filmOrNone(store, api.session, group, visible);
+    const { numbers, ...view } = film.describe(film.arrange(visible));
+    for (const [i, own] of numbers.entries()) if (own) takes[i].numbers = own;
+    // The card needs no internal IDs of the conversation.
+    for (const take of takes) delete take.scope;
     const recent = previews.filter(accepts).map(({ taskId, source, shotCount }) => ({
       taskId,
       source,
@@ -449,7 +547,7 @@ export async function cutAction(
       catalog,
       recent,
       ...(others.length ? { others } : {}),
-      ...(board ? { board } : {}),
+      ...view,
       ...(a.taskId
         ? {
             ...(notes ? { opinions: notes.opinions, opinionRevision: notes.opinionRevision, reuse: notes.reuse } : {}),
@@ -463,23 +561,76 @@ export async function cutAction(
     const next = a.revision === currentRevision ? a.items : mergeMark(api.session, scope, visible, a);
     check(next.every(accepts), '选片不在本段范围内，请切回对应段落。');
     cutItems.parse(next);
+    const film = await filmOrNone(store, api.session, group, [...visible, ...next]);
+    // Settle the order before this change, so that it cannot move other shots.
+    const state = film.arrange(next, undefined, film.arrange(visible));
     // Preserve hidden segments and their order, even on an old card.
     let i = 0;
     data.items = data.items
       .flatMap((v) => (!accepts(v) ? [v] : i < next.length ? [next[i++]] : []))
       .concat(next.slice(i));
     await save();
-    return snapshot(next);
+    await film.save(state);
+    return { ...snapshot(next), ...film.describe(state) };
+  }
+  if (tool === 'spark_cut_film') {
+    const film = await filmOf(store, api.session, group, visible);
+    const before = film.arrange(visible);
+    const { act } = a;
+    const known =
+      act.do === 'order'
+        ? act.cells.every((id) => before.cells.some((c) => c.id === id))
+        : act.cell
+          ? before.cells.some((c) => c.id === act.cell)
+          : before.out.some((o) => o.taskId === act.taskId && o.shot === act.shot);
+    check(known, '成片顺序已更新，请刷新后再操作。');
+    const state = film.arrange(visible, act, before);
+    await film.save(state);
+    return { ...snapshot(visible), ...film.describe(state) };
+  }
+  // Only the film on screen, complete and unchanged, without a folder or an index.
+  if (tool === 'spark_cut_save') {
+    check(a.confirmSave === true, '请点击播放器的保存按钮。');
+    check(!current || current.done, '已有视频正在保存。');
+    const { saveOriginal } = await import('./export.mjs');
+    const known = takes.find((t) => t.taskId === a.taskId) ?? catalog.find((t) => t.taskId === a.taskId);
+    const job = { jobId: randomUUID(), done: false, message: '请选择保存位置' };
+    jobs.set(api, job);
+    const { session } = api;
+    saveOriginal(
+      { segmentName: known?.segmentName, paragraphId: known?.paragraphId ?? a.paragraphId, version: known?.version },
+      {
+        pick,
+        read: fetchSource,
+        source: async () => {
+          check(api.session === session, '账号或空间已切换。');
+          return (await loadTake(api, store, { ...a, paragraphId: known?.paragraphId ?? a.paragraphId }))._playback;
+        },
+        progress: (message) => {
+          job.message = message;
+        },
+      },
+    ).then(
+      (saved) =>
+        Object.assign(job, saved ? { path: dirname(saved.file), file: basename(saved.file), bytes: saved.bytes } : { cancelled: true }, {
+          done: true,
+          message: saved ? '已保存 ' + basename(saved.file) : '已取消保存',
+        }),
+      () => Object.assign(job, { done: true, failed: true, message: '视频没有保存成功，请检查保存位置和剩余空间后重试。' }),
+    );
+    return { ...job };
   }
   check(a.revision === currentRevision, '选片清单已更新，请刷新后再操作。');
   check(tool === 'spark_cut_export' && a.confirmExport === true, '请在播放器里确认导出。');
   check(!current || current.done, '已有视频正在导出。');
-  const marks = exportMarks(visible, a.selection);
+  const film = await filmOrNone(store, api.session, group, visible);
+  const state = film.arrange(visible);
+  const marks = filmMarks(state, visible, a.selection);
   check(marks.length > 0, '请先采用整片或镜头。');
-  const mapped = await readBoards(store, api.session, takes);
+  const { numbers } = film.describe(state);
   for (const [i, { taskId }] of takes.entries()) {
     const take = catalog.find((t) => t.taskId === taskId);
-    if (take && mapped[i]) Object.assign(take, numbersOf(mapped[i]));
+    if (take && numbers[i]) take.numbers = numbers[i];
   }
   const { exportOriginals } = await import('./export.mjs');
   const job = { jobId: randomUUID(), done: false, message: '请选择保存文件夹' };

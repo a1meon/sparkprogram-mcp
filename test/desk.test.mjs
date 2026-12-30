@@ -1,3 +1,4 @@
+import { arrangeFilm } from '../src/film-order.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
@@ -51,6 +52,8 @@ function fixture(
     others,
     versions = takes,
     board,
+    savedFilm,
+    about,
   } = {},
 ) {
   const html = playerDocument(),
@@ -162,7 +165,14 @@ function fixture(
   }
   const video = (nodes.video = doc.createElement('video'));
   let revision = 1,
-    items = initial;
+    items = initial,
+    film = savedFilm;
+  const jobId = '00000000-0000-4000-8000-0000000000bb';
+  // The order of the film is kept the way the server keeps it.
+  const order = (act, from = film) => {
+    const { cells, out } = arrangeFilm(from, items, linked ? versions : [], act);
+    return (film = JSON.parse(JSON.stringify({ cells, out })));
+  };
   const receive = (data) => events.message({ source: parent, data: { jsonrpc: '2.0', ...data } });
   const parent = {
     postMessage: (m) => {
@@ -178,6 +188,7 @@ function fixture(
       if (name === 'spark_cut_list')
         data = {
           items,
+          film: order(),
           takes: linked ? versions : [],
           catalog,
           recent,
@@ -202,8 +213,22 @@ function fixture(
         assert.equal(a.revision, token());
         assert.deepEqual(a.baseItems, items);
         revision++;
+        const before = order();
         items = a.items;
-        data = { items, revision: token() };
+        order(undefined, before);
+        data = { items, revision: token(), film };
+      } else if (name === 'spark_cut_film') {
+        order(a.act);
+        data = { items, revision: token(), film };
+      } else if (name === 'spark_cut_shot') {
+        data = about ?? { taskId: a.taskId, shot: a.shot, references: [], settings: { range: { min: 4, max: 15 }, seconds: 4, originalSeconds: 2 } };
+      } else if (name === 'spark_cut_pick') {
+        data = { jobId, done: true, message: '已选择素材', file: { path: '/fake/new.png', kind: '图片', name: 'new.png', type: 'png' } };
+      } else if (name === 'spark_cut_save') {
+        assert.equal(a.confirmSave, true);
+        data = { jobId, done: false, message: '请选择保存位置' };
+      } else if (name === 'spark_cut_status') {
+        data = { jobId, done: true, message: '已保存', path: '/fake', file: '示例_V1.mp4' };
       } else if (name === 'spark_cut_play') {
         const v = (linked ? takes : recent).find((t) => t.taskId === a.taskId);
         assert.equal(v.paragraphId, a.paragraphId);
@@ -261,6 +286,7 @@ function fixture(
     videos,
     requests,
     items: () => items,
+    film: () => film?.cells.map((c) => c.taskId + ':' + c.shot),
     receive,
   };
 }
@@ -538,32 +564,51 @@ test('the version menu never opens the tray, changes its state or resizes the fi
   assert.match(html, /prefers-reduced-motion: no-preference[^@]*#tray[^@]*transition:/);
   assert.doesNotMatch(html, /导出 MP4/);
 });
-test('export shortcut opens the same confirmation, keeps the tray height and never exports without a mark', async () => {
-  const { n, requests } = fixture();
+test('the download button saves only the film on screen, and the tray keeps the export', async () => {
+  const { n, requests, items } = fixture();
   await flush();
-  n.exportQuick.click();
-  assert.equal(n.tray.hidden, false);
+  assert.equal(n.saveFilm.title, '仅保存当前视频');
+  assert.equal(n.saveFilm.disabled, false);
+  // Neither a mark nor the shot that is repeating changes what is saved.
+  n.numbers.children[1].click();
+  n.saveFilm.click();
+  await flush();
+  assert.equal(n.saveFilm.disabled, true);
+  assert.equal(n.saveFilm['aria-busy'], 'true');
+  assert.deepEqual(requests.at(-1), {
+    name: 'spark_cut_save',
+    a: { taskId: '10', source: 'session', paragraphId: A, confirmSave: true },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 950));
+  await flush();
+  assert.match(n.saveFilm.title, /已保存 示例_V1.mp4，打开所在文件夹/);
+  assert.equal(n.tray.hidden, true);
+  assert.equal(n.feedback.textContent, '');
+  n.saveFilm.click();
+  await flush();
+  assert.equal(requests.at(-1).name, 'spark_cut_reveal');
+  assert.equal(n.saveFilm.title, '仅保存当前视频');
+  assert.ok(!requests.some((r) => r.name === 'spark_cut_export'));
+  assert.equal(items().length, 0);
+
+  n.library.click();
+  await flush();
+  n.render.click();
   assert.equal(n.alert.hidden, false);
   assert.equal(n.confirm.disabled, true);
   assert.match(n.summary.textContent, /先标记/);
-  n.confirm.click();
   n.cancel.click();
   assert.equal(n.alert.hidden, true);
   assert.equal(n.tray.hidden, false);
-  n.keep.click();
-  await flush();
-  n.closeTray.click();
-  n.exportQuick.click();
-  assert.match(n.summary.textContent, /1 条原片.*1 条标记/);
-  assert.equal(n.confirm.disabled, false);
-  assert.ok(!requests.some((r) => r.name === 'spark_cut_export'));
 });
 test('a tray containing only rejected shots requires opting into all before export', async () => {
   const { n } = fixture(true, {
     initial: [{ taskId: '10', source: 'session', shot: 1, decision: 'drop', start: 0, end: 2, note: '' }],
   });
   await flush();
-  n.exportQuick.click();
+  n.library.click();
+  await flush();
+  n.render.click();
   assert.equal(n.scopeKeep['aria-pressed'], 'true');
   assert.equal(n.confirm.disabled, true);
   n.scopeAll.click();
@@ -1257,7 +1302,7 @@ test('stopping while the next film is still loading keeps the current film', asy
 });
 
 test('the actual embedded player compares a shot, saves three decisions, reorders, plays and exports from the card', async () => {
-  let { n, video, newest, requests, items, receive } = fixture();
+  let { n, video, newest, requests, items, film, receive } = fixture();
   await flush();
   assert.ok(!n.deck.hidden);
   assert.match(n.version.title, /V1/);
@@ -1335,7 +1380,8 @@ test('the actual embedded player compares a shot, saves three decisions, reorder
   n.search.oninput();
   n.rows.children[1].children[3].click();
   await flush();
-  assert.equal(items()[0].taskId, '11');
+  assert.deepEqual(film(), ['11:1', '10:2']);
+  assert.equal(items()[0].taskId, '10');
   n.sequence.click();
   assert.equal(video.currentTime, 0);
   video.currentTime = 2;
@@ -1641,12 +1687,132 @@ test('the preview follows the storyboard, and a partial take shows its original 
   assert.equal(partial.n.sortShots.hidden, false);
   partial.n.sortShots.click();
   await flush();
-  assert.deepEqual(partial.items().map((v) => v.taskId), ['10', '11']);
+  assert.deepEqual(partial.film(), ['10:1', '11:3']);
   assert.equal(partial.n.sortShots.hidden, true);
   // A newly kept shot joins at its place instead of at the end.
   partial.n.numbers.children[0].click();
   partial.n.keep.click();
   await flush();
-  assert.deepEqual(partial.items().map((v) => [v.taskId, v.shot]), [['10', 1], ['11', 1], ['11', 3]]);
+  assert.deepEqual(partial.film(), ['10:1', '11:1', '11:3']);
   assert.equal(items().length, 2);
+});
+
+const aboutShot = {
+  taskId: '10',
+  shot: 2,
+  references: [
+    { label: '图片1', name: '林夏.png', used: true, kind: '图片' },
+    { label: '图片2', name: '沙滩.png', used: true, kind: '图片' },
+    { label: '音频1', name: '音色.mp3', used: true, kind: '音频' },
+  ],
+  settings: { range: { min: 4, max: 15 }, seconds: 4, originalSeconds: 2 },
+  before: { version: 1, shot: 1 },
+  after: { version: 2, shot: 2 },
+};
+test('one shot of an old version is handed over with its own source, pictures and length', async () => {
+  const { n, messages, requests } = fixture(true, { ...boarded, about: aboutShot, initial: [clip('10', 1), clip('10', 2), clip('11', 2)] });
+  await flush();
+  assert.equal(n.remake.disabled, true, 'the whole film is on screen');
+  assert.match(n.remake['aria-label'], /修改并单独生成/);
+  n.numbers.children[1].click();
+  assert.equal(n.remake.disabled, false);
+  n.remake.click();
+  await flush();
+  assert.deepEqual([n.retake.hidden, n.ideas.hidden, n.sendRetake.disabled], [false, true, true]);
+  assert.equal(messages.filter((m) => m.method === 'ui/message').length, 0, 'opening it sends nothing');
+  assert.deepEqual([n.retakeTitle.textContent, n.retakeState.textContent], ['修改 V1 镜头 02', '成片 02']);
+  assert.match(n.retakeLength.textContent, /原镜头 2\.0 秒，多出的留作剪辑余量/);
+
+  const tiles = () => n.retakeMedia.children.map(({ children: [main, label, swap] }) => ({ main, label: label.textContent, swap }));
+  assert.deepEqual(tiles().map((t) => t.label), ['图片1', '图片2', '音频1', '添加']);
+  tiles()[0].swap.click(); // another picture for the same person
+  await flush();
+  tiles()[1].main.click(); // remove
+  assert.equal(tiles()[0].swap.textContent, '撤销');
+  tiles()[3].main.click(); // add
+  await flush();
+  assert.equal(tiles().length, 5);
+  n.retakeFrames.children.find((c) => c.textContent === '上一镜尾帧').click();
+  n.retakeSeconds.value = '40';
+  n.retakeSeconds.onchange();
+  assert.equal(n.retakeSeconds.value, '15', 'stays within the limits of the model');
+  n.retakeText.value = '只换成正确的林夏';
+  n.retakeText.oninput();
+  n.sendRetake.click();
+  await flush();
+  const text = sentText(messages);
+  for (const part of [
+    '只单独重拍一个镜头',
+    A + ' · V1 镜头 2（成片 02）',
+    '任务 ID：10，这一镜在 2.00–4.00 秒',
+    '修改要求：只换成正确的林夏',
+    '图片1 换成 /fake/new.png，仍对应原来 @图片1 的对象',
+    '去掉 图片2',
+    '新增 /fake/new.png',
+    '音频1 沿用',
+    '时长：15 秒',
+    '衔接参考图：成片上一镜的末帧（V1 镜头 1）',
+    'spark_shot',
+    'spark_watch',
+  ])
+    assert.ok(text.includes(part), part + '\n' + text);
+  assert.deepEqual([n.retakeLabel.textContent, n.sendRetake.disabled], ['已提交到对话', true]);
+  assert.ok(requests.every((q) => q.name.startsWith('spark_cut_')));
+
+  // Undo everything. The text of the shot stays when the panel opens again.
+  tiles()[0].swap.click();
+  tiles()[1].main.click();
+  n.closeRetake.click();
+  assert.equal(n.retake.hidden, true);
+  n.remake.click();
+  assert.equal(n.retakeText.value, '只换成正确的林夏');
+  assert.equal(tiles()[0].swap.textContent, '替换');
+});
+test('a retake that cannot be sent is offered as text, and one that cannot be read says so', async () => {
+  const { n } = fixture(true, { ...boarded, messageFailure: true, about: { ...aboutShot, canvas: true } });
+  await flush();
+  n.numbers.children[0].click();
+  n.remake.click();
+  await flush();
+  assert.equal(n.retakeMedia.hidden, true, 'the canvas node keeps its own files');
+  n.retakeText.value = '慢一点';
+  n.retakeText.oninput();
+  n.sendRetake.click();
+  await flush();
+  assert.equal(n.retakeCopy.hidden, false);
+  assert.match(n.retakeCopy.value, /慢一点/);
+  assert.match(n.feedback.textContent, /没有提交成功/);
+  assert.equal(n.sendRetake.disabled, false);
+});
+test('a retake is a candidate until it is kept, then takes the place of the old shot, which can come back', async () => {
+  const versions = [...boarded.versions, { ...takes[1], taskId: '12', paragraphId: 'SD-C30000', version: 3, slots: [2], numbers: [2], origin: { taskId: '10', shot: 2 } }];
+  const { n, film } = fixture(true, { ...boarded, versions, start: { ...takes[1], taskId: '12', paragraphId: 'SD-C30000' }, initial: [clip('10', 1), clip('10', 2), clip('11', 3)] });
+  await flush();
+  assert.deepEqual(film(), ['10:1', '10:2', '11:3']);
+  assert.match(n.versus.title, /对比 V1/);
+  assert.match(n.keep.title, /替换成片 02 的 V1/);
+  n.keep.click();
+  await flush();
+  assert.deepEqual(film(), ['10:1', '12:whole', '11:3']);
+  n.library.click();
+  await flush();
+  const old = n.rows.children.find((r) => r.dataset.aside);
+  const undo = old.children.at(-1);
+  assert.match(undo.title, /恢复这一版/);
+  undo.click();
+  await flush();
+  assert.deepEqual(film(), ['10:1', '10:2', '11:3']);
+});
+test('a film that was kept whole is split into its shots, and rows move by button', async () => {
+  const versions = [{ ...boarded.versions[0], ends: [2, 4, 6] }, boarded.versions[1]];
+  const { n, film } = fixture(true, { ...boarded, versions, initial: [{ ...clip('10', 1), shot: 'whole', start: 0, end: 6 }] });
+  await flush();
+  n.library.click();
+  await flush();
+  const split = n.rows.children[0].children.at(-1);
+  assert.match(split.title, /拆成单个镜头/);
+  split.click();
+  await flush();
+  assert.deepEqual(film(), ['10:1', '10:2', '10:3']);
+  assert.equal(n.rows.children.length, 3);
 });

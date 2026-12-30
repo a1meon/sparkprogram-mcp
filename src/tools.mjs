@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { askTag } from './tags.mjs';
 import { storyboardInput } from './storyboard.mjs';
-import { opinionList, reuseList, cutItems, takeInput, timelineSchema, segmentName } from './cuts.mjs';
+import { filmAct, opinionList, originSchema, reuseList, cutItems, takeInput, timelineSchema, segmentName } from './cuts.mjs';
 
 const name = z.string().trim().min(1).max(160);
 const media = z
@@ -19,6 +19,20 @@ const media = z
   )
   .max(36)
   .default([]);
+// A shot that is made again alone can use the files of its earlier version.
+const retakeMedia = z
+  .array(
+    z
+      .strictObject({
+        ...media.def.innerType.element.shape,
+        path: media.def.innerType.element.shape.path.optional(),
+        from: z.string().regex(/^(图片|视频|音频)\d{1,2}$/).optional().describe('仅 retake：沿用原素材，如 图片1'),
+      })
+      .refine((r) => !r.path !== !r.from, 'path 和 from 填一个。'),
+  )
+  .max(36)
+  .default([]);
+const retake = originSchema.optional().describe('只重拍一个旧镜头时传，先看 spark_shot');
 const tag = z
   .strictObject(
     {
@@ -128,7 +142,8 @@ const segment = {
   newSession: name.max(120).optional().describe('新会话名，写明剧名和第几集。同项目同集已有会话时自动沿用'),
   separateSession,
   prompt,
-  references: media,
+  references: retakeMedia,
+  retake,
   replace,
   ...video,
   ...director,
@@ -145,7 +160,7 @@ const segment = {
 };
 const confirmed = {
   checkId: z.string().uuid().describe('用户已同意的 spark_check 返回的 checkId'),
-  references: media.describe('与 spark_check 相同的素材'),
+  references: retakeMedia.describe('与 spark_check 相同的素材'),
 };
 // Loaded with every session. Keep only rules that apply before a tool is
 // chosen. Results carry the next step, and docs/agent-guide.md the details.
@@ -212,6 +227,14 @@ export const tools = {
     },
     'write',
   ),
+  spark_cut_film: tool(
+    '播放器调整成片顺序。',
+    { taskId: takeInput.taskId, act: filmAct },
+    'write',
+  ),
+  spark_cut_shot: tool('播放器读取要重拍的镜头。', { taskId: takeInput.taskId, shot: originSchema.shape.shot }),
+  spark_cut_pick: tool('播放器选择本机素材。', { confirmPick: z.literal(true) }, 'local'),
+  spark_cut_save: tool('播放器保存当前视频。', { ...takeInput, confirmSave: z.literal(true) }, 'write'),
   spark_cut_status: tool('播放器读取导出进度。', { jobId: z.string().uuid() }),
   spark_cut_reveal: tool(
     '播放器打开刚导出的文件夹。',
@@ -397,6 +420,10 @@ export const tools = {
       local: z.boolean().optional().describe('仅明确要求视频副本时用'),
     },
   ),
+  spark_shot: tool(
+    '单独重拍旧镜头前必读：原提示词、素材、参数、时间和成片里的前后镜头。',
+    { taskId, shot: z.number().int().min(1).max(120).describe('该版自己的镜头号') },
+  ),
   spark_download: tool(
     '下载任务视频。' + downloadRule,
     { id: taskId, scrolls, confirmDownload },
@@ -451,6 +478,7 @@ export const tools = {
       replace,
       ...video,
       ...director,
+      retake,
       capability: z
         .enum(['全能参考', '首尾帧', '视频编辑', '视频延长'])
         .optional()

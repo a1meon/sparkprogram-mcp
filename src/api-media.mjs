@@ -97,6 +97,34 @@ export async function upload(api, files, connect = storage) {
   return result;
 }
 
+// Small pictures of files that an earlier task used, for the card only. The
+// storage makes them, and they travel as data, never as a signed address.
+export async function thumbnails(api, files, connect = storage) {
+  if (!files.some((f) => f.key && f.kind !== '音频')) return [];
+  const { store } = await connect(api);
+  const small = { 图片: 'image/resize,m_lfit,w_160/format,jpg', 视频: 'video/snapshot,t_0,f_jpg,w_160,m_fast' };
+  return Promise.all(
+    files.slice(0, 36).map(async ({ key, kind }) => {
+      if (!key || !small[kind]) return;
+      try {
+        const { content } = await store.get(key, { process: small[kind], timeout: 8000 });
+        const type = { ffd8: 'jpeg', '8950': 'png' }[Buffer.from(content).subarray(0, 2).toString('hex')];
+        if (type && content.length < 120000) return 'data:image/' + type + ';base64,' + Buffer.from(content).toString('base64');
+      } catch {
+        // The name is shown instead.
+      }
+    }),
+  );
+}
+// Keys that are certainly gone. Any other failure says nothing about the file.
+export async function missing(api, keys, connect = storage) {
+  const { store } = await connect(api);
+  const found = await Promise.all(
+    keys.map((key) => store.head(key).then(() => false, (e) => e.status === 404 || e.code === 'NoSuchKey')),
+  );
+  return keys.filter((_, i) => found[i]);
+}
+
 export async function verifyMedia(file, kind) {
   const info = await stat(file);
   check(info.size > 0, '文件为空。');

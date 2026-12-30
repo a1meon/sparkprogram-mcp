@@ -202,6 +202,7 @@ export function mountOpinions(get, create, request, send, info, report) {
     fallback();
     draw();
   }
+  const text = (id) => active?.values.get(id)?.trim() ?? '';
   input.oninput = () => {
     if (!active) return;
     active.values.set(shot, input.value);
@@ -281,6 +282,7 @@ export function mountOpinions(get, create, request, send, info, report) {
     }
   };
   return {
+    text,
     select,
     restore,
     reset,

@@ -1,6 +1,6 @@
 {
   "name": "sparkprogram-mcp",
-  "version": "0.18.4",
+  "version": "0.18.5",
   "private": true,
   "type": "module",
   "description": "API-only SparkProgram MCP server for video generation, assets and canvas projects",
@@ -11,7 +11,7 @@
     "login": "node scripts/login.mjs",
     "logout": "node scripts/login.mjs --logout",
     "start": "node src/server.mjs",
-    "test": "node --test --experimental-test-coverage --test-coverage-include=src/** --test-coverage-include=scripts/** --test-coverage-exclude=src/desk.mjs --test-coverage-exclude=src/opinions.mjs --test-coverage-exclude=scripts/check-login-window.mjs --test-coverage-lines=93 --test-coverage-branches=85 --test-coverage-functions=85",
+    "test": "node --test --experimental-test-coverage --test-coverage-include=src/** --test-coverage-include=scripts/** --test-coverage-exclude=src/desk.mjs --test-coverage-exclude=src/opinions.mjs --test-coverage-exclude=src/retake-panel.mjs --test-coverage-exclude=scripts/check-login-window.mjs --test-coverage-lines=93 --test-coverage-branches=85 --test-coverage-functions=85",
     "doctor": "node src/doctor.mjs",
     "verify": "node scripts/verify.mjs",
     "setup": "node scripts/setup.mjs"

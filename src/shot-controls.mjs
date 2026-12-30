@@ -6,11 +6,6 @@ export function clipLabel({ segmentName, paragraphId, version, shot, numbers }) 
   const prefix = segmentName || paragraphId || '未命名片段';
   return prefix + '-' + (version ?? 1) + '-' + (shot === 'whole' ? '整片' : String(numbers?.[shot - 1] ?? shot).padStart(2, '0'));
 }
-export function exportMarks(items, selection) {
-  return items.filter(
-    (v) => selection === 'all' || v.decision === 'keep' || (selection === 'usable' && v.decision === 'maybe'),
-  );
-}
 
 // Only continuous playback skips individual shots already covered by the whole take.
 export function selectedClips(items) {
@@ -405,7 +400,11 @@ export function mountShots(video, root) {
             const at = n > 0 ? await finder.first(from, time, starts[n - 1] + 0.08) : time;
             if (scanner !== s) return;
             const i = starts.indexOf(time);
-            if (i > 0) starts[i] = at;
+            if (i > 0) {
+              // A shot that is already chosen moves with its cut.
+              if (selected === starts[i]) selected = at;
+              starts[i] = at;
+            }
           }
           for (const c of spare) {
             c.time = await finder.narrow(c.from, c.time);

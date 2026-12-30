@@ -1,7 +1,7 @@
 // The player card in a real browser, connected to the real server.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readdir } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { startApp } from '../fixtures/app.mjs';
 import { noBrowser, openBrowser } from '../fixtures/browser.mjs';
@@ -84,6 +84,41 @@ test('the card plays, marks, comments and exports in a real browser', { skip: no
     assert.equal((await readdir(args[0])).length, 3);
     assert.ok(args[0].startsWith(join(site.folder, '海边')));
   });
+  await t.test('the order is changed by dragging, and stays after opening the card again', async () => {
+    if (await inside((d) => d.querySelector('#tray').hidden)) await click('#library');
+    await click('#numbers button:nth-of-type(1)');
+    await click('#keep');
+    await wait('two shots', async () => (await list()).film.cells.length === 2);
+    const order = async () => (await list()).film.cells.map((c) => c.shot);
+    assert.deepEqual(await order(), [1, 2]);
+    await new Promise((r) => setTimeout(r, 400));
+    await card.drag('.take:nth-child(1) b', '.take:nth-child(2) b');
+    await wait('the new order', async () => (await order()).join() === '2,1');
+    assert.deepEqual(await inside((d) => [...d.querySelectorAll('.take b')].map((b) => b.textContent)), ['01', '02']);
+  });
+  await t.test('one shot is handed over for a retake, and nothing is paid', async () => {
+    await click('#whole');
+    assert.equal(await inside((d) => d.querySelector('#remake').disabled), true);
+    await click('#numbers button:nth-of-type(2)');
+    const sent = messages.length;
+    await click('#remake');
+    await wait('the shot', () => inside((d) => !d.querySelector('#retakeSeconds').disabled));
+    assert.match(await text('#retakeTitle'), /V1 镜头 02/);
+    await click('#retakeText');
+    await card.type('回头慢一点');
+    await click('#retakeFrames button');
+    await click('#sendRetake');
+    await wait('the request', () => messages.length > sent);
+    assert.match(messages.at(-1), /只单独重拍一个镜头[\s\S]*V1 镜头 2[\s\S]*任务 ID：900[\s\S]*回头慢一点[\s\S]*spark_shot/);
+    assert.equal(site.paid.length, 1);
+    await click('#closeRetake');
+  });
+  await t.test('only the film on screen is saved', async () => {
+    site.target = join(app.home, '海边8-5-1_V1.mp4');
+    await click('#saveFilm');
+    await wait('the file', () => readFile(site.target).then((b) => b.equals(site.movie), () => false));
+    await wait('the folder button', () => inside((d) => /打开所在文件夹/.test(d.querySelector('#saveFilm').title)));
+  });
   await t.test('nothing scrolls sideways or is cut off in narrow and wide conversations', async () => {
     for (const width of [340, 480, 760, 1100]) {
       await card.width(width);
@@ -91,7 +126,7 @@ test('the card plays, marks, comments and exports in a real browser', { skip: no
       const [inner, page] = await inside((d) => [d.documentElement.scrollWidth, d.documentElement.clientWidth]);
       assert.ok(inner <= page, width + ' px: ' + inner + ' > ' + page);
       const outside = await inside((d) =>
-        [...d.querySelectorAll('.transport button, #ratings button')]
+        [...d.querySelectorAll('.transport button, #ratings button, #shots button')]
           .filter((b) => b.checkVisibility() && (b.getBoundingClientRect().right > d.documentElement.clientWidth + 1 || b.getBoundingClientRect().left < -1))
           .map((b) => b.id),
       );
@@ -113,6 +148,26 @@ test('the card plays, marks, comments and exports in a real browser', { skip: no
     await wait('the film in the old card', () => inside((d) => d.querySelector('video')?.videoWidth === 320), 40000);
     assert.equal(site.paid.length, 1);
     assert.doesNotMatch(await text('#card'), /无法播放|未连接/);
+  });
+  await t.test('a retake is compared with the old shot and played between its neighbours', async () => {
+    const retake = { taskId: '900', shot: 2 };
+    const asked = await chat.call('spark_check', { retake, prompt: '镜头1 花纹慢慢变化' });
+    const draft = await chat.call('spark_prepare', { checkId: asked.checkId });
+    const made = await chat.raw('spark_submit', { ticket: draft.ticket, tag, confirmSpend: true });
+    await card.show(chat, made);
+    await wait('the retake', () => inside((d) => d.querySelector('video')?.videoWidth === 320 && !d.querySelector('#versus').hidden), 40000);
+    assert.equal(await text('#vLabel'), 'V2');
+    await click('#versus');
+    await wait('the old shot', async () => (await text('#vLabel')) === 'V1' && (await time()) >= shots[1] - 0.05);
+    // The state of the preview is shown in the tray.
+    if (await inside((d) => d.querySelector('#tray').hidden)) await click('#library');
+    await click('#context');
+    const label = () => text('#sequence');
+    await wait('the preview', async () => (await label()) === '停止预览');
+    await wait('its end', async () => (await label()) === '预览成片');
+    // A wrong place shows at once. The shot repeats in its own range.
+    await wait('the shot alone', async () => (await time()) >= shots[1] - 0.05 && (await time()) < shots[2] + 0.05);
+    assert.equal(site.paid.length, 2);
   });
   assert.deepEqual(card.problems, [], 'no error in the page');
   assert.deepEqual(site.unexpected, []);

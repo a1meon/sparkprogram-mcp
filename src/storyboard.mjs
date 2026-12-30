@@ -35,35 +35,71 @@ const range = (n, from = 1) => Array.from({ length: n }, (_, i) => from + i);
 // without a mapping, continue the previous one only when the counts agree.
 export function boards(takes, saved) {
   let last,
+    most = 0,
     top = 0;
-  return takes.map((take) => {
+  const list = takes.map((take) => {
+    // One shot made again alone is no storyboard. It has the place of its origin.
+    if (take.origin) return;
     const known = saved.get(take.taskId);
-    let board = known;
+    let board = known && { ...known, known: true };
     if (!board) {
       const n = take.shotCount;
       if (!n) return;
-      if (last?.shots.length === n) board = last;
-      else if (last?.order.length === n) board = { order: last.order, shots: last.order };
+      if (last?.shots.length === n) board = { order: last.order, shots: last.shots, guess: n < most };
+      else if (last?.order.length === n) board = { order: last.order, shots: last.order, guess: n < most };
       else {
         const order = range(n, top + 1);
         board = { order, shots: order };
       }
     }
     top = Math.max(top, ...board.order);
+    most = Math.max(most, board.order.length);
     return (last = board);
   });
+  for (const [i, { origin }] of takes.entries()) {
+    const from = origin && list[takes.findIndex((t) => t.taskId === origin.taskId)];
+    const slot = from?.shots[(origin.shot === 'whole' ? 1 : origin.shot) - 1];
+    if (slot) list[i] = { order: from.order, shots: [slot], single: true };
+  }
+  return list;
 }
 
-// What the user has kept so far, by position in the newest storyboard.
-export function review(takes, list, items) {
-  let i = list.length - 1;
-  while (i >= 0 && !list[i]) i--;
+// The newest storyboard, without shots that were made again alone.
+export const newest = (list) => list.findLastIndex((b) => b && !b.single);
+// All shots of the segment. A version with only some of them must not hide the
+// kept shots of earlier ones, so those keep the place they have in the film.
+export function segmentOrder(order, film) {
+  const known = new Set(film.flat().filter(Number.isInteger));
+  if ([...known].every((slot) => order.includes(slot))) return order;
+  const all = [...known];
+  for (const [i, slot] of order.entries()) {
+    if (all.includes(slot)) continue;
+    const before = order.slice(0, i).findLast((s) => all.includes(s));
+    const after = order.slice(i).find((s) => all.includes(s));
+    all.splice(before ? all.indexOf(before) + 1 : after ? all.indexOf(after) : all.length, 0, slot);
+  }
+  return all;
+}
+// Shots that the user agreed to delete. They leave the film only on request.
+export function deleted(list) {
+  const i = list.findLastIndex((b) => b?.known);
+  if (i < 0) return [];
+  const before = new Set(list.slice(0, i).flatMap((b) => b?.order ?? []));
+  return [...before].filter((slot) => !list.slice(i).some((b) => b?.order.includes(slot)));
+}
+
+// What the user has kept so far, by position in the storyboard of the segment.
+export function review(takes, list, items, film = []) {
+  const i = newest(list);
   if (i < 0) return;
-  const { order, shots: made } = list[i];
+  const { shots: made } = list[i];
+  const order = segmentOrder(list[i].order, film.map((c) => c.slots));
   // A slot is numbered by its storyboard. Its text is in the last take that made
   // it, where a partial take may give it another number.
+  // A shot made again alone counts once it is kept. Before that it is a candidate.
+  const used = (at) => !list[at]?.single || items.some((v) => v.decision === 'keep' && v.taskId === takes[at].taskId);
   const shots = order.map((slot, n) => {
-    const at = list.findLastIndex((b) => b?.shots.includes(slot));
+    const at = list.findLastIndex((b, at) => b?.shots.includes(slot) && used(at));
     const source = { version: takes[at]?.version, shot: list[at]?.shots.indexOf(slot) + 1 };
     return { shot: n + 1, slot, ...(at < 0 ? {} : { source }), adopted: [], backup: [] };
   });
@@ -72,7 +108,7 @@ export function review(takes, list, items) {
     const at = takes.findIndex((t) => t.taskId === item.taskId);
     if (!kind || !list[at]) continue;
     const own = list[at].shots;
-    for (const slot of item.shot === 'whole' ? own : [own[item.shot - 1]]) {
+    for (const slot of item.shot === 'whole' || list[at].single ? own : [own[item.shot - 1]]) {
       const row = shots.find((s) => s.slot === slot);
       const version = takes[at].version;
       if (row && !row[kind].includes(version)) row[kind].push(version);
@@ -80,7 +116,12 @@ export function review(takes, list, items) {
   }
   // Once a revision left kept shots out, that stays the default for this segment.
   if (made.length < order.length)
-    for (const row of shots) if (row.adopted.length) row.reuse = Math.max(...row.adopted);
+    for (const row of shots)
+      if (row.adopted.length) {
+        // The version in the film, which need not be the newest one.
+        const shown = film.find((c) => c.slots.includes(row.slot))?.version;
+        row.reuse = row.adopted.includes(shown) ? shown : Math.max(...row.adopted);
+      }
   const top = Math.max(...list.flatMap((b) => b?.order ?? []));
   return { version: takes[i].version, order, made, shots, top };
 }
@@ -153,7 +194,9 @@ export function planBoard(rows, now, count) {
     lines: [
       '重新生成：' + generated.join('、'),
       kept.length && '沿用已采用、不再生成：' + kept.join('、'),
-      gone.length && '删除：' + old(gone),
+      gone.length &&
+        '删除：' + old(gone) +
+          (gone.some((n) => now.shots[n - 1].adopted.length) ? '（已采用的仍留在成片里，可在选片夹移出）' : ''),
     ].filter(Boolean),
   };
 }
