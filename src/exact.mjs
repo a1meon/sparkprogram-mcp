@@ -48,6 +48,19 @@ export function cutFinder(film, doc) {
     }
     return to;
   }
+  // The first frame after a clear cut that playback noticed by `to`. On a busy
+  // computer the picture lags behind the clock, so `from` may be late as well.
+  // Go back, not past `floor`, until the old shot is really seen.
+  async function first(from, to, floor = 0) {
+    const after = await grab(to);
+    let [start, end, before] = [from, to, await grab(from)];
+    for (let n = 0; n < 5 && frameDistance(before, after) < 0.115 && start > floor; n++) {
+      end = start;
+      start = Math.max(floor, start - 0.12);
+      before = await grab(start);
+    }
+    return frameDistance(before, after) < 0.115 ? narrow(from, to) : narrow(start, end, before, after);
+  }
   // The one clear cut between two times, or undefined.
   async function find(from, to) {
     const steps = Math.max(1, Math.ceil((to - from) / 0.08));
@@ -60,5 +73,5 @@ export function cutFinder(film, doc) {
     if (changes[best] < 0.115 || changes[best] < 1.45 * Math.max(0, ...rest)) return;
     return narrow(times[best], times[best + 1], frames[best], frames[best + 1]);
   }
-  return { narrow, find };
+  return { narrow, first, find };
 }

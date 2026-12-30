@@ -10,51 +10,69 @@ export function mountOpinions(get, create, request, send, info, report) {
   const pad = (n) => String(n).padStart(2, '0');
   const label = (id) => (id === 'whole' ? '整片' : '镜头 ' + pad(info().numberOf(id)));
   const chips = new Map();
-  // Shots that are already kept need not be made again. A shot with a new
-  // opinion always is, and each one is taken from a single version.
+  // Kept shots need not be made again. A shot with a new opinion always is. d.reuse
+  // holds what the user changed here: a version, or 0 to make the shot again.
   function reuse(d) {
-    const { choices = [], slots = [] } = info();
+    const { choices = [], slots = [], partial } = info();
     const edited = new Set([...d.values].filter(([, text]) => text.trim()).map(([shot]) => slots[shot - 1]));
-    const rows = choices.flatMap(({ kept, ...c }) => kept.map((k) => ({ ...c, ...k, locked: edited.has(c.slot) })));
-    for (const [slot, version] of d.reuse)
-      if (!rows.some((r) => r.slot === slot && r.version === version && !r.locked)) d.reuse.delete(slot);
+    const state = choices.map((c) => {
+      const locked = edited.has(c.slot);
+      const wish = d.reuse.get(c.slot);
+      const version = c.kept.some((k) => k.version === wish) ? wish : wish !== 0 && partial ? c.kept[0]?.version : 0;
+      return { ...c, locked, use: locked ? undefined : c.kept.find((k) => k.version === version) };
+    });
     return {
-      rows,
-      chosen: rows.filter((r) => d.reuse.get(r.slot) === r.version),
-      rest: choices.filter((c) => !d.reuse.has(c.slot)).map((c) => pad(c.n)),
+      state,
+      chosen: state.filter((c) => c.use).map(({ n, slot, use }) => ({ n, slot, ...use })),
+      rest: state.filter((c) => !c.use),
+      again: state.filter((c) => !c.use && !c.locked && c.kept.length && (d.reuse.get(c.slot) === 0 || partial)),
     };
   }
   function drawReuse(d) {
-    const { rows, chosen, rest } = d ? reuse(d) : { rows: [], chosen: [], rest: [] };
-    get('reuse').hidden = !rows.length;
-    const nodes = rows.map((r) => {
-      const key = r.slot + ':' + r.version;
-      const chip = chips.get(key) ?? create('button', '', 'chip');
-      chips.set(key, chip);
-      chip.textContent = pad(r.n) + ' · V' + r.version;
-      const on = d.reuse.get(r.slot) === r.version;
-      chip.setAttribute('aria-pressed', String(on));
-      chip.disabled = r.locked || !!d.sending;
-      chip.title = r.locked
-        ? '镜头 ' + pad(r.n) + ' 写了修改意见，会重新生成'
-        : '镜头 ' + pad(r.n) + (on ? ' 沿用 V' : ' 已采用 V') + r.version + (on ? '，不再生成' : '，点一下就不再生成');
-      chip.setAttribute('aria-label', chip.title);
-      chip.onclick = () => {
-        if (on) d.reuse.delete(r.slot);
-        else d.reuse.set(r.slot, r.version);
-        fallback();
-        draw();
-      };
-      return chip;
-    });
+    const { state, chosen, rest, again } = d ? reuse(d) : { state: [], chosen: [], rest: [], again: [] };
+    const kept = state.filter((c) => c.kept.length);
+    get('reuse').hidden = !kept.length;
+    const choose = (pairs) => {
+      for (const [slot, version] of pairs) d.reuse.set(slot, version);
+      changed(d);
+    };
+    const nodes = kept.flatMap((c) =>
+      c.kept.map((k, i) => {
+        const key = c.slot + ':' + k.version;
+        const chip = chips.get(key) ?? create('button', '', 'chip');
+        chips.set(key, chip);
+        const on = c.use === k;
+        const name = '镜头 ' + pad(c.n);
+        // Every chip says what will happen, not only which version was kept.
+        chip.textContent =
+          pad(c.n) +
+          (on ? ' 沿用 V' + k.version : c.use || i ? ' · V' + k.version : c.locked ? ' 按意见重出' : ' 重新生成');
+        chip.setAttribute('aria-pressed', String(on));
+        chip.disabled = c.locked || !!d.sending;
+        chip.title = c.locked
+          ? name + ' 写了修改意见，会重新生成，清空意见后可沿用 V' + k.version
+          : on
+            ? name + ' 沿用 V' + k.version + '，不再生成。点一下改为重新生成'
+            : name + (c.use ? ' 改用 V' : ' 会重新生成。点一下沿用已采用的 V') + k.version;
+        chip.setAttribute('aria-label', chip.title);
+        chip.onclick = () => choose([[c.slot, on ? 0 : k.version]]);
+        return chip;
+      }),
+    );
     const box = get('reuseShots');
     if (box.children.length !== nodes.length || nodes.some((n, i) => n !== box.children[i])) box.replaceChildren(...nodes);
+    const all = get('reuseAll');
+    const free = kept.filter((c) => !c.locked);
+    all.hidden = free.length < 2;
+    all.disabled = !!d?.sending;
+    all.textContent = chosen.length ? '全部重出' : '全部沿用';
+    all.onclick = () => choose(free.map((c) => [c.slot, chosen.length ? 0 : c.kept[0].version]));
     get('reuseNote').textContent = !chosen.length
       ? ''
       : rest.length
-        ? '重新生成 ' + rest.join('、')
-        : '全部已采用，不用再生成';
-    return { chosen, rest };
+        ? '这次生成 ' + rest.map((c) => pad(c.n)).join('、')
+        : '全部沿用，点一下要重出的镜头';
+    return { chosen, rest, again };
   }
   function entries(draft) {
     const order = (v) => (v.shot === 'whole' ? 0 : v.shot);
@@ -70,7 +88,8 @@ export function mountOpinions(get, create, request, send, info, report) {
     d.busy = true;
     d.dirty = false;
     const opinions = entries(d);
-    request('spark_cut_opinions', { taskId: d.taskId, opinionRevision: d.revision, opinions })
+    const reuse = [...d.reuse].map(([slot, version]) => ({ slot, version }));
+    request('spark_cut_opinions', { taskId: d.taskId, opinionRevision: d.revision, opinions, ...(reuse.length ? { reuse } : {}) })
       .then(({ structuredContent }) => {
         d.revision = structuredContent.opinionRevision;
         d.failed = false;
@@ -84,6 +103,13 @@ export function mountOpinions(get, create, request, send, info, report) {
         if (active === d) draw();
       });
   }
+  function changed(d) {
+    d.dirty = true;
+    clearTimeout(d.timer);
+    d.timer = setTimeout(() => flush(d), 550);
+    fallback();
+    draw();
+  }
   function fallback(text = '') {
     output.value = text;
     output.hidden = copy.hidden = !text;
@@ -91,8 +117,8 @@ export function mountOpinions(get, create, request, send, info, report) {
   function draw() {
     const d = active;
     const rows = d ? entries(d) : [];
-    const { chosen, rest } = drawReuse(d);
-    const sent = !!d?.sent && d.sent === JSON.stringify([rows, chosen]);
+    const { chosen, rest, again } = drawReuse(d);
+    const sent = !!d?.sent && d.sent === JSON.stringify([rows, chosen, again.map((c) => c.slot)]);
     const trigger = get('suggest');
     trigger.title = rows.length ? '修改 · ' + rows.length + ' 条意见' : '修改';
     trigger.setAttribute('aria-label', trigger.title);
@@ -119,7 +145,7 @@ export function mountOpinions(get, create, request, send, info, report) {
             : rows.length
               ? '已保存'
               : '';
-    sendButton.disabled = !(rows.length || chosen.length) || (!!chosen.length && !rest.length) || !!d?.sending || sent;
+    sendButton.disabled = !(rows.length || chosen.length || again.length) || (!!chosen.length && !rest.length) || !!d?.sending || sent;
     get('sendLabel').textContent = d?.sending
       ? '正在提交…'
       : sent
@@ -163,6 +189,7 @@ export function mountOpinions(get, create, request, send, info, report) {
     ) {
       d.values = new Map((data.opinions ?? []).map((v) => [v.shot, v.text]));
       d.revision = data.opinionRevision;
+      if (data.reuse) d.reuse = new Map(data.reuse.map((v) => [v.slot, v.version]));
     }
     cache.set(id, d);
     active = d;
@@ -178,37 +205,50 @@ export function mountOpinions(get, create, request, send, info, report) {
   input.oninput = () => {
     if (!active) return;
     active.values.set(shot, input.value);
-    active.dirty = true;
-    clearTimeout(active.timer);
-    const d = active;
-    d.timer = setTimeout(() => flush(d), 550);
-    fallback();
-    draw();
+    changed(active);
   };
   input.onblur = () => flush();
   sendButton.onclick = async () => {
     const d = active;
     if (!d || sendButton.disabled || d.sending) return;
     const rows = entries(d);
-    const { chosen, rest } = reuse(d);
-    if (!rows.length && !chosen.length) return;
-    const { version, paragraphId, segmentName } = info();
+    const { chosen, rest, again } = reuse(d);
+    if (!rows.length && !chosen.length && !again.length) return;
+    const { version, paragraphId, segmentName, slots = [], numberOf } = info();
     const target = [segmentName, paragraphId, version ? 'V' + version : '当前版本']
       .filter(Boolean)
       .join(' · ');
+    // A take that skipped shots counts its own prompt from 1 again. Give both
+    // numbers, so that nobody has to guess which one is meant.
+    // The version on screen comes first, since the opinions are about it.
+    const origin = (c) => (slots.includes(c.slot) ? { version, shot: slots.indexOf(c.slot) + 1 } : c.source);
+    const shifted =
+      slots.some((_, i) => numberOf(i + 1) !== i + 1) ||
+      rest.some((c) => origin(c) && (origin(c).shot !== c.n || origin(c).version !== version));
+    const from = (v, n) => '（V' + v + ' 提示词的镜头 ' + n + '）';
+    const ref = (id) => label(id) + (shifted && id !== 'whole' && version ? from(version, id) : '');
+    const source = (c) => pad(c.n) + (shifted && origin(c) ? from(origin(c).version, origin(c).shot) : '');
     const text = [
       (rows.length
         ? '请按以下意见修改「' + target + '」的视频提示词，保留未提及的内容。'
-        : '请为「' + target + '」重新生成没有采用的镜头，提示词内容保持不变。') + '请先给我修改稿，等我确认后再生成。',
-      ...rows.map((v) => label(v.shot) + '  ' + v.text),
-      ...(chosen.length
+        : '请为「' + target + '」重新生成下面列出的镜头，提示词内容保持不变。') + '请先给我修改稿，等我确认后再生成。',
+      ...(shifted ? ['镜头号都是整段分镜的编号，和播放器一致。括号里是这一镜在对应版本提示词里的编号，按括号找原文。'] : []),
+      ...rows.map((v) => ref(v.shot) + '  ' + v.text),
+      ...(again.length
+        ? ['之前采用过、这次要重新生成：镜头 ' + again.map((c) => pad(c.n)).join('、') + '。旧版和标记都保留。']
+        : []),
+      ...(chosen.length || again.length
         ? [
-            '不再生成，沿用已采用的：' +
-              chosen.map((c) => '镜头 ' + pad(c.n) + ' 用 V' + c.version + '（该版第 ' + c.shot + ' 镜）').join('、'),
-            '需要重新生成：镜头 ' + rest.join('、'),
+            ...(chosen.length
+              ? [
+                  '不再生成，沿用已采用的：' +
+                    chosen.map((c) => '镜头 ' + pad(c.n) + ' 用 V' + c.version + '（该版第 ' + c.shot + ' 镜）').join('、'),
+                ]
+              : []),
+            '需要重新生成：镜头 ' + rest.map(source).join('、'),
             '先用 spark_paragraph 读取本段 storyboard 的规则。请先看相邻镜头的实际画面，判断站位、动作、情绪、道具、服装和光线能不能接上。接不上就补写分镜和人物状态并提醒我。缺了会接错的镜头请强烈建议保留，由我决定。' +
               (rows.some((v) => v.shot === 'whole') ? '整片意见如果会让沿用的镜头不一致，也请提醒我。' : ''),
-            '提示词的镜头从 1 连续编号，修改稿里标明原镜头号。修改稿、衔接提醒和 spark_check 的确认清单放在同一条回复里，我只确认一次。',
+            '提示词的镜头从 1 连续编号，修改稿里标明原镜头号。先发修改稿和衔接提醒，再调 spark_check，我只在弹出的选择框里确认一次。',
           ]
         : []),
     ].join('\n');
@@ -217,7 +257,7 @@ export function mountOpinions(get, create, request, send, info, report) {
     draw();
     try {
       await send(text);
-      d.sent = JSON.stringify([rows, chosen]);
+      d.sent = JSON.stringify([rows, chosen, again.map((c) => c.slot)]);
       if (active === d) report('修改意见已提交到对话。');
     } catch {
       if (active === d) {

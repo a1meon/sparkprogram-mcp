@@ -193,14 +193,18 @@ export function mountDesk(video, root, shots, request, replaceVideo, sendOpinion
     ...identity(current()),
     numberOf,
     slots: takeOf(meta.id)?.slots,
+    // The last revision left kept shots out, so later ones do so by default.
+    partial: (takes.findLast((t) => t.slots)?.slots.length ?? 0) < (board?.length ?? 0),
     choices: (board ?? []).map((slot, i) => {
+      const last = takes.findLast((t) => t.slots?.includes(slot));
+      const source = last && { version: last.version, shot: last.slots.indexOf(slot) + 1 };
       const versions = new Map();
       for (const v of items) {
         const at = takeOf(v.taskId)?.slots?.indexOf(slot) ?? -1;
         if (v.decision !== 'keep' || at < 0 || (v.shot !== 'whole' && v.shot !== at + 1)) continue;
         versions.set(takeOf(v.taskId).version, { version: takeOf(v.taskId).version, shot: at + 1 });
       }
-      return { n: i + 1, slot, kept: [...versions.values()].sort((a, b) => b.version - a.version) };
+      return { n: i + 1, slot, source, kept: [...versions.values()].sort((a, b) => b.version - a.version) };
     }),
   });
   const selection = () =>

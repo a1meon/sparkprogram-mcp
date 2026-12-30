@@ -53,11 +53,17 @@ export const opinionList = z
   )
   .max(121)
   .refine((rows) => new Set(rows.map((r) => r.shot)).size === rows.length);
+// Which kept shots to use again, by storyboard slot. Version 0 means make it again.
+export const reuseList = z
+  .array(z.strictObject({ slot: z.number().int().min(1).max(100000), version: z.number().int().min(0).max(999) }))
+  .max(240);
 async function opinionData(store, session, id) {
   const key = timelineKey(session, id);
   const file = join(store.dir, 'opinions-' + key + '.json');
   const opinions = (await readPrivate(file, opinionList)) ?? [];
-  return { file, opinions, opinionRevision: hash([key, opinions]) };
+  const reuseFile = join(store.dir, 'reuse-' + key + '.json');
+  const reuse = await readPrivate(reuseFile, reuseList).catch(() => undefined);
+  return { file, opinions, opinionRevision: hash([key, opinions]), reuseFile, reuse };
 }
 export const timelineSchema = z
   .strictObject({
@@ -371,9 +377,10 @@ export async function cutAction(
     return { opened: true };
   }
   if (tool === 'spark_cut_opinions') {
-    const { file, opinionRevision } = await opinionData(store, api.session, a.taskId);
+    const { file, opinionRevision, reuseFile } = await opinionData(store, api.session, a.taskId);
     check(opinionRevision === a.opinionRevision, '修改意见已更新，请先刷新本版。');
     await writePrivate(file, a.opinions);
+    if (a.reuse) await writePrivate(reuseFile, a.reuse);
     return { opinionRevision: hash([timelineKey(api.session, a.taskId), a.opinions]) };
   }
   if (tool === 'spark_cut_name') {
@@ -445,7 +452,7 @@ export async function cutAction(
       ...(board ? { board } : {}),
       ...(a.taskId
         ? {
-            ...(notes ? { opinions: notes.opinions, opinionRevision: notes.opinionRevision } : {}),
+            ...(notes ? { opinions: notes.opinions, opinionRevision: notes.opinionRevision, reuse: notes.reuse } : {}),
             timelineKey: timelineKey(api.session, a.taskId),
             timeline: saved?.taskId === a.taskId ? saved : undefined,
           }

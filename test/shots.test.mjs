@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mountShots, detectCuts } from '../src/shot-controls.mjs';
+import { cutFinder } from '../src/exact.mjs';
 import { shotTimeline, shotCount, previewTask } from '../src/playback.mjs';
 import { tools } from '../src/tools.mjs';
 
@@ -464,4 +465,30 @@ test('manual cuts are usable with no frame access, duplicate cuts are ignored an
   nodes['#merge'].click();
   assert.equal(list.children.length, 1);
   assert.equal(video.loop, true);
+});
+
+test('a cut noticed late on a busy computer still ends up on its first frame', async () => {
+  // Three plain shots at 24 frames a second, cut at 1.5 and 3 seconds.
+  const film = {
+    set currentTime(time) {
+      this.at = Math.floor(time * 24 + 1e-6) / 24;
+      queueMicrotask(() => this.onseeked());
+    },
+  };
+  const context = {
+    drawImage() {},
+    getImageData() {
+      const shade = film.at < 1.5 ? 20 : film.at < 3 ? 140 : 240;
+      return { data: new Uint8ClampedArray(40 * 24 * 4).fill(shade) };
+    },
+  };
+  const finder = cutFinder(film, { createElement: () => ({ getContext: () => context }) });
+  const near = (value, wanted) => assert.ok(Math.abs(value - wanted) < 0.011, value + ' is not ' + wanted);
+  near(await finder.first(1.45, 1.55), 1.5);
+  // The clock had already passed the cut while the old picture was on screen.
+  near(await finder.first(1.56, 1.66), 1.5);
+  near(await finder.first(3.2, 3.3, 1.58), 3);
+  // Without an older shot in reach the noticed place stays.
+  const kept = await finder.first(2, 2.1, 1.9);
+  assert.ok(kept > 1.99 && kept < 2.11);
 });

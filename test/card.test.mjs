@@ -36,9 +36,10 @@ test('the card plays, marks, comments and exports in a real browser', { skip: no
   // The submission card turns into the player by itself.
   await wait('the film in the card', () => inside((d) => d.querySelector('video')?.videoWidth === 320));
   await wait('all shot numbers', () => inside((d, n) => d.querySelectorAll('#numbers button:not([disabled])').length === n, shots.length), 40000);
-  await wait('the measured cuts', async () => (await list()).timeline?.shotStarts?.length === 3, 40000);
+  // Rough cuts are saved first and corrected to the frame right after.
+  await wait('the measured cuts', async () => (await list()).timeline?.exact, 40000);
   const { shotStarts } = (await list()).timeline;
-  shotStarts.forEach((at, i) => assert.ok(Math.abs(at - shots[i]) < 0.09, 'cut ' + i + ' at ' + at));
+  shotStarts.forEach((at, i) => assert.ok(Math.abs(at - shots[i]) < 0.05, 'cut ' + i + ' at ' + at));
 
   await t.test('playing moves on, and a shot number jumps to its place', async () => {
     if (await inside((d) => d.querySelector('video').paused)) await click('#toggle');

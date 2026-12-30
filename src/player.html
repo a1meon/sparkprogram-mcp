@@ -1088,7 +1088,17 @@
         gap: 2px 8px;
       }
       #deck #reuseNote {
+        flex: 1;
         color: var(--muted);
+      }
+      #deck #reuseAll {
+        min-height: 0;
+        padding: 0 2px;
+        color: var(--muted);
+        font-size: 11px;
+      }
+      #deck #reuseAll:hover {
+        color: var(--ink);
       }
       #deck #reuseShots {
         display: flex;
@@ -1104,6 +1114,9 @@
         border: 1px solid var(--line);
         border-radius: 7px;
         font-variant-numeric: tabular-nums;
+      }
+      #deck #ideas .chip[aria-pressed='false'] {
+        border-style: dashed;
       }
       #deck #ideas .chip[aria-pressed='true'] {
         color: var(--green);
@@ -1988,8 +2001,10 @@
           <div id="ideaRows" role="group" aria-label="本版修改意见，点击切换镜头"></div>
           <textarea id="copyText" aria-label="待发送意见" readonly hidden></textarea>
           <button id="copyIdeas" hidden>复制意见</button>
-          <div id="reuse" role="group" aria-label="不再生成已采用的镜头" hidden>
-            <div class="reuseHead"><span>不再生成已采用的镜头</span><span id="reuseNote" role="status"></span></div>
+          <div id="reuse" role="group" aria-label="已采用的镜头，沿用或重新生成" hidden>
+            <div class="reuseHead">
+              <span>已采用的镜头</span><span id="reuseNote" role="status"></span><button id="reuseAll" hidden></button>
+            </div>
             <div id="reuseShots"></div>
           </div>
           <button id="sendIdeas" class="primary" disabled>

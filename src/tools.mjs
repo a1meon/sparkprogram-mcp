@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { askTag } from './tags.mjs';
 import { storyboardInput } from './storyboard.mjs';
-import { opinionList, cutItems, takeInput, timelineSchema, segmentName } from './cuts.mjs';
+import { opinionList, reuseList, cutItems, takeInput, timelineSchema, segmentName } from './cuts.mjs';
 
 const name = z.string().trim().min(1).max(160);
 const media = z
@@ -184,7 +184,7 @@ export const tools = {
   ),
   spark_cut_opinions: tool(
     '播放器保存修改意见。',
-    { taskId: takeInput.taskId, opinionRevision: revision, opinions: opinionList },
+    { taskId: takeInput.taskId, opinionRevision: revision, opinions: opinionList, reuse: reuseList.optional() },
     'write',
   ),
   spark_cut_name: tool(

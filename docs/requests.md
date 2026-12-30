@@ -1,6 +1,6 @@
 # SparkAI 网站请求与返回字段
 
-**SparkProgram MCP 0.18.3 仅通过接口访问 SparkAI。** 登录使用本机独立窗口，生成、进度查询和画布读写直接请求服务端，不启动浏览器。工具列表及参数示例见 [README](https://github.com/a1meon/sparkprogram-mcp#readme)。
+**SparkProgram MCP 0.18.4 仅通过接口访问 SparkAI。** 登录使用本机独立窗口，生成、进度查询和画布读写直接请求服务端，不启动浏览器。工具列表及参数示例见 [README](https://github.com/a1meon/sparkprogram-mcp#readme)。
 
 ## MCP 常用操作与接口
 
@@ -44,7 +44,7 @@
 | `spark_cut_list` | 按账号和空间读取 `items`、`revision`、同段 `takes`、最近播放的 `recent` 和来源索引 `catalog`。指定任务时还返回 `timelineKey` 和已有的 `timeline`。按同一会话或画布节点内的同一段落和 `supersedes` 修订顺序计算 `version`。凭任务 ID 恢复已关联的段落 ID，不改动标记，也不将会话 ID 或提示词发给播放器。 |
 | `spark_cut_play` | 核对原任务，向原卡提供所选版本的播放信息。普通会话旧任务缺少镜头数时，优先读取该任务已知的分镜信息，必要时按原会话和任务 ID 补查历史，不切换当前会话。 |
 | `spark_cut_fullscreen` | 只接受经过核对的任务定位信息、播放参数和 `confirmFullscreen: true`。临时链接由服务端取得，通过私有管道交给 macOS AVPlayer 或 Windows MediaElement。 |
-| `spark_cut_opinions` | 按当前任务、账号和空间保存 `opinions`。用 `spark_cut_list` 返回的 `opinionRevision` 检查冲突。每条包含 `shot`（整片用 `whole`）和 `text`，不影响选片、备注或生成。 |
+| `spark_cut_opinions` | 按当前任务、账号和空间保存 `opinions`。用 `spark_cut_list` 返回的 `opinionRevision` 检查冲突。每条包含 `shot`（整片用 `whole`）和 `text`。可选的 `reuse` 保存已采用镜头的选择，`version` 为 0 表示重新生成。不影响选片、备注或生成。 |
 | `spark_cut_timeline` | 按 `key` 核对账号、空间及任务，单独保存 `timeline` 的任务 ID、时长、镜头起点、估算切点与手动校准标志，不改变选片版本。 |
 | `spark_cut_name` | 按任务与 `key` 验证当前账号和空间后保存本段 `segmentName`。使用项目简称加集、场、段编号。播放器按生成版次和镜头号补齐名称。准备视频草稿时也可传此字段，只有提交成功后才在本机记录，不进入 SparkAI 请求。 |
 | `spark_cut_edit` | 按 `revision` 保存顺序、起止秒、备注和 `keep`、`maybe` 两档，兼容旧记录里的 `drop`。整片使用 `shot: "whole"`，单镜用从 1 开始的序号。旧卡片可带 `baseItems` 合并无冲突的单项变更。 |

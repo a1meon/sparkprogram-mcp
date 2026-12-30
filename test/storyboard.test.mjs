@@ -10,6 +10,8 @@ process.env.SPARK_UPLOAD_ROOTS = dir;
 const { Runtime } = await import('../src/runtime.mjs');
 const { ReceiptStore } = await import('../src/receipts.mjs');
 const { ParagraphStore } = await import('../src/paragraphs.mjs');
+const { storyboardOf } = await import('../src/cuts.mjs');
+const { reviewSummary } = await import('../src/storyboard.mjs');
 after(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 }));
 
 const png = Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'), Buffer.alloc(32)]);
@@ -64,7 +66,12 @@ async function service(t) {
   await call('spark_sessions', {});
   const submit = (draft) =>
     call('spark_submit', { ticket: draft.ticket, tag, confirmSpend: true, autoDeliver: false });
-  return { site, call, submit };
+  // What spark_paragraph tells the conversation about the shots of a segment.
+  const told = async (paragraphId) => {
+    const { paragraphs, api } = runtime.clients.get(client);
+    return reviewSummary(await storyboardOf(paragraphs, api.session, { paragraphId }));
+  };
+  return { site, call, submit, told };
 }
 
 const lines = (n) => Array.from({ length: n }, (_, i) => '镜头' + (i + 1) + '：海浪').join('\n');
@@ -106,7 +113,8 @@ async function reviewed(t) {
 }
 
 test('kept shots are left out, and every number stays consecutive', async (t) => {
-  const { site, call, submit, list, revise, v2 } = await reviewed(t);
+  const { site, call, submit, list, revise, told, v2 } = await reviewed(t);
+  assert.ok((await told(v2.paragraphId)).shots.every((s) => !s.reuse), 'the first time it is asked');
   const storyboard = [{ from: [1], reuse: 1 }, { from: [2] }, { from: [3] }, { from: [4], reuse: 2 }, { from: [5], reuse: 2 }];
   const { checkId, question } = await revise(storyboard, 2);
   assert.match(question.text, /重新生成：镜头 1（原 02）、镜头 2（原 03）/);
@@ -126,6 +134,17 @@ test('kept shots are left out, and every number stays consecutive', async (t) =>
     storyboard: [{ from: [1], reuse: 1 }, { from: [2] }, { from: [4], reuse: 2 }],
   });
   assert.match(again.question.text, /重新生成：镜头 1（原 02）/);
+  // The conversation is told what stays out and where each shot's text is.
+  assert.deepEqual(
+    (await told('SD-BBBBB9')).shots.map((s) => [s.shot, s.source, s.reuse]),
+    [
+      [1, 'V2 提示词镜头 1', 'V1'],
+      [2, 'V3 提示词镜头 1', undefined],
+      [3, 'V3 提示词镜头 2', undefined],
+      [4, 'V2 提示词镜头 4', 'V2'],
+      [5, 'V2 提示词镜头 5', 'V2'],
+    ],
+  );
   assert.match(again.question.text, /删除：原 03＋05/);
   assert.ok(v2);
 });

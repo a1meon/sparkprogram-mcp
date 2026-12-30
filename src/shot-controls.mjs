@@ -401,7 +401,8 @@ export function mountShots(video, root) {
           .slice(0, Math.max(0, wanted - starts.length));
         try {
           for (const [time, from] of cuts) {
-            const at = starts.includes(time) ? await finder.narrow(from, time) : time;
+            const n = starts.indexOf(time);
+            const at = n > 0 ? await finder.first(from, time, starts[n - 1] + 0.08) : time;
             if (scanner !== s) return;
             const i = starts.indexOf(time);
             if (i > 0) starts[i] = at;

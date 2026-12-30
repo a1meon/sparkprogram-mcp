@@ -20,7 +20,7 @@ const shot = z.number().int().min(1).max(120);
 export const storyboardInput = z
   .array(
     z.strictObject({
-      from: z.array(shot).min(1).max(8).optional().describe('原镜头号，合并时写多个，新增不传'),
+      from: z.array(shot).min(1).max(8).optional().describe('整段分镜里的原镜头号，不是上一版提示词的编号，合并时写多个，新增不传'),
       reuse: z.number().int().min(1).max(999).optional().describe('不再生成，沿用第几版已采用的镜头'),
       bridge: z.literal(true).optional().describe('与 reuse 同传：仍生成一遍来带出站位，成片用旧镜头'),
     }),
@@ -60,7 +60,13 @@ export function review(takes, list, items) {
   while (i >= 0 && !list[i]) i--;
   if (i < 0) return;
   const { order, shots: made } = list[i];
-  const shots = order.map((slot, n) => ({ shot: n + 1, slot, adopted: [], backup: [] }));
+  // A slot is numbered by its storyboard. Its text is in the last take that made
+  // it, where a partial take may give it another number.
+  const shots = order.map((slot, n) => {
+    const at = list.findLastIndex((b) => b?.shots.includes(slot));
+    const source = { version: takes[at]?.version, shot: list[at]?.shots.indexOf(slot) + 1 };
+    return { shot: n + 1, slot, ...(at < 0 ? {} : { source }), adopted: [], backup: [] };
+  });
   for (const item of items) {
     const kind = { keep: 'adopted', maybe: 'backup' }[item.decision];
     const at = takes.findIndex((t) => t.taskId === item.taskId);
@@ -72,23 +78,30 @@ export function review(takes, list, items) {
       if (row && !row[kind].includes(version)) row[kind].push(version);
     }
   }
+  // Once a revision left kept shots out, that stays the default for this segment.
+  if (made.length < order.length)
+    for (const row of shots) if (row.adopted.length) row.reuse = Math.max(...row.adopted);
   const top = Math.max(...list.flatMap((b) => b?.order ?? []));
   return { version: takes[i].version, order, made, shots, top };
 }
 // Travels with the state of the shots, so it costs nothing in other work.
 export const revisionRules = [
+  'shot 是整段分镜里的编号，播放器和用户说的镜头号都是它，storyboard 的 from 也填它。source 是这一镜最近一次的提示词在哪一版、是那版提示词里的镜头几。两者不同时按 source 找原文来改，不要改错镜头。spark_watch 的 shot 也用 source 里的编号，并传那一版的 taskId。',
+  'reuse 是用户之前已选不再生成的，没有新要求就继续沿用，不重复询问。用户要重出或对它提了意见，就重新生成，旧版保留。',
   '只有 adopted 能沿用。只有 backup 或没标记的镜头要重新生成。写了修改意见的镜头也要重新生成。',
   '跳过镜头前，先用 spark_watch 看前后镜头的画面，核对站位、朝向、动作、情绪、道具、服装和光线。接不上就改写下一个要生成的镜头，写清人物起始位置、姿势和情绪，并填 continuity.adjusted。',
   '准备跳过或删除的镜头里，缺了会让站位或剧情接错的，填 continuity.keep 强烈建议保留，并在 storyboard 用 bridge 让它一起生成来带出站位，成片仍用旧镜头。用户坚持就照做。',
   '两个沿用的镜头本身接不上时直接指出，建议重出其中一个。整片意见会让沿用的镜头不一致时也要提醒。',
   '用户说删掉某镜而它已采用时，先问清是成片里不要，还是沿用旧的不再生成。整段重写时 storyboard 每镜都不写 from。',
   '不相邻的镜头放在同一次生成，每镜单独写起始状态。总时长不足模型最短时长时，先带上相邻镜头，再适当加长。',
-  '提示词的镜头从 1 连续编号，不用 A、B。警告、修改稿、参数放在同一条回复，只确认一次。',
+  '提示词的镜头从 1 连续编号，不用 A、B。先发修改稿和警告，再调 spark_check，参数只在选择框里确认一次。',
 ];
 export const reviewSummary = ({ version, shots }) => ({
   version: 'V' + version,
-  shots: shots.map(({ shot, adopted, backup }) => ({
+  shots: shots.map(({ shot, source, reuse, adopted, backup }) => ({
     shot,
+    ...(source ? { source: 'V' + source.version + ' 提示词镜头 ' + source.shot } : {}),
+    ...(reuse ? { reuse: 'V' + reuse } : {}),
     ...(adopted.length ? { adopted: adopted.map((v) => 'V' + v) } : {}),
     ...(backup.length ? { backup: backup.map((v) => 'V' + v) } : {}),
   })),

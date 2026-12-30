@@ -45,6 +45,7 @@ function fixture(
     fullFailure = false,
     messageFailure = false,
     opinions = new Map(),
+    reused = new Map(),
     hostContext,
     waits = false,
     others,
@@ -187,9 +188,11 @@ function fixture(
           timeline: timelines.get(a.taskId),
           opinions: opinions.get(a.taskId) ?? [],
           opinionRevision: 'a'.repeat(64),
+          reuse: reused.get(a.taskId),
         };
       else if (name === 'spark_cut_opinions') {
         opinions.set(a.taskId, a.opinions);
+        if (a.reuse) reused.set(a.taskId, a.reuse);
         data = { opinionRevision: 'b'.repeat(64) };
       } else if (name === 'spark_cut_timeline') {
         assert.equal(a.key, a.timeline.taskId.padStart(64, '0'));
@@ -1483,49 +1486,130 @@ const boarded = {
     { ...takes[1], version: 2, slots: [2, 3, 4], numbers: [2, 3, 4] },
   ],
 };
-test('kept shots can be left out of the next revision, one version per shot, and an edited shot never', async () => {
+const reuse = (n) => ({
+  chips: () => n.reuseShots.children,
+  texts: () => n.reuseShots.children.map((c) => c.textContent),
+  on: () => n.reuseShots.children.filter((c) => c['aria-pressed'] === 'true').map((c) => c.textContent),
+});
+const sentText = (messages) => messages.filter((m) => m.method === 'ui/message').at(-1).params.content[0].text;
+
+test('the first time kept shots are left out only on request, one version per shot, and an edited shot never', async () => {
   const none = fixture(true, boarded);
   await flush();
   none.n.suggest.click();
   assert.equal(none.n.reuse.hidden, true, 'nothing to choose without a kept shot');
 
-  const initial = [clip('10', 1), clip('10', 2), clip('11', 1), clip('11', 3), { ...clip('10', 3), decision: 'maybe' }];
-  const { n, messages } = fixture(true, { ...boarded, initial });
+  // Both takes hold the whole storyboard: nothing was left out so far.
+  const versions = [
+    { ...takes[0], version: 1, slots: [1, 2, 3] },
+    { ...takes[1], version: 2, slots: [1, 2, 3] },
+  ];
+  const initial = [clip('10', 1), clip('10', 2), clip('11', 2)];
+  const { n, messages } = fixture(true, { board: [1, 2, 3], versions, initial });
   await flush();
   n.suggest.click();
-  const chips = () => n.reuseShots.children;
-  const on = () => chips().filter((c) => c['aria-pressed'] === 'true').map((c) => c.textContent);
-  assert.deepEqual(chips().map((c) => c.textContent), ['01 · V1', '02 · V2', '02 · V1', '04 · V2']);
-  assert.deepEqual(on(), []);
+  const { chips, texts, on } = reuse(n);
+  assert.deepEqual(texts(), ['01 重新生成', '02 重新生成', '02 · V1']);
   assert.equal(n.sendIdeas.disabled, true);
-  for (const i of [0, 1, 2, 3]) chips()[i].click();
-  assert.deepEqual(on(), ['01 · V1', '02 · V1', '04 · V2']);
-  assert.equal(n.reuseNote.textContent, '重新生成 03');
+  for (const i of [0, 1, 2]) chips()[i].click();
+  assert.deepEqual(texts(), ['01 沿用 V1', '02 · V2', '02 沿用 V1']);
+  assert.equal(n.reuseNote.textContent, '这次生成 03');
   assert.equal(n.sendIdeas.disabled, false, 'no opinion is needed');
   n.numbers.children[1].click();
   n.changeText.value = '转身慢一点';
   n.changeText.oninput();
-  assert.deepEqual(on(), ['01 · V1', '04 · V2']);
+  assert.deepEqual(on(), ['01 沿用 V1']);
   assert.ok(chips()[1].disabled && chips()[2].disabled);
-  assert.match(chips()[1].title, /会重新生成/);
-  assert.equal(n.reuseNote.textContent, '重新生成 02、03');
+  assert.equal(chips()[1].textContent, '02 按意见重出');
+  assert.equal(n.reuseNote.textContent, '这次生成 02、03');
   n.sendIdeas.click();
   await flush();
-  const [{ params }] = messages.filter((m) => m.method === 'ui/message');
-  const { text } = params.content[0];
+  const text = sentText(messages);
   assert.match(text, /镜头 02  转身慢一点/);
-  assert.match(text, /不再生成，沿用已采用的：镜头 01 用 V1（该版第 1 镜）、镜头 04 用 V2（该版第 3 镜）/);
-  assert.match(text, /需要重新生成：镜头 02、03/);
+  assert.match(text, /不再生成，沿用已采用的：镜头 01 用 V1（该版第 1 镜）/);
   assert.match(text, /站位、动作、情绪.*强烈建议保留，由我决定/);
   assert.match(text, /从 1 连续编号/);
+  // Without the opinion the earlier choice is back.
+  n.changeText.value = '';
+  n.changeText.oninput();
+  assert.deepEqual(on(), ['01 沿用 V1', '02 沿用 V1']);
 });
+
+test('after a partial revision kept shots stay out by themselves, and any of them can be made again', async () => {
+  // V2 left out shot 1. Its shots 2 to 4 are 1 to 3 in its own prompt.
+  const initial = [clip('10', 1), clip('11', 1)];
+  const reused = new Map();
+  const { n, messages } = fixture(true, { ...boarded, initial, start: takes[1], reused });
+  await flush();
+  n.suggest.click();
+  const { chips, on } = reuse(n);
+  assert.deepEqual(on(), ['01 沿用 V1', '02 沿用 V2'], 'nothing has to be chosen again');
+  assert.equal(n.reuseNote.textContent, '这次生成 03、04');
+
+  // An opinion names both numbers, so nobody corrects shot 2 of the prompt.
+  n.numbers.children[1].click();
+  n.changeText.value = '慢一点';
+  n.changeText.oninput();
+  n.sendIdeas.click();
+  await flush();
+  let text = sentText(messages);
+  assert.match(text, /镜头号都是整段分镜的编号/);
+  assert.match(text, /镜头 03（V2 提示词的镜头 2）  慢一点/);
+  assert.match(text, /需要重新生成：镜头 03（V2 提示词的镜头 2）、04（V2 提示词的镜头 3）/);
+
+  // The user changes their mind about shot 1. Its text is in the prompt of V1.
+  chips()[0].click();
+  assert.equal(chips()[0].textContent, '01 重新生成');
+  assert.equal(n.sendIdeas.disabled, false);
+  n.sendIdeas.click();
+  await flush();
+  text = sentText(messages);
+  assert.match(text, /之前采用过、这次要重新生成：镜头 01。旧版和标记都保留/);
+  assert.match(text, /需要重新生成：镜头 01（V1 提示词的镜头 1）、03/);
+  assert.match(text, /沿用已采用的：镜头 02 用 V2（该版第 1 镜）/);
+  await new Promise((r) => setTimeout(r, 600));
+  assert.deepEqual(reused.get('11'), [{ slot: 1, version: 0 }]);
+  // A card opened later shows the same choice.
+  const later = fixture(true, { ...boarded, initial, start: takes[1], reused: new Map(reused) });
+  await flush();
+  later.n.suggest.click();
+  assert.deepEqual(reuse(later.n).texts(), ['01 重新生成', '02 沿用 V2']);
+
+  // Everything again, and back.
+  assert.equal(n.reuseAll.textContent, '全部重出');
+  n.reuseAll.click();
+  assert.deepEqual(on(), []);
+  n.sendIdeas.click();
+  await flush();
+  text = sentText(messages);
+  assert.doesNotMatch(text, /沿用已采用的/);
+  assert.match(text, /需要重新生成：镜头 01（V1 提示词的镜头 1）、02（V2 提示词的镜头 1）、03/);
+  assert.equal(n.reuseAll.textContent, '全部沿用');
+  n.reuseAll.click();
+  assert.deepEqual(on(), ['01 沿用 V1', '02 沿用 V2']);
+});
+
+test('an opinion on an older version names one source per shot', async () => {
+  const { n, messages } = fixture(true, { ...boarded, initial: [clip('10', 1)] });
+  await flush();
+  n.suggest.click();
+  n.numbers.children[2].click();
+  n.changeText.value = '慢一点';
+  n.changeText.oninput();
+  n.sendIdeas.click();
+  await flush();
+  const text = sentText(messages);
+  assert.match(text, /镜头 03（V1 提示词的镜头 3）  慢一点/);
+  // Shot 4 was only ever made in V2.
+  assert.match(text, /需要重新生成：镜头 02（V1 提示词的镜头 2）、03（V1 提示词的镜头 3）、04（V2 提示词的镜头 3）/);
+});
+
 test('nothing is sent when every shot is already kept', async () => {
   const initial = [clip('10', 1), clip('10', 2), clip('10', 3), clip('11', 3)];
   const { n } = fixture(true, { ...boarded, initial });
   await flush();
   n.suggest.click();
-  for (const chip of n.reuseShots.children) chip.click();
-  assert.match(n.reuseNote.textContent, /全部已采用/);
+  assert.match(n.reuseNote.textContent, /全部沿用/);
   assert.equal(n.sendIdeas.disabled, true);
 });
 test('the preview follows the storyboard, and a partial take shows its original shot numbers', async () => {
