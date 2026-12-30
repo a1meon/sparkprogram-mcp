@@ -106,11 +106,18 @@
 - 返回 `clientNote` 时如实告诉用户客户端版本过旧，同意后用 `spark_update` 传 `target: "client"`。
 - 客户端已是最新版仍不显示时，调用 `spark_health`，把 `videoDisplay` 和 `recentDeliveries` 告诉用户。
 
+## 更新 SparkProgram MCP
+
+- 用户明确要求更新时调用 `spark_update` 并传 `confirmUpdate: true`。只有明确要求更新客户端本身时才传 `target: "client"`。
+- `activeVersion` 是当前连接运行的版本。若 `reloadPending` 为真，等其他调用结束后用 `spark_health` 核对。自动切换成功后无需重启 GPT，也不要重发任务。
+- 首次从 0.19.0 之前升级，或切换失败且 `restartRequired` 为真时，请用户重新连接一次 SparkProgram MCP。旧卡片仍显示旧界面时重新调出视频。
+
 ## 费用
 
 - `spark_delivery` 返回 `spend` 时，最终回复原样附上 `spend.text`。其中的费用提醒只出现一次，不能省略。
 - 用户问花了多少钱、用了多少 token 时用 `spark_spend`。要改提醒金额时传 `remindEvery`，关闭传 0。
-- 金额是按火山引擎刊例价的估算，不要说成 SparkAI 的实际扣费。
+- 按火山引擎 Seedance 官方价自动估算。不得向用户询问每百万 token 单价。金额与 SparkAI 的实际扣费可能有差异。
+- 有 `prices.warning` 时说明暂估依据。若有 `unpriced`，说明待补算的条数，保留 token 用量，金额只报已核算部分。后续查询自动尝试补算。
 
 ## 画布
 

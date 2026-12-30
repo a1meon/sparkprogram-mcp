@@ -122,7 +122,7 @@
 git pull --ff-only
 ```
 
-然后运行 `npm ci --ignore-scripts` 和 `npm run verify`，再重启客户端。
+然后运行 `npm ci --ignore-scripts` 和 `npm run verify`，再重新连接 SparkProgram MCP。
 
 装过测试分支的，先运行 `git switch main`，再按上面的步骤更新。首次安装见 [README](../README.md#安装步骤)。
 
@@ -134,7 +134,7 @@ git pull --ff-only
 git switch --detach 7afc190
 ```
 
-然后运行 `npm ci --ignore-scripts` 并重启客户端。用 `git switch main` 回到新版。两版共用登录状态、段落和选片记录，原版会忽略新增的 `receipt-*.json`。
+然后运行 `npm ci --ignore-scripts` 并重新连接 SparkProgram MCP。用 `git switch main` 回到新版。两版共用登录状态、段落和选片记录，原版会忽略新增的 `receipt-*.json`。
 
 ## 重新测量
 

@@ -719,8 +719,9 @@ export class ApiRuntime {
         task = { ...task, model: task.model ?? row?.model, resolution: task.resolution ?? row?.resolution };
       }
       let model = record.model ?? task.model;
+      if (!/seedance/i.test(model) && /seedance/i.test(task.model)) model = task.model;
       if (model && !/seedance/i.test(model))
-        model = (await models(this.api)).find((m) => !m.draft && m.endpoint === model)?.label ?? model;
+        model = (await models(this.api).catch(() => [])).find((m) => !m.draft && m.endpoint === model)?.label ?? model;
       return {
         taskId,
         at: record.submittedAt ?? madeAt(task),
@@ -737,12 +738,17 @@ export class ApiRuntime {
   async spending({ period, remindEvery, taskId }) {
     check(this.spend, '本机没有费用记录。');
     const { session } = this.api;
-    const known = await this.spend.known(session);
+    const { known, incomplete } = await this.spend.taskIndex(session);
     const over = ['failed', 'cancelled', 'expired'];
     const rows = this.receipts
       ? await this.receipts.list(session, (r) => r.isVideo && r.taskId && !over.includes(r.state) && !known.has(r.taskId))
       : [];
-    if (taskId && !known.has(taskId) && !rows.some((r) => r.taskId === taskId)) rows.unshift({ taskId });
+    // Imported web tasks can have a token ledger entry but no local receipt.
+    // Prioritize new receipts and fill missing metadata on subsequent queries.
+    const listed = new Set(rows.map((r) => r.taskId));
+    for (const id of incomplete.keys())
+      if (!listed.has(id)) rows.push({ taskId: id });
+    if (taskId && !known.has(taskId) && !listed.has(taskId) && !incomplete.has(taskId)) rows.unshift({ taskId });
     if (taskId) rows.sort((a, b) => (b.taskId === taskId) - (a.taskId === taskId));
     const batch = rows.slice(0, 40);
     let unread = 0;
@@ -751,10 +757,14 @@ export class ApiRuntime {
         try {
           const task = await pollTask(this.api, r.taskId, !!r.scope?.canvasId);
           const state = taskState(task.status);
-          if (state === 'ready') await (tokensOf(task) ? this.charge(task, r) : unread++);
-          else check(r.taskId !== taskId, '这个任务还没有生成成功，没有费用。');
+          if (state === 'ready') {
+            const saved = incomplete.get(r.taskId);
+            if (tokensOf(task)) await this.charge(task, r);
+            else if (saved) await this.charge({ ...task, usageCompletionTokens: saved.tokens }, r);
+            else unread++;
+          } else check(r.taskId !== taskId, '这个任务还没有生成成功，没有费用。');
         } catch (error) {
-          if (r.taskId === taskId) throw error;
+          if (r.taskId === taskId && !incomplete.has(r.taskId)) throw error;
           unread++;
         }
       }
@@ -762,13 +772,16 @@ export class ApiRuntime {
     await Promise.all([next(), next(), next(), next()]);
     await this.spend.reprice(session).catch(() => {});
     const result = await this.spend.summary(session, { period, remindEvery, taskId });
-    check(!taskId || result.task, 'SparkAI 没有返回这个任务的 token 消耗。');
+    check(!taskId || result.task, 'SparkAI 未返回该任务的 token 用量，待后续查询补算，无需询问单价。');
     return {
       ...result,
       ...(rows.length > 40 ? { waiting: rows.length - 40 } : {}),
       ...(unread ? { unread } : {}),
       next:
-        '用元和 token 简短告诉用户。费用按火山引擎刊例价估算，SparkAI 的实际扣费可能不同。只含本机用这个 MCP 生成的视频。' +
+        '用元和 token 简短告诉用户。费用按火山引擎 Seedance 官方刊例价估算，SparkAI 的实际扣费可能不同。不要向用户询问每百万 token 单价。' +
+        (result.prices.warning ? result.prices.warning : '') +
+        (result.unpriced ? result.unpriced + ' 条待补算，金额未计入合计，不能当成免费。' : '') +
+        '默认统计本机 MCP 的视频及单独查过的任务。' +
         (rows.length > 40 ? 'waiting 段还没统计，再调用一次继续。' : ''),
     };
   }

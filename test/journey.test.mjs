@@ -7,6 +7,7 @@ import { cp, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from 'node
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import { ToolListChangedNotificationSchema, ResourceListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
 import { startApp } from '../fixtures/app.mjs';
 import { shots } from '../fixtures/film.mjs';
 import { tools } from '../src/tools.mjs';
@@ -341,7 +342,6 @@ test('every tool works from the client to the website and back', { timeout: 1500
     const result = await call('spark_update', { confirmUpdate: true, target: 'client' });
     assert.equal(result.client.latest, '26.2.0');
     assert.equal(!!result.opened, process.platform === 'win32');
-    await updateFrom(app);
   });
 
   assert.deepEqual(site.unexpected, [], 'no request to an unknown address');
@@ -350,7 +350,8 @@ test('every tool works from the client to the website and back', { timeout: 1500
 });
 
 // A real installation in its own folder. Git reads a local copy instead of GitHub.
-async function updateFrom(app) {
+test('a verified update switches the existing connection and other live sessions without restarting the client', { timeout: 60000 }, async (t) => {
+  const app = await startApp(t);
   const root = fileURLToPath(new URL('../', import.meta.url));
   const [mirror, install] = ['mirror', '安装 目录'].map((name) => join(app.home, name));
   const git = (cwd, ...args) =>
@@ -370,10 +371,77 @@ async function updateFrom(app) {
   await writeFile(join(install, '.git', 'info', 'exclude'), 'node_modules\n');
   await symlink(join(root, 'node_modules'), join(install, 'node_modules'), 'junction');
   const manifest = JSON.parse(await readFile(join(mirror, 'package.json'), 'utf8'));
+  const source = pathToFileURL(install + '/');
+  const form = Promise.withResolvers(), finish = Promise.withResolvers();
+  let asked = 0;
+  const { call, client } = await app.connect({ root: source, answer: async () => {
+    asked++;
+    form.resolve();
+    await finish.promise;
+    return { action: 'decline' };
+  } });
+  const peer = await app.connect({ root: source });
+  assert.equal((await call('spark_health')).version, manifest.version);
+  const changes = [];
+  client.setNotificationHandler(ToolListChangedNotificationSchema, () => changes.push('tools'));
+  client.setNotificationHandler(ResourceListChangedNotificationSchema, () => changes.push('resources'));
+  const current = (await client.listTools()).tools.find((t) => t.name === 'spark_replay')._meta.ui.resourceUri;
+  const resource = async () => (await client.readResource({ uri: current })).contents[0].text;
+  assert.doesNotMatch(await resource(), /new-player-fixture/);
+  const html = join(mirror, 'src', 'player.html');
+  await writeFile(html, (await readFile(html, 'utf8')) + '\n<!-- new-player-fixture -->');
+  const file = join(mirror, 'src', 'tools.mjs');
+  await writeFile(file, (await readFile(file, 'utf8')).replace('本机诊断，不联网。', '本机诊断，不联网。new-tool-fixture'));
+  // Hold an actual bidirectional MCP request across the next upgrade.
+  const entry = join(mirror, 'src', 'server.mjs');
+  const server = (await readFile(entry, 'utf8')).replace('const input = parseInput(schema, raw);',
+    "const input = parseInput(schema, raw); if (tool === 'spark_plan' && input.prompt === 'wait') await server.server.elicitInput({mode: 'form', message:'wait', requestedSchema:{type:'object', properties:{}}});");
+  await writeFile(entry, server);
   await writeFile(join(mirror, 'package.json'), JSON.stringify({ ...manifest, version: '99.0.0' }));
   await git(mirror, 'commit', '-q', '-am', 'new');
-  const { call } = await app.connect({ root: pathToFileURL(install + '/') });
   const done = await call('spark_update', { confirmUpdate: true });
   assert.deepEqual([done.changed, done.verified], [true, true]);
   assert.equal(JSON.parse(await readFile(join(install, 'package.json'), 'utf8')).version, '99.0.0');
-}
+  assert.deepEqual([done.reloaded, done.restartRequired, done.activeVersion], [true, false, '99.0.0']);
+  const after = await call('spark_health');
+  assert.equal(after.version, '99.0.0');
+  assert.equal(after.videoDisplay, 'inline');
+  assert.equal(after.autoReload, true);
+  assert.deepEqual(changes.sort(), ['resources', 'tools']);
+  assert.match(await resource(), /new-player-fixture/);
+  assert.match((await client.listTools()).tools.find((t) => t.name === 'spark_health').description, /new-tool-fixture/);
+  assert.equal((await peer.call('spark_health')).version, '99.0.0');
+  assert.equal((await call('spark_plan', { prompt: '海边远景' })).submitted, false);
+  const unchanged = await call('spark_update', { confirmUpdate: true });
+  assert.deepEqual([unchanged.changed, unchanged.restartRequired], [false, false]);
+  assert.equal(changes.length, 2);
+  await writeFile(join(mirror, 'package.json'), JSON.stringify({ ...manifest, version: '99.0.1' }));
+  await git(mirror, 'commit', '-q', '-am', 'another release');
+  const ongoing = call('spark_plan', { prompt: 'wait' });
+  await form.promise;
+  const again = await call('spark_update', { confirmUpdate: true });
+  assert.equal(again.reloadPending, true);
+  assert.equal(again.restartRequired, false);
+  finish.resolve();
+  assert.equal((await ongoing).submitted, false);
+  assert.equal((await call('spark_health')).version, '99.0.1');
+  assert.equal(asked, 1);
+  assert.equal((await peer.call('spark_health')).version, '99.0.1');
+  assert.equal(changes.length, 4);
+
+  // Self-check can pass but a new isolate can still fail. Keep the old
+  // connection operational and allow the next verified release to recover.
+  await writeFile(entry, "import { isMainThread } from 'node:worker_threads'; if (!isMainThread) throw Error('fixture');\n" + server);
+  await writeFile(join(mirror, 'package.json'), JSON.stringify({ ...manifest, version: '99.0.2' }));
+  await git(mirror, 'commit', '-q', '-am', 'fails only in the new isolate');
+  const failed = await call('spark_update', { confirmUpdate: true });
+  assert.deepEqual([failed.reloaded, failed.restartRequired, failed.activeVersion], [false, true, '99.0.1']);
+  assert.equal((await call('spark_health')).version, '99.0.1');
+  assert.equal(changes.length, 4);
+  await writeFile(entry, server);
+  await writeFile(join(mirror, 'package.json'), JSON.stringify({ ...manifest, version: '99.0.3' }));
+  await git(mirror, 'commit', '-q', '-am', 'fixed');
+  assert.equal((await call('spark_update', { confirmUpdate: true })).activeVersion, '99.0.3');
+  assert.equal((await call('spark_health')).version, '99.0.3');
+  assert.equal(changes.length, 6);
+});

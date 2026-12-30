@@ -20,6 +20,25 @@ const row = z.strictObject({
 });
 const priceFile = z.strictObject({ at: z.iso.datetime(), rows: z.array(row).min(1).max(100) });
 
+// Volcengine's Seedance 2.x list prices, CNY / 1M tokens, checked 2026-12-30 UTC.
+// Only a temporary estimate on a cold offline install. Do not perpetuate a
+// limited-time discount or persist an offline price as a historical charge.
+const snapshot = {
+  at: '2026-12-30T00:00:00.000Z',
+  baseline: true,
+  rows: [
+    ['2.6', '720p', 70, 42], ['2.6', '1080p', 77, 46], ['2.6', '4k', 31, 19],
+    ['2.6-flash', '480p', 31, 19], ['2.6-flash', '720p', 28, 17], ['2.6-flash', '1080p', 25, 15],
+    ['2.5', '480p 720p', 70, 42], ['2.5', '1080p', 77, 46], ['2.5', '4k', 31, 19],
+    ['2.5-flash', '480p 720p', 46, 28],
+    ['2.0', '480p 720p', 46, 28], ['2.0', '1080p', 51, 31], ['2.0', '4k', 26, 16],
+    ['2.0-fast', '480p 720p', 37, 22], ['2.0-mini', '480p 720p', 23, 14],
+  ].map(([model, sizes, plain, video]) => ({
+    model: 'Seedance-' + model, resolutions: sizes.split(' '),
+    plain: { list: plain, unit: plain }, withVideo: { list: video, unit: video },
+  })),
+};
+
 const changed = '火山引擎定价页的格式有变化，暂时算不出费用。';
 // 70.00, or 原价 31.00`限时8折`. Two amounts in one cell are never guessed at.
 function price(cell) {
@@ -66,7 +85,8 @@ export function parsePrices(markdown) {
 const family = (name) => {
   const text = String(name ?? '').toLowerCase();
   if (!text.includes('seedance')) return {};
-  return { version: /(\d+\.\d+)/.exec(text)?.[1], variant: /mini|flash|fast/.exec(text)?.[0] ?? '' };
+  const match = /seedance[\s_-]*(\d)[._-]?(\d+)(?!\d)/.exec(text);
+  return { version: match && match[1] + '.' + match[2], variant: /mini|flash|fast/.exec(text)?.[0] ?? '' };
 };
 // SparkAI labels a model Seedance2.6, the price list Doubao-Seedance-2.6. The
 // site also calls 2.6-flash "fast". Accept that only while one of them exists.
@@ -78,7 +98,7 @@ export function findPrice(rows, { model, resolution, withVideo }) {
   let found = named(want.variant);
   if (!found.length && want.variant === 'fast') found = named('flash');
   else if (!found.length && want.variant === 'flash') found = named('fast');
-  const match = found.find((r) => r.resolutions.includes(String(resolution).toLowerCase()));
+  const match = found.find((r) => r.resolutions.includes(String(resolution).trim().toLowerCase()));
   return match?.[withVideo ? 'withVideo' : 'plain'] ?? null;
 }
 
@@ -159,6 +179,14 @@ const add = (items, start = { count: 0, tokens: 0, cost: 0 }) =>
     start,
   );
 const rounded = (s) => ({ videos: s.count, tokens: s.tokens, cost: cents(s.cost) });
+const charge = (tokens, unit) => Number(((tokens / 1e6) * unit).toFixed(4));
+function estimate(items, table) {
+  return items.map((i) => {
+    const price = i.cost === undefined && findPrice(table.rows, i);
+    if (!price) return i;
+    return { ...i, ...price, cost: charge(i.tokens, price.unit), provisional: true };
+  });
+}
 
 export class Spend {
   constructor(dir = system.dir, transport = (...a) => fetch(...a)) {
@@ -180,7 +208,12 @@ export class Spend {
   // The live price list. A saved copy only bridges a failed request, and says so.
   async prices() {
     if (this.table && Date.now() - Date.parse(this.table.at) < freshFor) return this.table;
-    this.loading ??= this.#loadPrices().finally(() => (this.loading = null));
+    // A batch can contain 40 tasks. On an outage try the price page only once.
+    if (this.quote && Date.now() < this.retryAt) return this.quote;
+    this.loading ??= this.#loadPrices().then((table) => {
+      this.retryAt = table.stale || table.baseline ? Date.now() + 30000 : 0;
+      return (this.quote = table);
+    }).finally(() => (this.loading = null));
     return this.loading;
   }
   async #loadPrices() {
@@ -189,7 +222,7 @@ export class Spend {
       const res = await this.transport(new URL(priceURL), {
         method: 'GET',
         redirect: 'error',
-        signal: AbortSignal.timeout(8000),
+        signal: AbortSignal.timeout(3500),
       });
       check(res.ok, '火山引擎定价页暂时打不开。');
       const text = await res.text();
@@ -197,10 +230,10 @@ export class Spend {
       this.table = { at: new Date().toISOString(), rows: parsePrices(text) };
       await this.#write(file, this.table).catch(() => {});
       return this.table;
-    } catch (error) {
+    } catch {
       const saved = priceFile.safeParse(parsed(await readFile(file, 'utf8').catch(() => null)));
       if (saved.success) return { ...saved.data, stale: true };
-      throw error;
+      return snapshot;
     }
   }
   #file(session) {
@@ -249,12 +282,13 @@ export class Spend {
   async reprice(session) {
     const open = await this.#edit(session, (book) => book.items.some((i) => i.cost === undefined));
     if (!open) return;
-    const { rows, at } = await this.prices();
+    const { rows, at, baseline, stale } = await this.prices();
+    if (baseline || stale) return;
     await this.#edit(session, (book) => {
       for (const i of book.items) {
         const found = i.cost === undefined && findPrice(rows, i);
         if (found)
-          Object.assign(i, { ...found, cost: Number(((i.tokens / 1e6) * found.unit).toFixed(4)), priceAt: at });
+          Object.assign(i, { ...found, cost: charge(i.tokens, found.unit), priceAt: at });
       }
     });
   }
@@ -290,9 +324,10 @@ export class Spend {
       new Promise((resolve) => (timer = setTimeout(resolve, waitMs))),
     ]).finally(() => clearTimeout(timer));
     return this.#edit(session, (book) => {
-      const own = book.items.find((i) => i.taskId === taskId);
+      const items = estimate(book.items, this.quote ?? snapshot);
+      const own = items.find((i) => i.taskId === taskId);
       if (!own) return;
-      const total = add(book.items, book.earlier).cost;
+      const total = add(items, book.earlier).cost;
       const reminder = this.#reminder(book, total);
       const priced = own.cost !== undefined;
       return {
@@ -303,22 +338,31 @@ export class Spend {
           '本次消耗 ' + count(own.tokens) + ' token，' +
           (priced
             ? '约 ' + yuan(own.cost) + '（火山引擎 ' + own.unit + ' 元/百万 token' +
-              (own.unit < own.list ? '，原价 ' + own.list : '') + '）。'
-            : '暂时没有取到对应单价，费用稍后补算。') +
-          '累计约 ' + yuan(total) + '。' +
+              (own.unit < own.list ? '，原价 ' + own.list : '') + (own.provisional ? '，离线暂估' : '') + '）。'
+            : '费用待自动补算，无需提供单价。') +
+          (items.some((i) => i.cost === undefined) ? '已核价部分累计约 ' : '累计约 ') + yuan(total) + '。' +
           // One text, so that a reminder is never dropped on its own.
           (reminder ? '\n\n**⚠️ ' + reminder + '**' : ''),
         ...(reminder ? { reminded: true } : {}),
       };
     });
   }
-  known(session) {
-    return this.#edit(session, (book) => new Set(book.items.map((i) => i.taskId)));
+  taskIndex(session) {
+    return this.#edit(session, (book) => {
+      const known = new Set(), incomplete = new Map();
+      for (const i of book.items) {
+        if (i.cost !== undefined || (family(i.model).version && i.resolution && typeof i.withVideo === 'boolean'))
+          known.add(i.taskId);
+        else incomplete.set(i.taskId, i);
+      }
+      return { known, incomplete };
+    });
   }
   async summary(session, { period = 'all', remindEvery, taskId } = {}, now = new Date()) {
-    const table = await this.prices().catch(() => null);
+    const table = await this.prices();
     return this.#edit(session, (book) => {
-      const total = add(book.items, book.earlier);
+      const items = estimate(book.items, table);
+      const total = add(items, book.earlier);
       if (remindEvery !== undefined && remindEvery !== book.remindEvery) {
         book.remindEvery = remindEvery;
         // A new step starts from here, not with a reminder about the past.
@@ -326,8 +370,8 @@ export class Spend {
       }
       const day = new Date(now.getFullYear(), now.getMonth(), now.getDate()),
         month = new Date(now.getFullYear(), now.getMonth(), 1);
-      const since = (from) => book.items.filter((i) => Date.parse(i.at) >= from.getTime());
-      const chosen = period === 'today' ? since(day) : period === 'month' ? since(month) : book.items;
+      const since = (from) => items.filter((i) => Date.parse(i.at) >= from.getTime());
+      const chosen = period === 'today' ? since(day) : period === 'month' ? since(month) : items;
       const group = (key) => {
         const groups = Map.groupBy(chosen, (i) => i[key] ?? '未记录');
         return [...groups]
@@ -335,13 +379,13 @@ export class Spend {
           .sort((a, b) => b.cost - a.cost || b.tokens - a.tokens)
           .slice(0, 12);
       };
-      const own = taskId && book.items.find((i) => i.taskId === taskId);
+      const own = taskId && items.find((i) => i.taskId === taskId);
       const line = ({ taskId: id, segmentName, model, resolution, tokens, unit, cost }) => ({
         taskId: id, segmentName, model, resolution, tokens, unitPrice: unit,
         ...(cost === undefined ? {} : { cost: cents(cost) }),
       });
       const recent = [...chosen].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 5);
-      const unpriced = book.items.filter((i) => i.cost === undefined).length;
+      const unpriced = items.filter((i) => i.cost === undefined).length;
       const reminder = this.#reminder(book, total.cost);
       return {
         ...(own ? { task: line(own) } : {}),
@@ -356,9 +400,11 @@ export class Spend {
         ...(unpriced ? { unpriced } : {}),
         remindEvery: book.remindEvery,
         ...(reminder ? { reminder } : {}),
-        prices: table
-          ? { source: pricePage, readAt: table.at, ...(table.stale ? { warning: '暂时连不上定价页，用的是上次保存的价格。' } : {}) }
-          : { source: pricePage, warning: '暂时取不到火山引擎定价，只统计了 token。' },
+        prices: {
+          source: pricePage, readAt: table.at,
+          ...(table.baseline ? { warning: '定价页暂不可用，按离线保存的火山引擎刊例价暂估，不含限时优惠，联网后自动补算。' }
+            : table.stale ? { warning: '暂时连不上定价页，用的是上次保存的价格。' } : {}),
+        },
       };
     });
   }

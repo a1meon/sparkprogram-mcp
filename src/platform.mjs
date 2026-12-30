@@ -5,6 +5,15 @@ import { readFileSync } from 'node:fs';
 
 // The package file is the only place where the version is written.
 export const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+// Only the updater publishes this marker, after verification. No file watcher,
+// git subprocess or network request is needed by an idle conversation.
+export function verifiedBuild() {
+  try {
+    const build = JSON.parse(readFileSync(new URL('../.git/sparkprogram-verified.json', import.meta.url), 'utf8'));
+    if (/^[a-f0-9]{40,64}$/.test(build.commit) && typeof build.version === 'string') return build;
+  } catch { /* first install, source archive or manual checkout */ }
+}
+const build = verifiedBuild();
 export function platformInfo(platform = process.platform, env = process.env, userHome = homedir()) {
   const windows = platform === 'win32';
   const paths = windows ? win32 : posix;
@@ -44,7 +53,7 @@ export function isLocalPath(file, windows = process.platform === 'win32') {
 export function ipcAddress(os) {
   // Never reuse the IPC channel of a different server version.
   const digest = createHash('sha256')
-    .update(JSON.stringify([version, os.dir]))
+    .update(JSON.stringify([version, os.dir, build?.version === version ? build.commit : '']))
     .digest('hex');
   return os.windows
     ? '\\\\.\\pipe\\sparkprogram-' + digest.slice(0, 32)

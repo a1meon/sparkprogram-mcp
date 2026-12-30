@@ -28,6 +28,8 @@ test('SDK client initializes over stdio and discovers declared tools', async (t)
   assert.match(client.getInstructions(), /spark_delivery/);
   assert.match(client.getInstructions(), /needs_parameters/);
   assert.match(client.getInstructions(), /spark_update/);
+  assert.match(client.getInstructions(), /spark_spend.*火山引擎.*不要向用户询问每百万 token 单价/);
+  assert.match(list.tools.find((t) => t.name === 'spark_spend').description, /火山引擎.*不要向用户询问每百万 token 单价/);
   assert.match(client.getInstructions(), /suggestedDuration/);
   assert.match(client.getInstructions(), /spark_paragraph/);
   for (const name of ['spark_check', 'spark_canvas_prepare']) {

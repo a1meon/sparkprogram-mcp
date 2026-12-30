@@ -1,6 +1,6 @@
 {
   "name": "sparkprogram-mcp",
-  "version": "0.18.8",
+  "version": "0.19.0",
   "private": true,
   "type": "module",
   "description": "API-only SparkProgram MCP server for video generation, assets and canvas projects",

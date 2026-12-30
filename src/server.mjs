@@ -1,9 +1,8 @@
 import { version } from './platform.mjs';
-import { randomUUID } from 'node:crypto';
+import { connect, connectionId as client } from './reload.mjs';
 import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { instructions, tools } from './tools.mjs';
 import { inputSchema, parseInput } from './listing.mjs';
@@ -17,7 +16,6 @@ import { SignIn } from './signin.mjs';
 import { ClientVersion, outdatedNote, updateClient } from './client.mjs';
 import { registerPlayer, playerMeta, playerTools, supportsPlayer } from './player.mjs';
 
-const client = randomUUID();
 const signIn = new SignIn();
 const clientVersion = new ClientVersion();
 const server = new McpServer({ name: 'sparkprogram', version }, { instructions });
@@ -75,6 +73,7 @@ for (const [tool, { description, schema, listed, mode }] of Object.entries(tools
         if (tool === 'spark_health')
           result = {
             ...health(),
+            autoReload: true,
             mcpConnected: true,
             videoDisplay: supportsPlayer(capabilities) ? 'inline' : 'unavailable',
             ...(await workerStatus(client)),
@@ -141,4 +140,4 @@ for (const [tool, { description, schema, listed, mode }] of Object.entries(tools
 }
 // Publish the compact schemas. Validation above still uses the full ones.
 server.server.setRequestHandler(ListToolsRequestSchema, () => ({ tools: listing }));
-await server.connect(new StdioServerTransport());
+await connect(server);

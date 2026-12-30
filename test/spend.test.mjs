@@ -68,6 +68,7 @@ test('the official table gives the unit price by model, resolution and input vid
   assert.equal(of('Seedance2.6', '1080P', true), 46);
   // SparkAI calls the flash model fast. A listed fast model stays itself.
   assert.equal(of('Seedance2.6 Fast', '720p', false), 22.4);
+  assert.equal(of('seedance_26_fast', ' 720P ', true), 13.6);
   assert.equal(of('Seedance2.0 Fast', '480p', false), 37);
   // Never fall back to a neighbouring price.
   for (const args of [['Seedance2.6', '480p', false], ['Seedance2.0 Fast', '480p', true], ['Seedance2.0', '720p', false], ['Seedance2.6', '720p', undefined], ['image2', '720p', false]])
@@ -145,22 +146,58 @@ test('spark_spend counts videos nobody waited for, groups them and changes the r
   assert.equal((await chat({ ...account, uid: '9' })('spark_spend')).all.videos, 0);
 });
 
-test('without a price list the video still plays, tokens are kept and priced later', async (t) => {
+test('a missing input type or model is retried for a saved task without asking for the rate', async (t) => {
+  const { add, chat, spend, site } = await setup(t);
+  const call = chat();
+  await add('981', 250000);
+  await spend.record(account, { taskId: '981', tokens: 250000, at: new Date().toISOString() });
+  const restored = await call('spark_spend', { taskId: '981' });
+  assert.deepEqual([restored.task.unitPrice, restored.task.cost, restored.all.videos], [70, 17.5, 1]);
+  assert.match(restored.next, /不要向用户询问.*单价/);
+  site.tasks['983'] = { model: 'Seedance2.6', resolution: '720p', usageCompletionTokens: 500000 };
+  const unknown = await call('spark_spend', { taskId: '983' });
+  assert.equal(unknown.task.cost, undefined);
+  assert.equal(unknown.unpriced, 1);
+  assert.match(unknown.next, /待补算/);
+  site.tasks['983'].materialsJson = '[{"type":"video_url"}]';
+  // A general spending query should repair previously imported web tasks too.
+  const total = await call('spark_spend');
+  assert.equal(total.all.cost, 38.5);
+  assert.equal(total.unpriced, undefined);
+  assert.equal((await call('spark_spend', { taskId: '983' })).task.cost, 21);
+});
+
+test('first use offline estimates from the official snapshot without locking in an old price', async (t) => {
   const { add, chat, site, dir } = await setup(t);
   site.page = null;
   const r = await chat()('spark_delivery', { deliveryId: await add('901', 2_000_000), waitSeconds: 20 });
   assert.equal(r.state, 'playable');
-  assert.equal(r.spend.cost, undefined);
-  assert.match(r.spend.text, /2,000,000 token，暂时没有取到/);
-  assert.match((await chat()('spark_spend')).prices.warning, /取不到/);
-  site.page = official;
-  assert.equal((await chat()('spark_spend')).all.cost, 140);
+  assert.equal(r.spend.cost, 140);
+  assert.match(r.spend.text, /2,000,000 token，约 ¥140\.00.*离线/);
+  assert.match((await chat()('spark_spend')).prices.warning, /离线/);
+  assert.equal(site.priceReads, 1);
+  site.page = page([['Doubao-Seedance-2.6', '720p', '68', '42']]);
+  assert.equal((await chat(account, new Spend(dir))('spark_spend')).all.cost, 136);
   // Later the saved list bridges an outage, and says so.
   site.page = null;
   const late = await chat(account, new Spend(dir))('spark_spend');
   assert.match(late.prices.warning, /上次保存/);
-  assert.equal(late.all.cost, 140);
+  assert.equal(late.all.cost, 136);
   for (const f of await readdir(dir)) assert.doesNotMatch(await readFile(join(dir, f), 'utf8'), /Signature|test-only/);
+});
+
+test('offline prices distinguish draft, fast and video reference, with no guesses for unsupported resolutions', async (t) => {
+  const { add, chat, site } = await setup(t);
+  site.page = null;
+  const call = chat();
+  await add('901', 1_000_000, { receipt: { model: 'Seedance2.5（样片模式）', withVideo: true }, task: { resolution: '480p' } });
+  await add('902', 1_000_000, { receipt: { model: 'Seedance2.0 Fast', withVideo: false } });
+  await add('903', 1_000_000, { task: { resolution: '480p' } });
+  const r = await call('spark_spend');
+  assert.deepEqual(r.all, { videos: 3, tokens: 3000000, cost: 79 });
+  assert.equal(site.priceReads, 1);
+  assert.equal(r.unpriced, 1);
+  assert.match(r.next, /不要向用户询问.*单价/);
 });
 
 test('films that finish together are all counted, and a damaged file is kept aside', async (t) => {

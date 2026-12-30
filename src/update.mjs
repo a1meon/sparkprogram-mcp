@@ -116,6 +116,12 @@ export async function updateInstallation({ confirmUpdate }, root = projectDir, e
     check((await git('rev-parse', 'HEAD')) === commit, '本地版本与远端不一致，请核对。');
     await exec(process.execPath, ['scripts/verify.mjs'], root);
     const installed = JSON.parse(await read('package.json')).version;
+    if (changed) {
+      const marker = join(gitDir, 'sparkprogram-verified.json');
+      const temp = marker + '.tmp';
+      await writeFile(temp, JSON.stringify({ commit, version: installed }), { mode: 0o600 });
+      await rename(temp, marker);
+    }
     return {
       changed,
       commit,
@@ -124,7 +130,7 @@ export async function updateInstallation({ confirmUpdate }, root = projectDir, e
       restartRequired: changed || installed !== version,
       message:
         changed || installed !== version
-          ? '已更新并自检通过。待当前任务完成后，重新加载 MCP 或重启客户端以使用新版。'
+          ? '已更新并自检通过。若当前连接不支持自动重载，请重新连接一次 SparkProgram MCP。'
           : '已是 GitHub main 最新版，自检通过。',
     };
   } finally {
